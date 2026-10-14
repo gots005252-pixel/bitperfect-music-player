@@ -41,6 +41,10 @@ jobs:
           echo "::notice::BADGING ${B//%/%25}"
           echo "::notice::XML ${X//%/%25}"
           echo "::notice::ZIP $Z dex=$D so=$L BT=$(basename $BT)"
+          SO=$(unzip -lv "$APK" | grep '\.so$' | awk '{print $2, $8}' | tr '\n' ' | ')
+          echo "::notice::SO ${SO}"
+          ZA=$("$BT/zipalign" -c -P 16 -v 4 "$APK" 2>&1 | grep -E "\.so|Verification" | tr '\n' ' | ')
+          echo "::notice::ZIPALIGN ${ZA}"
       - uses: actions/upload-artifact@v5
         if: success()
         with:

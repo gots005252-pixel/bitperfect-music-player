@@ -81,27 +81,14 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
         }
         "language" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
             SheetTitle("Language")
-            // 各言語はその言語自身の表記で、2 列の格子に並べる（見渡しやすさ重視）
-            val opts = listOf("system" to tr("System default")) + I18n.languages
+            // 地域別に 8 分類し、各言語はその言語自身の表記で 2 列の格子に並べる
+            val names = I18n.languages.toMap()
             androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 32.dp)) {
-                items(opts.chunked(2).size) { r ->
-                    androidx.compose.foundation.layout.Row(Modifier.padding(vertical = 3.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-                        opts.chunked(2)[r].forEach { (m, label) ->
-                            val sel = I18n.mode == m
-                            androidx.compose.material3.Surface(
-                                onClick = { I18n.choose(m); sheet = null },
-                                shape = MaterialTheme.shapes.medium,
-                                color = if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                androidx.compose.material3.Text(
-                                    label, Modifier.padding(horizontal = 14.dp, vertical = 14.dp), maxLines = 1,
-                                    color = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            }
-                        }
-                        if (opts.chunked(2)[r].size == 1) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                item { LangRow(listOf("system" to tr("System default"))) { I18n.choose(it); sheet = null } }
+                I18n.languageGroups.forEach { (group, codes) ->
+                    item { GroupLabel(group) }
+                    codes.map { it to (names[it] ?: it) }.chunked(2).forEach { row ->
+                        item { LangRow(row) { I18n.choose(it); sheet = null } }
                     }
                 }
             }
@@ -132,3 +119,26 @@ fun GroupLabel(text: String) = Text(
 fun SheetTitle(text: String) = Text(
     text, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
 )
+
+/** 言語の選択肢 1 行（2 列）。 */
+@Composable
+private fun LangRow(row: List<Pair<String, String>>, onPick: (String) -> Unit) {
+    androidx.compose.foundation.layout.Row(Modifier.padding(vertical = 3.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+        row.forEach { (m, label) ->
+            val sel = I18n.mode == m
+            androidx.compose.material3.Surface(
+                onClick = { onPick(m) },
+                shape = MaterialTheme.shapes.medium,
+                color = if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.weight(1f),
+            ) {
+                androidx.compose.material3.Text(
+                    label, Modifier.padding(horizontal = 14.dp, vertical = 14.dp), maxLines = 1,
+                    color = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
+        }
+        if (row.size == 1) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+    }
+}

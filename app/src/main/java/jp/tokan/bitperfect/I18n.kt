@@ -31,6 +31,18 @@ object I18n {
         "sv" to "Svenska", "he" to "עברית", "da" to "Dansk", "fi" to "Suomi", "nb" to "Norsk",
     )
 
+    /** 言語選択の分類（地域別・8 分類）。 */
+    val languageGroups: List<Pair<String, List<String>>> = listOf(
+        "Western Europe" to listOf("en", "fr", "de", "nl", "es", "pt", "it"),
+        "Northern Europe" to listOf("sv", "da", "nb", "fi"),
+        "Central & Eastern Europe" to listOf("pl", "cs", "hu", "ro", "el", "ru", "uk"),
+        "Middle East" to listOf("ar", "fa", "he", "tr"),
+        "Africa" to listOf("sw"),
+        "South Asia" to listOf("hi", "bn", "ur"),
+        "Southeast Asia" to listOf("id", "ms", "vi", "th", "fil"),
+        "East Asia" to listOf("ja", "zh", "zh-TW", "ko"),
+    )
+
     /** 右から左に書く言語（画面の並びも左右反転）。 */
     val rtl: Boolean get() = lang in setOf("ar", "fa", "he", "ur")
 

@@ -329,6 +329,8 @@ fun SearchScreen(vm: LibraryViewModel, lib: LibState, nav: LibNav) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val tracks = remember(q, lib.tracks) { vm.search(q) }
+    // アーティスト名での一致（アーティストの画面へ移動できる）
+    val artists = remember(q, lib.artists) { if (q.isBlank()) emptyList() else lib.artists.filter { it.name.contains(q.trim(), true) } }
     val albums = remember(q, lib.albums) { if (q.isBlank()) emptyList() else lib.albums.filter { it.title.contains(q.trim(), true) || it.artist.contains(q.trim(), true) } }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -339,6 +341,12 @@ fun SearchScreen(vm: LibraryViewModel, lib: LibState, nav: LibNav) {
             )
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+            if (artists.isNotEmpty()) {
+                item { Text("Artists", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
+                items(artists.take(10), key = { "r${it.name}" }) { a ->
+                    ListRow(lead = { Initial(a.name) }, title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}") { nav.go(Route.ArtistR(a.name)) }
+                }
+            }
             if (albums.isNotEmpty()) {
                 item { Text("Albums", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
                 items(albums.take(10), key = { "a${it.id}/${it.title}" }) { a ->
@@ -346,8 +354,11 @@ fun SearchScreen(vm: LibraryViewModel, lib: LibState, nav: LibNav) {
                 }
             }
             if (tracks.isNotEmpty()) item { Text("Songs (${tracks.size})", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
-            itemsIndexed(tracks, key = { _, t -> "t${t.uri}" }) { i, t -> TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri) }
-            if (q.isNotBlank() && tracks.isEmpty() && albums.isEmpty()) item { Text("No results", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            // 曲名の下にアーティスト名（とアルバム名）を必ず出す
+            itemsIndexed(tracks, key = { _, t -> "t${t.uri}" }) { i, t ->
+                TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri, secondary = "${t.displayArtist} · ${t.displayAlbum}")
+            }
+            if (q.isNotBlank() && tracks.isEmpty() && albums.isEmpty() && artists.isEmpty()) item { Text("No results", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }

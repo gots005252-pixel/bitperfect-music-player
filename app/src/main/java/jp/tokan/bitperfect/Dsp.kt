@@ -10,7 +10,6 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * 「自動最適化」モードの信号処理。
@@ -50,12 +49,12 @@ class Enhancer(private val fs: Int, private val ch: Int) {
     private val fft = Fft(N)
 
     // ---- 目標値と現在値 ----
-    private var tLo = 12.0; private var tHi = nyq; private var tGainDb = 0.0
-    private var cLo = 12.0; private var cHi = nyq; private var cGainDb = 0.0
+    private var tLo = 18.0; private var tHi = nyq; private var tGainDb = 0.0
+    private var cLo = 18.0; private var cHi = nyq; private var cGainDb = 0.0
     private var appliedLo = -1.0; private var appliedHi = -1.0
 
     /** 画面表示用（推定した帯域と自動ゲイン）。 */
-    @Volatile var loHz = 12f; private set
+    @Volatile var loHz = 18f; private set
     @Volatile var hiHz = 0f; private set        // 0 = 上側はカットしていない
     @Volatile var gainDb = 0f; private set
     @Volatile var primed = false; private set
@@ -169,13 +168,13 @@ class Enhancer(private val fs: Int, private val ch: Int) {
         val kMinHi = (4000 / binHz).toInt()
         while (k > kMinHi && avgDb(k, 2) < ref - 60) k--
         if (k < N / 2 - 3) hiEdge = (k + 2) * binHz
-        tHi = if (hiEdge > nyq * 0.9) nyq else (hiEdge * 1.12).coerceAtMost(nyq * 0.95)
+        tHi = if (hiEdge > nyq * 0.9) nyq else (hiEdge * 1.05).coerceAtMost(nyq * 0.95)
 
-        // 下端：10Hz から上へ探して、基準 −35 dB を初めて超える所
-        var kl = maxOf(1, (10 / binHz).toInt())
+        // 下端：20Hz から上へ探して、基準 −35 dB を初めて超える所（20Hz 未満は音楽として扱わず常に除去）
+        var kl = maxOf(1, (20 / binHz).toInt())
         val kMaxLo = (200 / binHz).toInt()
         while (kl < kMaxLo && avgDb(kl, 1) < ref - 35) kl++
-        tLo = (kl * binHz * 0.6).coerceIn(12.0, 80.0)
+        tLo = (kl * binHz * 0.7).coerceIn(18.0, 80.0)
 
         // ラウドネス（K 特性に近い重み付き平均二乗）
         var loud = 0.0
@@ -343,5 +342,4 @@ object PcmCodec {
         o[p] = v.toByte(); o[p + 1] = (v shr 8).toByte(); o[p + 2] = (v shr 16).toByte(); o[p + 3] = (v shr 24).toByte()
     }
 
-    fun rms(x: FloatArray, count: Int): Double = sqrt((0 until count).sumOf { (x[it] * x[it]).toDouble() } / maxOf(1, count))
 }

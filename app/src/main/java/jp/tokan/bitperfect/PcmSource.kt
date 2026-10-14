@@ -53,8 +53,8 @@ data class SourceInfo(
 ) {
     fun describe(): String {
         val b = bits?.let { "${it}bit / " } ?: ""
-        val kind = if (lossless) "可逆" else "非可逆圧縮"
-        return "$codec（$kind）/ $b$sampleRate Hz / ${channelsName(channels)}"
+        val kind = if (lossless) "lossless" else "lossy"
+        return "$codec ($kind) / $b$sampleRate Hz / ${channelsName(channels)}"
     }
 }
 
@@ -86,19 +86,19 @@ object PcmSources {
 
 private class WavSource(context: Context, uri: Uri, private val wav: WavInfo, startMs: Long) : PcmSource {
     private val input: InputStream = context.contentResolver.openInputStream(uri)
-        ?: throw IOException("ファイルを開けません")
+        ?: throw IOException("Cannot open file")
     private var remaining = wav.dataSize - wav.dataSize % wav.blockAlign
 
     override val output = wav.pcmFormat()
     override val source = SourceInfo(
-        codec = "WAV / PCM " + if (wav.isFloat) "浮動小数点" else "整数",
+        codec = "WAV / PCM " + if (wav.isFloat) "float" else "integer",
         lossless = true,
         sampleRate = wav.sampleRate,
         channels = wav.channels,
         bits = wav.validBits,
         durationMs = wav.durationMs,
     )
-    override val decoderName = "なし（WAV の PCM をそのまま送出）"
+    override val decoderName = "None (WAV PCM sent as is)"
     override val conversion: String? = null
     override val inexactSamples = 0L
 
@@ -152,7 +152,7 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource
             extractor.setDataSource(context, uri, null)
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: throw IOException("音声トラックが見つかりません")
+            } ?: throw IOException("No audio track found")
             extractor.selectTrack(track)
             if (startMs > 0) extractor.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val fmt = extractor.getTrackFormat(track)
@@ -176,10 +176,10 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource
             codec.configure(fmt, null, null, 0)
             codec.start()
             while (!this::output.isInitialized && !outputDone) pump()
-            if (!this::output.isInitialized) throw IOException("デコーダーが出力形式を返しませんでした")
+            if (!this::output.isInitialized) throw IOException("Decoder did not report an output format")
         } catch (e: Exception) {
             close()
-            throw if (e is IOException) e else IOException("デコードできません: ${e.message}", e)
+            throw if (e is IOException) e else IOException("Cannot decode: ${e.message}", e)
         }
     }
 
@@ -245,11 +245,11 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource
         val ch = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         val next = if (enc == AudioFormat.ENCODING_PCM_FLOAT && source.lossless) {
             repack24 = true
-            conversion = "デコーダーの float 出力を 24bit 整数に再パック（24bit 以下の可逆音源なら値は変わらない）"
+            conversion = "Decoder float output repacked to 24-bit integer (values unchanged for lossless sources up to 24-bit)"
             PcmFormat(AudioFormat.ENCODING_PCM_24BIT_PACKED, rate, ch)
         } else PcmFormat(enc, rate, ch)
         if (this::output.isInitialized && next != output) {
-            throw IOException("再生途中で出力形式が変わりました（${output.describe()} → ${next.describe()}）")
+            throw IOException("Output format changed during playback (${output.describe()} → ${next.describe()})")
         }
         output = next
     }
@@ -327,7 +327,7 @@ internal fun skipFully(input: InputStream, n: Long) {
         val s = input.skip(left)
         if (s > 0) left -= s
         else if (input.read() >= 0) left -= 1
-        else throw IOException("ファイルが途中で終わっています")
+        else throw IOException("File ends unexpectedly")
     }
 }
 
@@ -335,13 +335,13 @@ fun encodingName(e: Int): String = when (e) {
     AudioFormat.ENCODING_PCM_8BIT -> "PCM 8bit"
     AudioFormat.ENCODING_PCM_16BIT -> "PCM 16bit"
     AudioFormat.ENCODING_PCM_24BIT_PACKED -> "PCM 24bit"
-    AudioFormat.ENCODING_PCM_32BIT -> "PCM 32bit整数"
+    AudioFormat.ENCODING_PCM_32BIT -> "PCM 32-bit integer"
     AudioFormat.ENCODING_PCM_FLOAT -> "PCM float"
     else -> "encoding=$e"
 }
 
 fun channelsName(ch: Int) = when (ch) {
-    1 -> "モノラル"
-    2 -> "ステレオ"
+    1 -> "Mono"
+    2 -> "Stereo"
     else -> "${ch}ch"
 }

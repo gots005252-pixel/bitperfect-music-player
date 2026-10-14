@@ -16,7 +16,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-data class PodcastShow(val feedUrl: String, val title: String, val author: String = "", val artUrl: String? = null)
+data class PodcastShow(val feedUrl: String, val title: String, val author: String = "", val artUrl: String? = null, val genre: String = "")
 
 data class Episode(
     val id: String,              // guid（なければ音声 URL）
@@ -88,16 +88,45 @@ object Podcasts {
 
     // ---- 検索・フィード ----
 
-    /** 番組検索（iTunes Search API）。通信スレッドから呼ぶ。 */
-    fun search(term: String): List<PodcastShow> {
+    /** 端末の地域（例 jp / us）。番組検索・ランキングの対象国。 */
+    fun country(): String = Locale.getDefault().country.lowercase().takeIf { it.length == 2 } ?: "us"
+
+    /** iTunes の検索・照会結果 1 件 → 番組（フィード URL が無いものは除く）。 */
+    private fun showOf(o: JSONObject): PodcastShow? {
+        val feed = o.optString("feedUrl").ifEmpty { return null }
+        return PodcastShow(feed, o.optString("collectionName"), o.optString("artistName"),
+            o.optString("artworkUrl600").ifEmpty { o.optString("artworkUrl100") }.ifEmpty { null }, o.optString("primaryGenreName"))
+    }
+
+    /** 番組検索（iTunes Search API）。limit を小さくすれば入力中の候補に使える。通信スレッドから呼ぶ。 */
+    fun search(term: String, limit: Int = 40): List<PodcastShow> {
         val q = URLEncoder.encode(term.trim(), "UTF-8")
-        val json = JSONObject(String(get("https://itunes.apple.com/search?media=podcast&country=JP&limit=40&term=$q"), Charsets.UTF_8))
+        val json = JSONObject(String(get("https://itunes.apple.com/search?media=podcast&entity=podcast&country=${country()}&lang=en_us&limit=$limit&term=$q"), Charsets.UTF_8))
         val r = json.optJSONArray("results") ?: return emptyList()
-        return (0 until r.length()).mapNotNull { i ->
-            val o = r.getJSONObject(i)
-            val feed = o.optString("feedUrl").ifEmpty { return@mapNotNull null }
-            PodcastShow(feed, o.optString("collectionName"), o.optString("artistName"), o.optString("artworkUrl600").ifEmpty { null })
+        return (0 until r.length()).mapNotNull { showOf(r.getJSONObject(it)) }
+    }
+
+    @Volatile private var chartCache: Pair<Long, List<PodcastShow>>? = null
+
+    /**
+     * 人気ランキング（Apple の公開ランキング → iTunes 照会でフィード URL とジャンルを補う）。30 分キャッシュ。
+     * 通信スレッドから呼ぶ。
+     */
+    fun topCharts(): List<PodcastShow> {
+        chartCache?.let { (t, v) -> if (System.currentTimeMillis() - t < 30 * 60_000) return v }
+        val cc = country()
+        val feed = JSONObject(String(get("https://rss.marketingtools.apple.com/api/v2/$cc/podcasts/top/100/podcasts.json"), Charsets.UTF_8))
+            .getJSONObject("feed").optJSONArray("results") ?: JSONArray()
+        val ids = (0 until feed.length()).map { feed.getJSONObject(it).getString("id") }
+        val byId = HashMap<String, PodcastShow>()
+        ids.chunked(50).forEach { chunk ->
+            val r = JSONObject(String(get("https://itunes.apple.com/lookup?entity=podcast&country=$cc&lang=en_us&id=" + chunk.joinToString(",")), Charsets.UTF_8))
+                .optJSONArray("results") ?: return@forEach
+            for (i in 0 until r.length()) r.getJSONObject(i).let { o -> showOf(o)?.let { byId[o.optString("collectionId")] = it } }
         }
+        val list = ids.mapNotNull { byId[it] }
+        chartCache = System.currentTimeMillis() to list
+        return list
     }
 
     /** RSS を読み込む。通信スレッドから呼ぶ。 */
@@ -136,7 +165,7 @@ object Podcasts {
                     when {
                         p.name == "item" -> {
                             inItem = false
-                            if (eUrl.isNotEmpty()) eps += Episode(eGuid.ifEmpty { eUrl }, eTitle.ifEmpty { "（無題）" }, eUrl, ePub, eDur, eArt)
+                            if (eUrl.isNotEmpty()) eps += Episode(eGuid.ifEmpty { eUrl }, eTitle.ifEmpty { "(untitled)" }, eUrl, ePub, eDur, eArt)
                         }
                         p.name == "image" -> inImage = false
                         inItem -> when (p.name) {
@@ -179,15 +208,15 @@ object Podcasts {
                 when (val code = c.responseCode) {
                     in 200..299 -> return c.inputStream.use { it.readBytes() }
                     301, 302, 303, 307, 308 -> {
-                        val next = URL(URL(url), c.getHeaderField("Location") ?: throw IOException("転送先がありません")).toString()
+                        val next = URL(URL(url), c.getHeaderField("Location") ?: throw IOException("Redirect without location")).toString()
                         if (url.startsWith("http://") || url0.startsWith("http://")) Lan.allowPublicHttp(next)
                         url = next
                     }
-                    else -> throw IOException("サーバーエラー $code")
+                    else -> throw IOException("Server error $code")
                 }
             } finally { c.disconnect() }
         }
-        throw IOException("転送が多すぎます")
+        throw IOException("Too many redirects")
     }
 
     private val dateFormats = listOf("EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm Z", "dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz")

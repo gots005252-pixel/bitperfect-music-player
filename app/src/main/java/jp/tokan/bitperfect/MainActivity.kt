@@ -30,7 +30,13 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -73,17 +79,27 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
         }
     }
     val back: () -> Unit = pop
+    // 最上位の区分（下部ナビ）：音楽・ポッドキャスト・設定
+    var section by rememberSaveable { mutableStateOf(Section.MUSIC) }
+    val openSection: (Section) -> Unit = { sec -> while (stack.size > 1) pop(); section = sec }
+    val podList = rememberLazyListState(); val setList = rememberLazyListState()
     val activity = LocalContext.current as? android.app.Activity
-    // ライブラリのトップで「戻る」：アプリを閉じず裏へ回す（再生は続く）
-    BackHandler { if (stack.size > 1) pop() else activity?.moveTaskToBack(true) }
+    // トップで「戻る」：音楽以外なら音楽へ、音楽ならアプリを閉じず裏へ回す（再生は続く）
+    BackHandler {
+        when {
+            stack.size > 1 -> pop()
+            section != Section.MUSIC -> section = Section.MUSIC
+            else -> activity?.moveTaskToBack(true)
+        }
+    }
 
     // 外部の出力機器がないときの確認（スピーカーから急に音が出ないように）
     if (s.askSpeaker) androidx.compose.material3.AlertDialog(
         onDismissRequest = pvm::declineSpeaker,
-        title = { androidx.compose.material3.Text("スピーカーで再生しますか？") },
-        text = { androidx.compose.material3.Text("USB DAC・ヘッドホン・Bluetooth 機器がつながっていません。スマホのスピーカーから音が出ます。") },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = pvm::allowSpeaker) { androidx.compose.material3.Text("スピーカーで再生") } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = pvm::declineSpeaker) { androidx.compose.material3.Text("やめる") } },
+        title = { androidx.compose.material3.Text("Play on the phone speaker?") },
+        text = { androidx.compose.material3.Text("No USB DAC, headphones or Bluetooth device is connected. Sound will come from the phone speaker.") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = pvm::allowSpeaker) { androidx.compose.material3.Text("Use speaker") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = pvm::declineSpeaker) { androidx.compose.material3.Text("Cancel") } },
     )
 
     // 「プレイリストに追加」の対象（null ならダイアログ非表示）
@@ -133,19 +149,32 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
         }
     } else {
         Scaffold(
-            bottomBar = { MiniPlayer(s, art, pvm) { go(Route.NowPlaying) } },
+            bottomBar = {
+                Column {
+                    MiniPlayer(s, art, pvm) { go(Route.NowPlaying) }
+                    NavigationBar {
+                        Section.entries.forEach { sec ->
+                            NavigationBarItem(
+                                selected = section == sec, onClick = { openSection(sec) },
+                                icon = { Icon(when (sec) { Section.MUSIC -> Icons.Note; Section.PODCASTS -> Icons.Podcast; Section.SETTINGS -> Icons.Settings }, null) },
+                                label = { Text(sec.label) },
+                            )
+                        }
+                    }
+                }
+            },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { pad ->
             Column(Modifier.fillMaxSize().padding(pad)) {
-                holder.SaveableStateProvider(route.toString()) { when (val r = route) {
-                    Route.Home -> LibraryHome(lib, lvm, nav)
+                holder.SaveableStateProvider(if (route == Route.Home) "Home/$section" else route.toString()) { when (val r = route) {
+                    Route.Home -> when (section) {
+                        Section.MUSIC -> MusicHome(lib, lvm, nav)
+                        Section.PODCASTS -> PodcastHome(nav, podList)
+                        Section.SETTINGS -> SettingsScreen(s, pvm, lib, lvm, nav, setList)
+                    }
                     Route.Search -> SearchScreen(lvm, lib, nav)
                     is Route.AlbumR -> AlbumDetail(lib.albums.firstOrNull { it.id == r.id && it.title == r.title } ?: lib.albums.firstOrNull { it.id == r.id }, nav)
                     is Route.ArtistR -> ArtistDetail(lib.artists.firstOrNull { it.name == r.name }, nav)
-                    is Route.FolderR -> lib.folders.firstOrNull { it.path == r.path }.let { f ->
-                        TrackListDetail(f?.name ?: "フォルダ", r.path, f?.tracks ?: emptyList(), nav,
-                            menu = f?.let { listOf("すべてプレイリストに追加…" to { addTarget = it.tracks }) } ?: emptyList())
-                    }
                     is Route.PlaylistR -> {
                         val p = lib.playlists.firstOrNull { it.id == r.id }
                         if (p == null) LaunchedEffect(r) { back() } else PlaylistDetail(p, lvm, nav, onRename = { renaming = p }, onDeleted = back)
@@ -161,13 +190,13 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     addTarget?.let { targets ->
         AddToPlaylistDialog(
             lib.playlists, targets.size,
-            onPick = { id -> lvm.addToPlaylist(id, targets); addTarget = null; pvm.notify("${targets.size} 曲を追加しました") },
-            onCreate = { name -> lvm.createPlaylist(name, targets); addTarget = null; pvm.notify("「$name」を作成しました") },
+            onPick = { id -> lvm.addToPlaylist(id, targets); addTarget = null; pvm.notify("Added ${countLabel(targets.size, "song")}") },
+            onCreate = { name -> lvm.createPlaylist(name, targets); addTarget = null; pvm.notify("Created “$name”") },
             onDismiss = { addTarget = null },
         )
     }
     renaming?.let { p ->
-        NameDialog("名前を変更", p.name, "変更", { lvm.renamePlaylist(p.id, it); renaming = null }, { renaming = null })
+        NameDialog("Rename playlist", p.name, "Rename", { lvm.renamePlaylist(p.id, it); renaming = null }, { renaming = null })
     }
 }
 
@@ -176,18 +205,18 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
 private fun PlaylistDetail(p: Playlist, lvm: LibraryViewModel, nav: LibNav, onRename: () -> Unit, onDeleted: () -> Unit) {
     val tracks = lvm.tracksOf(p)
     TrackListDetail(
-        p.name, "プレイリスト", tracks, nav,
+        p.name, "Playlist", tracks, nav,
         menu = listOf(
-            "名前を変更" to onRename,
-            "プレイリストを削除" to { onDeleted(); lvm.deletePlaylist(p.id) },
+            "Rename" to onRename,
+            "Delete playlist" to { onDeleted(); lvm.deletePlaylist(p.id) },
         ),
         extraMenu = { i ->
             // 表示上の i 番目 → 保存データ上の位置（端末から消えた曲を除外しているため対応付け直す）
             val real = p.uris.indexOf(tracks[i].uri).takeIf { it >= 0 } ?: i
             listOfNotNull(
-                ("上へ移動" to { lvm.moveInPlaylist(p.id, real, real - 1) }).takeIf { i > 0 },
-                ("下へ移動" to { lvm.moveInPlaylist(p.id, real, real + 1) }).takeIf { i < tracks.lastIndex },
-                "プレイリストから削除" to { lvm.removeFromPlaylist(p.id, real) },
+                ("Move up" to { lvm.moveInPlaylist(p.id, real, real - 1) }).takeIf { i > 0 },
+                ("Move down" to { lvm.moveInPlaylist(p.id, real, real + 1) }).takeIf { i < tracks.lastIndex },
+                "Remove from playlist" to { lvm.removeFromPlaylist(p.id, real) },
             )
         },
     )

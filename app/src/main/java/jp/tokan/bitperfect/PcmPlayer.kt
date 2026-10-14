@@ -45,7 +45,7 @@ class PcmPlayer(private val listener: Listener) {
         val frame = outFormat.frameBytes
         val minBuf = AudioTrack.getMinBufferSize(format.sampleRate, format.channelMask, format.encoding)
         if (minBuf <= 0) {
-            listener.onError("この出力形式は AudioTrack が受け付けません（getMinBufferSize=$minBuf）")
+            listener.onError("AudioTrack does not accept this output format (getMinBufferSize=$minBuf)")
             return false
         }
         val bufBytes = (minBuf * 4 / frame) * frame
@@ -57,7 +57,7 @@ class PcmPlayer(private val listener: Listener) {
                 .setBufferSizeInBytes(bufBytes)
                 .build()
         } catch (e: Exception) {
-            listener.onError("AudioTrack の作成に失敗: ${e.message}")
+            listener.onError("Failed to create AudioTrack: ${e.message}")
             return false
         }
         t.setPreferredDevice(device)
@@ -75,7 +75,7 @@ class PcmPlayer(private val listener: Listener) {
         try {
             src = openSource()
             if (src.output != expected) {
-                throw IllegalStateException("再生時の出力形式が選択時と異なります（${src.output.describe()}）")
+                throw IllegalStateException("Output format changed after selection (${src.output.describe()})")
             }
             val buf = ByteArray(frames * expected.frameBytes)
             // 自動最適化モードだけ float で処理して出力形式へ詰め直す
@@ -103,7 +103,7 @@ class PcmPlayer(private val listener: Listener) {
                     val bb = java.nio.ByteBuffer.wrap(obuf, off, n - off).order(java.nio.ByteOrder.nativeOrder())
                     val w = t.write(bb, n - off, AudioTrack.WRITE_BLOCKING)
                     // ERROR_DEAD_OBJECT などは USB DAC 切断時に起こりうる
-                    if (w < 0) throw IllegalStateException("AudioTrack.write エラー $w（出力デバイスが失われた可能性）")
+                    if (w < 0) throw IllegalStateException("AudioTrack.write error $w (output device may have been lost)")
                     off += w
                     // 一時停止で write が途中で返った場合、残りは捨てずに再開を待つ
                     synchronized(lock) { while (paused && running) lock.wait() }

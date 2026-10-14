@@ -47,17 +47,17 @@ class UsbAudioMonitor(
             val type = when (d.type) {
                 AudioDeviceInfo.TYPE_USB_DEVICE -> "USB_DEVICE"
                 AudioDeviceInfo.TYPE_USB_HEADSET -> "USB_HEADSET"
-                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "有線ヘッドホン"
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired headphones"
                 AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
-                AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth LE Audio（ヘッドセット）"
-                AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE Audio（スピーカー）"
+                AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth LE Audio (headset)"
+                AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE Audio (speaker)"
                 else -> "type=${d.type}"
             }
-            val rates = d.sampleRates.takeIf { it.isNotEmpty() }?.joinToString() ?: "任意(報告なし)"
+            val rates = d.sampleRates.takeIf { it.isNotEmpty() }?.joinToString() ?: "any (not reported)"
             val enc = d.encodings.takeIf { it.isNotEmpty() }
-                ?.joinToString { encodingName(it) } ?: "報告なし"
-            val ch = d.channelCounts.takeIf { it.isNotEmpty() }?.joinToString() ?: "報告なし"
-            return "${d.productName}（$type, id=${d.id}）\n対応レート: $rates\n対応形式: $enc\n対応ch数: $ch"
+                ?.joinToString { encodingName(it) } ?: "not reported"
+            val ch = d.channelCounts.takeIf { it.isNotEmpty() }?.joinToString() ?: "not reported"
+            return "${d.productName} ($type, id=${d.id})\nSample rates: $rates\nFormats: $enc\nChannels: $ch"
         }
     }
 }

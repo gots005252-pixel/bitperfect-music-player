@@ -48,7 +48,7 @@ object WavReader {
 
     fun parse(context: Context, uri: Uri): WavInfo {
         val input = context.contentResolver.openInputStream(uri)
-            ?: throw IOException("ファイルを開けませんでした")
+            ?: throw IOException("Cannot open file")
         input.use { return parse(input) }
     }
 
@@ -59,7 +59,7 @@ object WavReader {
             var off = 0
             while (off < n) {
                 val r = input.read(buf, off, n - off)
-                if (r < 0) throw WavFormatException("ファイルが途中で終わっています")
+                if (r < 0) throw WavFormatException("File ends unexpectedly")
                 off += r
             }
             pos += n
@@ -74,8 +74,8 @@ object WavReader {
         val riff = readExact(12)
         val riffId = String(riff, 0, 4, Charsets.US_ASCII)
         val waveId = String(riff, 8, 4, Charsets.US_ASCII)
-        if (riffId == "RF64") throw WavFormatException("RF64（4GB超WAV）は未対応です")
-        if (riffId != "RIFF" || waveId != "WAVE") throw WavFormatException("WAV（RIFF/WAVE）ではありません")
+        if (riffId == "RF64") throw WavFormatException("RF64 (WAV over 4 GB) is not supported")
+        if (riffId != "RIFF" || waveId != "WAVE") throw WavFormatException("Not a WAV (RIFF/WAVE) file")
 
         var fmt: ByteArray? = null
         while (true) {
@@ -88,7 +88,7 @@ object WavReader {
                     if (size % 2 == 1L) skipExact(1)
                 }
                 "data" -> {
-                    val f = fmt ?: throw WavFormatException("fmt チャンクより前に data チャンクがあります")
+                    val f = fmt ?: throw WavFormatException("data chunk found before fmt chunk")
                     return buildInfo(f, dataOffset = pos, dataSize = size)
                 }
                 else -> skipExact(size + (size % 2)) // LIST などは読み飛ばす（RIFF は偶数境界）
@@ -97,7 +97,7 @@ object WavReader {
     }
 
     private fun buildInfo(fmt: ByteArray, dataOffset: Long, dataSize: Long): WavInfo {
-        if (fmt.size < 16) throw WavFormatException("fmt チャンクが短すぎます")
+        if (fmt.size < 16) throw WavFormatException("fmt chunk too short")
         val b = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
         val tag = b.getShort(0).toInt() and 0xFFFF
         val channels = b.getShort(2).toInt() and 0xFFFF
@@ -111,19 +111,19 @@ object WavReader {
             1 -> isFloat = false
             3 -> isFloat = true
             0xFFFE -> {
-                if (fmt.size < 40) throw WavFormatException("拡張WAVの fmt が短すぎます")
+                if (fmt.size < 40) throw WavFormatException("Extensible WAV fmt chunk too short")
                 validBits = b.getShort(18).toInt() and 0xFFFF
                 val subFormat = b.getShort(24).toInt() and 0xFFFF // GUID 先頭2バイト
                 isFloat = when (subFormat) {
                     1 -> false
                     3 -> true
-                    else -> throw WavFormatException("拡張WAVのサブ形式 $subFormat は未対応です")
+                    else -> throw WavFormatException("Extensible WAV subformat $subFormat is not supported")
                 }
             }
-            else -> throw WavFormatException("WAV の形式コード $tag は未対応です（圧縮WAVなど）")
+            else -> throw WavFormatException("WAV format code $tag is not supported (compressed WAV, etc.)")
         }
         if (channels <= 0 || sampleRate <= 0 || blockAlign != channels * bits / 8) {
-            throw WavFormatException("ヘッダーの値が不整合です（ch=$channels, rate=$sampleRate, align=$blockAlign, bits=$bits）")
+            throw WavFormatException("Inconsistent header (ch=$channels, rate=$sampleRate, align=$blockAlign, bits=$bits)")
         }
         return WavInfo(tag, isFloat, channels, sampleRate, bits, validBits, blockAlign, dataOffset, dataSize)
     }

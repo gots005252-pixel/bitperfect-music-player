@@ -42,8 +42,8 @@ data class Track(
     val ext: String get() = fileName.substringAfterLast('.', "").uppercase()
 
     companion object {
-        const val UNKNOWN_ARTIST = "不明なアーティスト"
-        const val UNKNOWN_ALBUM = "不明なアルバム"
+        const val UNKNOWN_ARTIST = "Unknown artist"
+        const val UNKNOWN_ALBUM = "Unknown album"
     }
 }
 
@@ -119,7 +119,7 @@ object Library {
     fun fromDocument(ctx: Context, uri: Uri): Track {
         val name = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
-        } ?: uri.lastPathSegment ?: "不明"
+        } ?: uri.lastPathSegment ?: "Unknown"
         val r = MediaMetadataRetriever()
         return try {
             r.setDataSource(ctx, uri)

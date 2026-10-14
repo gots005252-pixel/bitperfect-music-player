@@ -58,7 +58,7 @@ class PlaybackService : Service() {
         super.onCreate()
         engine = PlayerEngine.get(application)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "再生中の曲", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
+            NotificationChannel(CHANNEL, "Now playing", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
         )
         session = MediaSession(this, "TokanPlayer").apply {
             setCallback(object : MediaSession.Callback() {
@@ -156,14 +156,14 @@ class PlaybackService : Service() {
             .setDeleteIntent(action(ACTION_STOP))
             .setOngoing(playing)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_prev), "前の曲", action(ACTION_PREV)).build())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_prev), "Previous", action(ACTION_PREV)).build())
             .addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(this, if (playing) R.drawable.ic_pause else R.drawable.ic_play),
-                    if (playing) "一時停止" else "再生", action(ACTION_TOGGLE),
+                    if (playing) "Pause" else "Play", action(ACTION_TOGGLE),
                 ).build()
             )
-            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_next), "次の曲", action(ACTION_NEXT)).build())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_next), "Next", action(ACTION_NEXT)).build())
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
             .build()
         if (!foreground) {

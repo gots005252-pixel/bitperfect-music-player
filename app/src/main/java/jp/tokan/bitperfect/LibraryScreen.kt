@@ -59,25 +59,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** 画面遷移先。 */
+/** Navigation destinations. */
 sealed interface Route {
     data object Home : Route
     data object Search : Route
     data object NowPlaying : Route
     data class AlbumR(val id: Long, val title: String) : Route
     data class ArtistR(val name: String) : Route
-    data class FolderR(val path: String) : Route
     data class PlaylistR(val id: Long) : Route
     data class DlnaR(val location: String, val id: String, val title: String) : Route
     data class PodcastR(val feedUrl: String, val title: String) : Route
 }
 
-/** ライブラリ側の画面が使う操作をまとめたもの。 */
+/** Top-level sections (bottom navigation). */
+enum class Section(val label: String) { MUSIC("Music"), PODCASTS("Podcasts"), SETTINGS("Settings") }
+
+/** Operations used by the library screens. */
 class LibNav(
     val go: (Route) -> Unit,
     val back: () -> Unit,
-    val play: (List<Track>, Int, Boolean) -> Unit, // (一覧, 開始位置, シャッフル)
-    val playEpisode: (Track) -> Unit,              // ポッドキャスト（続きから）
+    val play: (List<Track>, Int, Boolean) -> Unit, // (list, start index, shuffle)
+    val playEpisode: (Track) -> Unit,              // podcast (resume)
     val actions: TrackActions,
     val addAllToPlaylist: (List<Track>) -> Unit,
     val openFiles: () -> Unit,
@@ -85,70 +87,48 @@ class LibNav(
     val currentUri: android.net.Uri?,
 )
 
-private val TABS = listOf("曲", "アルバム", "アーティスト", "フォルダ", "プレイリスト", "ネットワーク")
+private val TABS = listOf("Songs", "Albums", "Artists", "Playlists")
 
+/** Music home: songs / albums / artists / playlists on this device. */
 @Composable
-fun LibraryHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
+fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     var tab by rememberSaveable { mutableStateOf(1) }
-    var section by rememberSaveable { mutableStateOf(0) } // 0 = 音楽、1 = ポッドキャスト
-    // 各タブのスクロール位置（詳細画面から戻っても・タブを切り替えても保たれる）
+    // Scroll position per tab (kept when returning from details or switching tabs)
     val songsState = rememberLazyListState()
     val albumsState = rememberLazyGridState()
     val artistsState = rememberLazyListState()
-    val foldersState = rememberLazyListState()
     val playlistsState = rememberLazyListState()
-    val netState = rememberLazyListState()
-    val podState = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
     var newPlaylist by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            // 見出しがそのまま「音楽 / ポッドキャスト」の切り替え
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
-                listOf("音楽", "ポッドキャスト").forEachIndexed { i, label ->
-                    Text(
-                        label,
-                        Modifier.clip(MaterialTheme.shapes.small).clickable { section = i }.padding(end = 16.dp, top = 4.dp, bottom = 4.dp),
-                        style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
-                        color = if (section == i) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                    )
-                }
-            }
-            if (section == 0) IconButton(onClick = { nav.go(Route.Search) }) { Icon(Icons.Search, "検索") }
+        ScreenTitle("Music") {
+            IconButton(onClick = { nav.go(Route.Search) }) { Icon(Icons.Search, "Search") }
             Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.More, "メニュー") }
+                IconButton(onClick = { menu = true }) { Icon(Icons.More, "Menu") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("ファイルを直接開く") }, onClick = { menu = false; nav.openFiles() })
-                    DropdownMenuItem(text = { Text("ライブラリを再読み込み") }, onClick = { menu = false; vm.refresh() })
+                    DropdownMenuItem(text = { Text("Open files…") }, onClick = { menu = false; nav.openFiles() })
+                    DropdownMenuItem(text = { Text("Rescan library") }, onClick = { menu = false; vm.refresh() })
                 }
             }
-        }
-        if (section == 1) {
-            PodcastTab(nav, podState)
-            return@Column
         }
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp, containerColor = Color.Transparent, divider = {}) {
             TABS.forEachIndexed { i, label -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) }) }
         }
-        if (tab == 5) {
-            NetworkTab(lib, vm, nav, netState)
-            return@Column
-        }
-        if (!lib.hasPermission && tab != 4) {
+        if (!lib.hasPermission && tab != 3) {
             PermissionCard(nav)
             return@Column
         }
-        if (lib.loading && lib.tracks.isEmpty() && tab != 4) {
+        if (lib.loading && lib.tracks.isEmpty() && tab != 3) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             return@Column
         }
-        if (lib.tracks.isEmpty() && tab != 4) {
-            Empty("端末内に音楽ファイルが見つかりません。\n「Music」フォルダなどに入れると自動で表示されます。", nav)
+        if (lib.tracks.isEmpty() && tab != 3) {
+            Empty("No music found on this device.\nFiles in folders such as “Music” appear automatically.", nav)
             return@Column
         }
         when (tab) {
             0 -> LazyColumn(state = songsState, contentPadding = PaddingValues(bottom = 16.dp)) {
-                item { PlayShuffleRow("${lib.tracks.size} 曲", lib.tracks, nav) }
+                item { PlayShuffleRow(countLabel(lib.tracks.size, "song"), lib.tracks, nav) }
                 itemsIndexed(lib.tracks, key = { _, t -> t.uri.toString() }) { i, t ->
                     TrackRow(t, { nav.play(lib.tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri)
                 }
@@ -169,39 +149,34 @@ fun LibraryHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 items(lib.artists, key = { it.name }) { a ->
                     ListRow(
                         lead = { Initial(a.name) },
-                        title = a.name, sub = "${a.albums.size} アルバム · ${a.trackCount} 曲",
+                        title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}",
                     ) { nav.go(Route.ArtistR(a.name)) }
                 }
             }
-            3 -> LazyColumn(state = foldersState, contentPadding = PaddingValues(bottom = 16.dp)) {
-                items(lib.folders, key = { it.path }) { f ->
-                    ListRow(
-                        lead = { IconBox(Icons.Folder) },
-                        title = f.name, sub = "${f.path} · ${f.tracks.size} 曲",
-                    ) { nav.go(Route.FolderR(f.path)) }
-                }
-            }
-            4 -> LazyColumn(state = playlistsState, contentPadding = PaddingValues(bottom = 16.dp)) {
+            3 -> LazyColumn(state = playlistsState, contentPadding = PaddingValues(bottom = 16.dp)) {
                 item {
-                    ListRow(lead = { IconBox(Icons.Add, accent = true) }, title = "新しいプレイリスト", sub = "曲の「︙」→「プレイリストに追加」でも作れます") { newPlaylist = true }
+                    ListRow(lead = { IconBox(Icons.Add, accent = true) }, title = "New playlist", sub = "You can also use a song’s ⋮ → Add to playlist") { newPlaylist = true }
                 }
                 items(lib.playlists, key = { it.id }) { p ->
-                    ListRow(lead = { IconBox(Icons.Queue) }, title = p.name, sub = "${p.uris.size} 曲") { nav.go(Route.PlaylistR(p.id)) }
+                    ListRow(lead = { IconBox(Icons.Queue) }, title = p.name, sub = countLabel(p.uris.size, "song")) { nav.go(Route.PlaylistR(p.id)) }
                 }
             }
         }
     }
-    if (newPlaylist) NameDialog("新しいプレイリスト", "", "作成", { vm.createPlaylist(it); newPlaylist = false }, { newPlaylist = false })
+    if (newPlaylist) NameDialog("New playlist", "", "Create", { vm.createPlaylist(it); newPlaylist = false }, { newPlaylist = false })
 }
+
+/** "1 song", "12 songs". */
+fun countLabel(n: Int, noun: String) = if (n == 1) "1 $noun" else "$n ${noun}s"
 
 @Composable
 private fun PermissionCard(nav: LibNav) {
     Card(Modifier.fillMaxWidth().padding(16.dp)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("端末内の音楽を表示するには許可が必要です", fontWeight = FontWeight.Bold)
-            Text("許可すると、端末内の曲をアルバム・アーティスト・フォルダ別に一覧できます。ファイルの内容が外部に送られることはありません（ネットワーク権限なし）。", style = MaterialTheme.typography.bodyMedium)
-            Button(onClick = nav.requestPermission) { Text("音楽へのアクセスを許可") }
-            OutlinedButton(onClick = nav.openFiles) { Text("許可せずにファイルを直接開く") }
+            Text("Allow access to show your music", fontWeight = FontWeight.Bold)
+            Text("Lets the app list the songs on this device by album and artist. Your files never leave the device.", style = MaterialTheme.typography.bodyMedium)
+            Button(onClick = nav.requestPermission) { Text("Allow access to music") }
+            OutlinedButton(onClick = nav.openFiles) { Text("Open files without access") }
         }
     }
 }
@@ -211,7 +186,7 @@ private fun Empty(msg: String, nav: LibNav) {
     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(msg, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(16.dp))
-        OutlinedButton(onClick = nav.openFiles) { Text("ファイルを直接開く") }
+        OutlinedButton(onClick = nav.openFiles) { Text("Open files…") }
     }
 }
 
@@ -235,7 +210,7 @@ private fun Initial(name: String) {
 }
 
 @Composable
-private fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, accent: Boolean = false) {
+fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, accent: Boolean = false) {
     Box(
         Modifier.size(48.dp).clip(MaterialTheme.shapes.small)
             .background(if (accent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant),
@@ -247,8 +222,8 @@ private fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, accen
 private fun PlayShuffleRow(label: String, tracks: List<Track>, nav: LibNav) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        FilledTonalButton(onClick = { nav.play(tracks, 0, true) }) { Icon(Icons.Shuffle, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("シャッフル") }
-        Button(onClick = { nav.play(tracks, 0, false) }) { Icon(Icons.Play, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("再生") }
+        FilledTonalButton(onClick = { nav.play(tracks, 0, true) }) { Icon(Icons.Shuffle, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Shuffle") }
+        Button(onClick = { nav.play(tracks, 0, false) }) { Icon(Icons.Play, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Play") }
     }
 }
 
@@ -258,10 +233,10 @@ private fun PlayShuffleRow(label: String, tracks: List<Track>, nav: LibNav) {
 fun DetailTop(nav: LibNav, menu: List<Pair<String, () -> Unit>> = emptyList()) {
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = nav.back) { Icon(Icons.Back, "戻る") }
+        IconButton(onClick = nav.back) { Icon(Icons.Back, "Back") }
         Spacer(Modifier.weight(1f))
         if (menu.isNotEmpty()) Box {
-            IconButton(onClick = { open = true }) { Icon(Icons.More, "メニュー") }
+            IconButton(onClick = { open = true }) { Icon(Icons.More, "Menu") }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 menu.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
             }
@@ -272,8 +247,8 @@ fun DetailTop(nav: LibNav, menu: List<Pair<String, () -> Unit>> = emptyList()) {
 @Composable
 fun AlbumDetail(album: Album?, nav: LibNav) {
     Column(Modifier.fillMaxSize()) {
-        DetailTop(nav, album?.let { listOf("すべてプレイリストに追加…" to { nav.addAllToPlaylist(it.tracks) }) } ?: emptyList())
-        if (album == null) return@Column Text("アルバムが見つかりません", Modifier.padding(24.dp))
+        DetailTop(nav, album?.let { listOf("Add all to playlist…" to { nav.addAllToPlaylist(it.tracks) }) } ?: emptyList())
+        if (album == null) return@Column Text("Album not found", Modifier.padding(24.dp))
         val multiDisc = album.tracks.map { it.discNo }.distinct().size > 1
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
@@ -283,7 +258,7 @@ fun AlbumDetail(album: Album?, nav: LibNav) {
                     Column {
                         Text(album.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Text(album.artist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { nav.go(Route.ArtistR(album.artist)) })
-                        Text(listOfNotNull(album.year.takeIf { it > 0 }?.toString(), "${album.tracks.size} 曲", totalTime(album.tracks)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(listOfNotNull(album.year.takeIf { it > 0 }?.toString(), countLabel(album.tracks.size, "song"), totalTime(album.tracks)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -308,16 +283,16 @@ fun AlbumDetail(album: Album?, nav: LibNav) {
 fun ArtistDetail(artist: Artist?, nav: LibNav) {
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav)
-        if (artist == null) return@Column Text("アーティストが見つかりません", Modifier.padding(24.dp))
+        if (artist == null) return@Column Text("Artist not found", Modifier.padding(24.dp))
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
                 Text(artist.name, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             }
-            item { PlayShuffleRow("${artist.albums.size} アルバム · ${artist.trackCount} 曲", artist.tracks, nav) }
+            item { PlayShuffleRow("${countLabel(artist.albums.size, "album")} · ${countLabel(artist.trackCount, "song")}", artist.tracks, nav) }
             items(artist.albums, key = { "${it.id}/${it.title}" }) { a ->
                 ListRow(
                     lead = { AlbumArt(a.id, Modifier.size(56.dp), 8.dp) },
-                    title = a.title, sub = listOfNotNull(a.year.takeIf { it > 0 }?.toString(), "${a.tracks.size} 曲").joinToString(" · "),
+                    title = a.title, sub = listOfNotNull(a.year.takeIf { it > 0 }?.toString(), countLabel(a.tracks.size, "song")).joinToString(" · "),
                 ) { nav.go(Route.AlbumR(a.id, a.title)) }
             }
         }
@@ -335,8 +310,8 @@ fun TrackListDetail(title: String, sub: String, tracks: List<Track>, nav: LibNav
                     Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (tracks.isEmpty()) item { Text("曲がありません。ライブラリの曲の「︙」→「プレイリストに追加」で追加できます。", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            else item { PlayShuffleRow("${tracks.size} 曲 · ${totalTime(tracks)}", tracks, nav) }
+            if (tracks.isEmpty()) item { Text("No songs yet. Use a song’s ⋮ → Add to playlist.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            else item { PlayShuffleRow("${countLabel(tracks.size, "song")} · ${totalTime(tracks)}", tracks, nav) }
             itemsIndexed(tracks, key = { i, t -> "$i/${t.uri}" }) { i, t ->
                 TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri, extraMenu = extraMenu(i))
             }
@@ -353,55 +328,27 @@ fun SearchScreen(vm: LibraryViewModel, lib: LibState, nav: LibNav) {
     val albums = remember(q, lib.albums) { if (q.isBlank()) emptyList() else lib.albums.filter { it.title.contains(q.trim(), true) || it.artist.contains(q.trim(), true) } }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = nav.back) { Icon(Icons.Back, "戻る") }
+            IconButton(onClick = nav.back) { Icon(Icons.Back, "Back") }
             TextField(
-                q, { q = it }, Modifier.weight(1f).focusRequester(focus), placeholder = { Text("曲名・アーティスト・アルバム") }, singleLine = true,
+                q, { q = it }, Modifier.weight(1f).focusRequester(focus), placeholder = { Text("Songs, artists, albums") }, singleLine = true,
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent),
             )
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             if (albums.isNotEmpty()) {
-                item { Text("アルバム", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
+                item { Text("Albums", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
                 items(albums.take(10), key = { "a${it.id}/${it.title}" }) { a ->
                     ListRow(lead = { AlbumArt(a.id, Modifier.size(48.dp), 6.dp) }, title = a.title, sub = a.artist) { nav.go(Route.AlbumR(a.id, a.title)) }
                 }
             }
-            if (tracks.isNotEmpty()) item { Text("曲（${tracks.size}）", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
+            if (tracks.isNotEmpty()) item { Text("Songs (${tracks.size})", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
             itemsIndexed(tracks, key = { _, t -> "t${t.uri}" }) { i, t -> TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri) }
-            if (q.isNotBlank() && tracks.isEmpty() && albums.isEmpty()) item { Text("見つかりません", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (q.isNotBlank() && tracks.isEmpty() && albums.isEmpty()) item { Text("No results", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }
 
-// ---------------------------------------------------------------- ネットワーク（DLNA）
-
-@Composable
-private fun NetworkTab(lib: LibState, vm: LibraryViewModel, nav: LibNav, state: LazyListState) {
-    LaunchedEffect(Unit) { if (!lib.dlnaSearched) vm.discoverDlna() }
-    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 16.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (lib.dlnaSearching) "同じ Wi-Fi の DLNA サーバーを探しています…" else "DLNA サーバー（${lib.dlnaServers.size}）",
-                    Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (lib.dlnaSearching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                else TextButton(onClick = vm::discoverDlna) { Text("再検索") }
-            }
-        }
-        if (lib.dlnaSearched && !lib.dlnaSearching && lib.dlnaServers.isEmpty()) item {
-            Text(
-                "見つかりませんでした。NAS や PC の「メディアサーバー（DLNA）」機能が有効か、スマホと同じ Wi-Fi に接続しているか確認してください。",
-                Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        items(lib.dlnaServers, key = { it.location }) { sv ->
-            ListRow(lead = { IconBox(Icons.Folder, accent = true) }, title = sv.name, sub = java.net.URL(sv.location).host) {
-                nav.go(Route.DlnaR(sv.location, "0", sv.name))
-            }
-        }
-    }
-}
+// ---------------------------------------------------------------- DLNA media server browsing
 
 /** DLNA サーバー内のフォルダ 1 階層。フォルダをたどって曲を選ぶ。 */
 @Composable
@@ -409,21 +356,21 @@ fun DlnaBrowse(route: Route.DlnaR, vm: LibraryViewModel, nav: LibNav) {
     val server = vm.server(route.location)
     var reload by remember { mutableStateOf(0) }
     val page by androidx.compose.runtime.produceState<Result<DlnaPage>?>(null, route, reload) {
-        value = server?.let { vm.browse(it, route.id, force = reload > 0) } ?: Result.failure(IllegalStateException("サーバーが見つかりません（再検索してください）"))
+        value = server?.let { vm.browse(it, route.id, force = reload > 0) } ?: Result.failure(IllegalStateException("Server not found (scan again in Settings)"))
     }
     Column(Modifier.fillMaxSize()) {
-        DetailTop(nav, listOf("再読み込み" to { reload++ }))
+        DetailTop(nav, listOf("Reload" to { reload++ }))
         Text(route.title, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         val r = page
         when {
             r == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            r.isFailure -> Text("読み込めません: ${r.exceptionOrNull()?.message}", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error)
+            r.isFailure -> Text("Couldn’t load: ${r.exceptionOrNull()?.message}", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error)
             else -> {
                 val p = r.getOrThrow()
                 LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-                    if (p.tracks.isNotEmpty()) item { PlayShuffleRow("${p.tracks.size} 曲 · ${totalTime(p.tracks)}", p.tracks, nav) }
+                    if (p.tracks.isNotEmpty()) item { PlayShuffleRow("${countLabel(p.tracks.size, "song")} · ${totalTime(p.tracks)}", p.tracks, nav) }
                     items(p.folders, key = { "f" + it.id }) { f ->
-                        ListRow(lead = { IconBox(Icons.Folder) }, title = f.title, sub = if (f.childCount >= 0) "${f.childCount} 項目" else "フォルダ") {
+                        ListRow(lead = { IconBox(Icons.Folder) }, title = f.title, sub = if (f.childCount >= 0) countLabel(f.childCount, "item") else "Folder") {
                             nav.go(Route.DlnaR(route.location, f.id, f.title))
                         }
                     }
@@ -431,7 +378,7 @@ fun DlnaBrowse(route: Route.DlnaR, vm: LibraryViewModel, nav: LibNav) {
                         TrackRow(t, { nav.play(p.tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri,
                             secondary = listOfNotNull(t.artist, t.album, t.ext).joinToString(" · "))
                     }
-                    if (p.folders.isEmpty() && p.tracks.isEmpty()) item { Text("このフォルダは空です", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    if (p.folders.isEmpty() && p.tracks.isEmpty()) item { Text("This folder is empty", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
         }

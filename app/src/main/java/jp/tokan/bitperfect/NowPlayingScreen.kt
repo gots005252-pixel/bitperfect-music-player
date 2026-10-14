@@ -81,8 +81,8 @@ fun MiniPlayer(s: UiState, art: Bitmap?, vm: PlayerEngine, onOpen: () -> Unit) {
                         Text(t.displayArtist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                IconButton(onClick = vm::togglePlay) { Icon(if (s.playState == PlayState.PLAYING) Icons.Pause else Icons.Play, "再生/一時停止") }
-                IconButton(onClick = vm::next, enabled = s.index < s.queue.lastIndex || s.repeat == Repeat.ALL) { Icon(Icons.Next, "次の曲") }
+                IconButton(onClick = vm::togglePlay) { Icon(if (s.playState == PlayState.PLAYING) Icons.Pause else Icons.Play, "Play/Pause") }
+                IconButton(onClick = vm::next, enabled = s.index < s.queue.lastIndex || s.repeat == Repeat.ALL) { Icon(Icons.Next, "Next") }
             }
         }
     }
@@ -110,22 +110,22 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.Down, "閉じる") }
+            IconButton(onClick = onClose) { Icon(Icons.Down, "Close") }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { showQueue = true }) { Icon(Icons.Queue, "再生キュー") }
+            IconButton(onClick = { showQueue = true }) { Icon(Icons.Queue, "Queue") }
             Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.More, "その他") }
+                IconButton(onClick = { menu = true }) { Icon(Icons.More, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (t != null && !t.podcast) DropdownMenuItem(text = { Text("プレイリストに追加") }, onClick = { menu = false; actions.addToPlaylist(t) })
-                    if (t != null && !t.isRemote) DropdownMenuItem(text = { Text("アルバムへ移動") }, onClick = { menu = false; onAlbum(t) })
-                    DropdownMenuItem(text = { Text("再生の詳細") }, onClick = { menu = false; showDetails = true })
+                    if (t != null && !t.podcast) DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { menu = false; actions.addToPlaylist(t) })
+                    if (t != null && !t.isRemote) DropdownMenuItem(text = { Text("Go to album") }, onClick = { menu = false; onAlbum(t) })
+                    DropdownMenuItem(text = { Text("Playback details") }, onClick = { menu = false; showDetails = true })
                 }
             }
         }
         AlbumArt(t?.albumId ?: 0, Modifier.padding(horizontal = 28.dp, vertical = 8.dp).fillMaxWidth().aspectRatio(1f), 20.dp, bitmap = art)
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)) {
-            Text(t?.displayTitle ?: "曲が選ばれていません", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(t?.displayTitle ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (t != null) {
                 Text(t.displayArtist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onArtist(t.groupArtist) })
             }
@@ -133,13 +133,13 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
         SeekBar(s, vm::seekTo)
 
         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            ToggleIcon(Icons.Shuffle, "シャッフル", s.shuffle, vm::toggleShuffle)
-            IconButton(onClick = vm::previous, enabled = t != null, modifier = Modifier.size(56.dp)) { Icon(Icons.Prev, "前の曲", Modifier.size(36.dp)) }
+            ToggleIcon(Icons.Shuffle, "Shuffle", s.shuffle, vm::toggleShuffle)
+            IconButton(onClick = vm::previous, enabled = t != null, modifier = Modifier.size(56.dp)) { Icon(Icons.Prev, "Previous", Modifier.size(36.dp)) }
             FilledIconButton(onClick = vm::togglePlay, enabled = t != null, modifier = Modifier.size(76.dp)) {
-                Icon(if (s.playState == PlayState.PLAYING) Icons.Pause else Icons.Play, "再生/一時停止", Modifier.size(40.dp))
+                Icon(if (s.playState == PlayState.PLAYING) Icons.Pause else Icons.Play, "Play/Pause", Modifier.size(40.dp))
             }
-            IconButton(onClick = vm::next, enabled = s.index < s.queue.lastIndex || s.repeat == Repeat.ALL, modifier = Modifier.size(56.dp)) { Icon(Icons.Next, "次の曲", Modifier.size(36.dp)) }
-            ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "リピート", s.repeat != Repeat.OFF, vm::cycleRepeat)
+            IconButton(onClick = vm::next, enabled = s.index < s.queue.lastIndex || s.repeat == Repeat.ALL, modifier = Modifier.size(56.dp)) { Icon(Icons.Next, "Next", Modifier.size(36.dp)) }
+            ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "Repeat", s.repeat != Repeat.OFF, vm::cycleRepeat)
         }
 
         VolumeRow(s.volumeDb, vm::setVolumeDb)
@@ -149,7 +149,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(msg, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    TextButton(onClick = vm::dismissBanner) { Text("閉じる") }
+                    TextButton(onClick = vm::dismissBanner) { Text("Dismiss") }
                 }
             }
         }
@@ -175,7 +175,7 @@ private fun StatusRow(s: UiState, onRoute: () -> Unit, onSound: () -> Unit) {
     val playing = s.current != null && s.route.isNotEmpty() && s.routeOk != null
     val routeText = when {
         playing -> s.route
-        else -> s.usbName ?: "出力機器 未接続"
+        else -> s.usbName ?: "No output device"
     }
     val active = listOf(s.bandOpt, s.normalize, s.crossfeed).count { it }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -186,7 +186,7 @@ private fun StatusRow(s: UiState, onRoute: () -> Unit, onSound: () -> Unit) {
         }
         TextButton(onClick = onSound) {
             Icon(Icons.Tune, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-            Text(if (active > 0) "サウンド・$active" else "サウンド")
+            Text(if (active > 0) "Sound · $active" else "Sound")
         }
     }
 }
@@ -221,23 +221,31 @@ private fun SeekBar(s: UiState, onSeek: (Long) -> Unit) {
 @Composable
 private fun SoundSheet(s: UiState, vm: PlayerEngine) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-        Text("サウンド", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        SettingSwitch("音量をそろえる", "曲ごとの音量差をなくします（配信サービスと同じ −14 LUFS 基準）", s.normalize, vm::setNormalize)
+        Text("Sound", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        SoundSettings(s, vm)
+    }
+}
+
+/** Sound processing switches (shared by the Sound sheet and Settings). */
+@Composable
+fun SoundSettings(s: UiState, vm: PlayerEngine) {
+    Column(Modifier.fillMaxWidth()) {
+        SettingSwitch("Volume leveling", "Evens out loudness between tracks (−14 LUFS, same as major streaming services)", s.normalize, vm::setNormalize)
         if (s.normalize) {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("曲全体で一定（推奨）") })
-                FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text("連続可変") })
+                FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("Per track (recommended)") })
+                FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text("Adaptive") })
             }
         }
-        SettingSwitch("帯域最適化", "音の入っていない超低域・高域を取り除きます", s.bandOpt, vm::setBandOpt)
-        SettingSwitch("クロスフィード", "ヘッドホンで左右の分離を和らげ、スピーカーに近い聴こえ方にします", s.crossfeed, vm::setCrossfeed)
+        SettingSwitch("Band optimization", "Removes empty sub-bass and ultrasonic bands from each track", s.bandOpt, vm::setBandOpt)
+        SettingSwitch("Crossfeed", "Softens extreme stereo separation on headphones for a more speaker-like image", s.crossfeed, vm::setCrossfeed)
         HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         Text(
-            "ラウドネス補償は常に有効です（アプリの音量を下げたときだけ、聞こえにくくなる低音を補います）。",
+            "Loudness compensation is always on: when you lower the in-app volume, it restores the bass your ears lose at low levels.",
             Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (!s.fxInfo.isNullOrEmpty()) Text(
-            "いまの処理：${s.fxInfo}", Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            "Now: ${s.fxInfo}", Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
         )
     }
@@ -259,15 +267,15 @@ private fun SettingSwitch(title: String, desc: String, on: Boolean, onChange: (B
 @Composable
 private fun VolumeRow(db: Float, onChange: (Float) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Volume, "音量", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(Icons.Volume, "Volume", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Slider(
             value = db, onValueChange = { onChange(it.roundToInt().toFloat()) },
             valueRange = Gain.MIN_DB..0f, modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         )
         Text(
             when {
-                db <= Gain.MIN_DB -> "ミュート"
-                db >= 0f -> "最大"
+                db <= Gain.MIN_DB -> "Mute"
+                db >= 0f -> "Max"
                 else -> "${db.roundToInt()} dB"
             },
             Modifier.width(56.dp), textAlign = TextAlign.End, style = MaterialTheme.typography.labelLarge,
@@ -282,17 +290,17 @@ private fun QueueSheet(s: UiState, vm: PlayerEngine) {
     LaunchedEffect(Unit) { if (s.index > 2) listState.scrollToItem(s.index - 2) }
     Column {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("再生キュー", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (s.queue.isNotEmpty()) TextButton(onClick = vm::clearQueue) { Text("すべて消去") }
+            Text("Queue", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (s.queue.isNotEmpty()) TextButton(onClick = vm::clearQueue) { Text("Clear all") }
         }
-        if (s.queue.isEmpty()) Text("キューは空です。ライブラリから曲を選んでください。", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (s.queue.isEmpty()) Text("The queue is empty. Pick something from Music or Podcasts.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 32.dp)) {
             itemsIndexed(s.queue, key = { i, t -> "$i/${t.uri}" }) { i, t ->
                 TrackRow(
                     t, { vm.playIndex(i) },
                     TrackActions({ vm.playNext(listOf(it)) }, { vm.enqueue(listOf(it)) }, {}),
                     highlighted = i == s.index,
-                    extraMenu = listOf("キューから削除" to { vm.removeFromQueue(i) }),
+                    extraMenu = listOf("Remove from queue" to { vm.removeFromQueue(i) }),
                 )
             }
         }
@@ -305,46 +313,46 @@ private fun QueueSheet(s: UiState, vm: PlayerEngine) {
 private fun DetailsSheet(s: UiState) {
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
-            Text("再生の詳細", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Playback details", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(s.deviceInfo, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
-            Section("出力経路", "DAC 直結：OS のミキサー（リサンプル・音量処理・他アプリとの混合）を通さずに DAC へ送る経路。") {
-                Item("経路", if (s.routeOk == true) "${s.route}（OS による変換なし）" else s.route.ifEmpty { "—" })
-                Item("DAC へ送る形式", s.outputFormat ?: "—")
-                Item("実際の出力先", s.routedDevice ?: "—")
+            Section("Output path", "DAC direct: audio goes to the DAC without the system mixer (no resampling, volume processing or mixing with other apps).") {
+                Item("Path", if (s.routeOk == true) "${s.route} (no system conversion)" else s.route.ifEmpty { "—" })
+                Item("Format sent", s.outputFormat ?: "—")
+                Item("Routed device", s.routedDevice ?: "—")
             }
         }
         item {
-            Section("音源", null) {
-                Item("ファイルの形式", s.sourceFormat ?: "—")
-                Item("デコーダー", s.decoder ?: "—")
-                Item("デコード後の形式", s.decodedFormat ?: "—")
+            Section("Source", null) {
+                Item("File format", s.sourceFormat ?: "—")
+                Item("Decoder", s.decoder ?: "—")
+                Item("Decoded format", s.decodedFormat ?: "—")
             }
         }
         item {
-            Section("アプリ内の処理", "処理は 64bit 浮動小数点で行い、DAC へは 24bit 以上で送ります（16bit 経路のみの場合はディザ付き）。") {
-                Item("帯域最適化", if (s.bandOpt) "ON：音の入っていない超低域・高域を 4 次フィルターで除去" else "OFF")
-                Item("音量そろえ", if (!s.normalize) "OFF" else if (s.wholeTrack) "ON：再生開始は連続可変 → 曲全体の解析（ITU-R BS.1770、目標 −14 LUFS）が終わると滑らかに一定へ" else "ON：連続可変（数秒単位で追従）")
-                Item("ラウドネス補償", "常時：アプリ内音量を下げた分に応じて低域（180 Hz 以下）と高域を持ち上げ、小音量でも低音が痩せて聞こえないようにする（ISO 226 等ラウドネス曲線の約 7 割）。音量 0 dB では働かない")
-                Item("クロスフィード", if (s.crossfeed) "ON：左右の音を 700 Hz 以下で 4.5 dB 混ぜ、スピーカーで聴く自然さに近づける（Bauer 方式）" else "OFF")
-                Item("状態", s.fxInfo?.ifEmpty { null } ?: "処理なし")
-                Item("アプリ内音量", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")
+            Section("Processing", "Processed in 64-bit floating point and sent at 24-bit or better (dithered when only 16-bit is available).") {
+                Item("Band optimization", if (s.bandOpt) "On: empty sub-bass/ultrasonic bands removed with 4th-order filters" else "Off")
+                Item("Volume leveling", if (!s.normalize) "Off" else if (s.wholeTrack) "On: adaptive at first, then glides to a fixed per-track gain once the whole track is analyzed (ITU-R BS.1770, −14 LUFS)" else "On: adaptive (follows over a few seconds)")
+                Item("Loudness compensation", "Always on: boosts bass (below 180 Hz) and a little treble in proportion to the in-app volume reduction, about 70% of the ISO 226 equal-loudness correction. Inactive at max volume.")
+                Item("Crossfeed", if (s.crossfeed) "On: Bauer method, 700 Hz / 4.5 dB" else "Off")
+                Item("Status", s.fxInfo?.ifEmpty { null } ?: "No processing")
+                Item("In-app volume", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")
             }
         }
         item {
-            Section("出力機器（USB DAC / Bluetooth）", null) {
-                Text(s.usbDevice ?: "未接続", style = MaterialTheme.typography.bodyMedium)
+            Section("Output device", null) {
+                Text(s.usbDevice ?: "Not connected", style = MaterialTheme.typography.bodyMedium)
                 if (s.usbDevice != null) {
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Text("OS を通さずに出せる形式", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    if (s.dacFormats.isEmpty()) Text("なし（OS ミキサー経由のみ）", style = MaterialTheme.typography.bodySmall)
-                    s.dacFormats.forEach { Text("・$it", style = MaterialTheme.typography.bodySmall) }
+                    Text("Bit-perfect formats", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    if (s.dacFormats.isEmpty()) Text("None (system mixer only)", style = MaterialTheme.typography.bodySmall)
+                    s.dacFormats.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }
         if (s.messages.isNotEmpty()) item {
-            Section("ログ", null) { s.messages.asReversed().forEach { Text("・$it", style = MaterialTheme.typography.bodySmall) } }
+            Section("Log", null) { s.messages.asReversed().forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) } }
         }
     }
 }

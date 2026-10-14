@@ -2,6 +2,7 @@ package jp.tokan.bitperfect
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,100 +18,170 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
+import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 
-/** ライブラリの「ポッドキャスト」タブ：番組検索と登録番組の一覧。 */
+/**
+ * Podcasts home: search (with suggestions while typing), subscribed shows, and top charts by genre.
+ */
 @Composable
-fun PodcastTab(nav: LibNav, state: LazyListState) {
+fun PodcastHome(nav: LibNav, state: LazyListState) {
     var q by rememberSaveable { mutableStateOf("") }
-    var results by remember { mutableStateOf<Result<List<PodcastShow>>?>(null) }
-    var searching by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val doSearch = {
-        if (q.isNotBlank() && !searching) {
-            searching = true
-            scope.launch {
-                results = withContext(Dispatchers.IO) { runCatching { Podcasts.search(q) } }
-                searching = false
-            }
-        }
+    var submitted by rememberSaveable { mutableStateOf("") }          // query of the full result list ("" = none)
+    var suggestions by remember { mutableStateOf<List<PodcastShow>>(emptyList()) }
+    var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    val focus = LocalFocusManager.current
+
+    // Suggestions while typing (debounced)
+    LaunchedEffect(q) {
+        if (q.trim().length < 2 || q.trim() == submitted) { suggestions = emptyList(); return@LaunchedEffect }
+        delay(350)
+        suggestions = withContext(Dispatchers.IO) { runCatching { Podcasts.search(q, 8) }.getOrDefault(emptyList()) }
     }
+    val results by produceState<Result<List<PodcastShow>>?>(null, submitted) {
+        value = if (submitted.isBlank()) null else withContext(Dispatchers.IO) { runCatching { Podcasts.search(submitted) } }
+    }
+    val charts by produceState<Result<List<PodcastShow>>?>(null) {
+        value = withContext(Dispatchers.IO) { runCatching { Podcasts.topCharts() } }
+    }
+    val submit = { if (q.isNotBlank()) { submitted = q.trim(); suggestions = emptyList(); focus.clearFocus() } }
+
     LazyColumn(state = state, contentPadding = PaddingValues(bottom = 16.dp)) {
+        item { ScreenTitle("Podcasts") }
         item {
-            Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextField(
-                    q, { q = it }, Modifier.weight(1f), placeholder = { Text("番組名・キーワードで検索") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { doSearch() }),
-                    colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent),
-                )
-                if (results != null) TextButton(onClick = { results = null; q = "" }) { Text("閉じる") }
-                else TextButton(onClick = { doSearch() }, enabled = q.isNotBlank()) { Text("検索") }
-            }
+            OutlinedTextField(
+                q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                placeholder = { Text("Search shows") }, singleLine = true,
+                leadingIcon = { Icon(Icons.Search, null) },
+                trailingIcon = {
+                    if (q.isNotEmpty()) IconButton(onClick = { q = ""; submitted = ""; suggestions = emptyList() }) { Icon(Icons.Close, "Clear") }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submit() }),
+                shape = MaterialTheme.shapes.extraLarge,
+            )
         }
-        if (searching) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
-        val r = results
-        if (r != null && !searching) {
-            val list = r.getOrNull()
+        // Suggestions dropdown
+        if (suggestions.isNotEmpty()) {
+            items(suggestions, key = { "g" + it.feedUrl }) { show -> ShowRow(show, nav, compact = true) }
+            item {
+                TextButton(onClick = { submit() }, Modifier.padding(start = 8.dp)) { Text("See all results for “${q.trim()}”") }
+            }
+            return@LazyColumn
+        }
+        // Full search results
+        if (submitted.isNotBlank()) {
+            item { SectionLabel("Results for “$submitted”") }
+            val r = results
             when {
-                list == null -> item { Hint("検索できません: ${r.exceptionOrNull()?.message}（通信状態を確認してください）") }
-                list.isEmpty() -> item { Hint("見つかりませんでした") }
-                else -> items(list, key = { "s" + it.feedUrl }) { show -> ShowRow(show, nav) }
+                r == null -> item { Loading() }
+                r.isFailure -> item { Hint("Search failed: ${r.exceptionOrNull()?.message}. Check your connection.") }
+                r.getOrThrow().isEmpty() -> item { Hint("No shows found.") }
+                else -> items(r.getOrThrow(), key = { "r" + it.feedUrl }) { show -> ShowRow(show, nav) }
             }
-        } else if (r == null) {
-            item { Text("登録した番組", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall) }
-            if (Podcasts.subs.isEmpty()) item {
-                Hint("上の検索で番組を探して「登録」すると、ここに並びます。\n再生位置は自動で記録され、次は続きから聴けます。")
-            }
+            return@LazyColumn
+        }
+        // Your shows
+        if (Podcasts.subs.isNotEmpty()) {
+            item { SectionLabel("Your shows") }
             items(Podcasts.subs.toList(), key = { "p" + it.feedUrl }) { show -> ShowRow(show, nav) }
+        }
+        // Top charts
+        item { SectionLabel("Top charts") }
+        val c = charts
+        when {
+            c == null -> item { Loading() }
+            c.isFailure -> item { Hint("Couldn't load charts: ${c.exceptionOrNull()?.message}") }
+            else -> {
+                val all = c.getOrThrow()
+                val genres = all.map { it.genre }.filter { it.isNotEmpty() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+                item {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = genre == null, onClick = { genre = null }, label = { Text("All") })
+                        genres.forEach { g -> FilterChip(selected = genre == g, onClick = { genre = if (genre == g) null else g }, label = { Text(g) }) }
+                    }
+                }
+                val shown = if (genre == null) all else all.filter { it.genre == genre }
+                itemsIndexed(shown, key = { _, s -> "c" + s.feedUrl }) { i, show -> ShowRow(show, nav, rank = i + 1) }
+            }
         }
     }
 }
 
 @Composable
-private fun ShowRow(show: PodcastShow, nav: LibNav) {
-    ListRow(
-        lead = { AlbumArt(0, Modifier.size(56.dp), 8.dp, artUrl = show.artUrl) },
-        title = show.title,
-        sub = listOf(show.author, if (Podcasts.isSubscribed(show.feedUrl)) "登録済み" else "").filter { it.isNotEmpty() }.joinToString(" · "),
-    ) { nav.go(Route.PodcastR(show.feedUrl, show.title)) }
+fun ScreenTitle(title: String, actions: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        actions()
+    }
+}
+
+@Composable
+fun SectionLabel(text: String) =
+    Text(text, Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+@Composable
+private fun Loading() = Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+
+@Composable
+private fun ShowRow(show: PodcastShow, nav: LibNav, compact: Boolean = false, rank: Int? = null) {
+    Row(
+        Modifier.fillMaxWidth().clickable { nav.go(Route.PodcastR(show.feedUrl, show.title)) }.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (rank != null) Text("$rank", Modifier.width(32.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        AlbumArt(0, Modifier.size(if (compact) 44.dp else 56.dp), 8.dp, artUrl = show.artUrl)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(show.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOf(show.author, show.genre.takeIf { !compact } ?: "", if (Podcasts.isSubscribed(show.feedUrl)) "Subscribed" else "")
+                    .filter { it.isNotEmpty() }.joinToString(" · "),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable
 private fun Hint(msg: String) =
     Text(msg, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 
-/** 番組のエピソード一覧。タップで続きから再生。 */
+/** Episode list of a show. Tap to play (resumes where you left off). */
 @Composable
 fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
     var reload by remember { mutableStateOf(0) }
@@ -118,15 +189,15 @@ fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
         value = withContext(Dispatchers.IO) { runCatching { Podcasts.fetch(route.feedUrl) } }
     }
     Column(Modifier.fillMaxSize()) {
-        DetailTop(nav, listOf("再読み込み" to { reload++ }))
+        DetailTop(nav, listOf("Reload" to { reload++ }))
         val r = feed
         when {
             r == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             r.isFailure -> Column(Modifier.padding(20.dp)) {
                 Text(route.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
-                Text("読み込めません: ${r.exceptionOrNull()?.message}", color = MaterialTheme.colorScheme.error)
-                if (Podcasts.isSubscribed(route.feedUrl)) TextButton(onClick = { Podcasts.unsubscribe(route.feedUrl); nav.back() }) { Text("登録を解除") }
+                Text("Couldn't load this show: ${r.exceptionOrNull()?.message}", color = MaterialTheme.colorScheme.error)
+                if (Podcasts.isSubscribed(route.feedUrl)) TextButton(onClick = { Podcasts.unsubscribe(route.feedUrl); nav.back() }) { Text("Unsubscribe") }
             }
             else -> {
                 val f = r.getOrThrow()
@@ -139,13 +210,13 @@ fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(f.show.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                 if (f.show.author.isNotEmpty()) Text(f.show.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (subscribed) OutlinedButton(onClick = { Podcasts.unsubscribe(f.show.feedUrl) }) { Text("登録済み（解除）") }
-                                else Button(onClick = { Podcasts.subscribe(f.show) }) { Text("登録") }
+                                if (subscribed) OutlinedButton(onClick = { Podcasts.unsubscribe(f.show.feedUrl) }) { Text("Subscribed") }
+                                else Button(onClick = { Podcasts.subscribe(f.show) }) { Text("Subscribe") }
                             }
                         }
                     }
-                    item { Text("${f.episodes.size} エピソード", Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    if (f.episodes.isEmpty()) item { Hint("エピソードがありません") }
+                    item { Text("${f.episodes.size} episodes", Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    if (f.episodes.isEmpty()) item { Hint("No episodes.") }
                     items(f.episodes.take(300), key = { it.id + it.audioUrl }) { e ->
                         val t = remember(e) { Podcasts.toTrack(f.show, e) }
                         EpisodeRow(e, t, highlighted = t.uri == nav.currentUri) { nav.playEpisode(t) }
@@ -156,14 +227,16 @@ fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
     }
 }
 
-private val dateFmt = SimpleDateFormat("yyyy/M/d", Locale.JAPAN)
+private val dateFmt: DateFormat = DateFormat.getDateInstance(DateFormat.MEDIUM)
 
 @Composable
 private fun EpisodeRow(e: Episode, t: Track, highlighted: Boolean, onClick: () -> Unit) {
     val key = t.uri.toString()
+    val done = Podcasts.isDone(key)
+    val pos = Podcasts.position(key)
     val status = when {
-        Podcasts.isDone(key) -> "再生済み"
-        Podcasts.position(key) > 0 -> "続きから ${fmtTime(Podcasts.position(key))}"
+        done -> "Played"
+        pos > 0 -> "Resume at ${fmtTime(pos)}"
         else -> null
     }
     Column(
@@ -173,7 +246,7 @@ private fun EpisodeRow(e: Episode, t: Track, highlighted: Boolean, onClick: () -
     ) {
         Text(
             e.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            color = when { highlighted -> MaterialTheme.colorScheme.primary; Podcasts.isDone(key) -> MaterialTheme.colorScheme.onSurfaceVariant; else -> Color.Unspecified },
+            color = when { highlighted -> MaterialTheme.colorScheme.primary; done -> MaterialTheme.colorScheme.onSurfaceVariant; else -> Color.Unspecified },
             fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
         )
         Text(
@@ -183,7 +256,7 @@ private fun EpisodeRow(e: Episode, t: Track, highlighted: Boolean, onClick: () -
                 status,
             ).joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
-            color = if (status != null && !Podcasts.isDone(key)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (status != null && !done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

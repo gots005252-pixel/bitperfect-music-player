@@ -23,6 +23,10 @@ object Icons {
         rect(3f, 11f, 14f, 13f); rect(14f, 9f, 17f, 15f); rect(17f, 11f, 21f, 13f)
         rect(3f, 16f, 9f, 18f); rect(9f, 14f, 12f, 20f); rect(12f, 16f, 21f, 18f)
     }
+    val Close = icon("close") { moveTo(5.40f, 6.80f); lineTo(6.80f, 5.40f); lineTo(12.00f, 10.60f); lineTo(17.20f, 5.40f); lineTo(18.60f, 6.80f); lineTo(13.40f, 12.00f); lineTo(18.60f, 17.20f); lineTo(17.20f, 18.60f); lineTo(12.00f, 13.40f); lineTo(6.80f, 18.60f); lineTo(5.40f, 17.20f); lineTo(10.60f, 12.00f); close() }
+    val Settings = icon("settings") { moveTo(18.83f, 10.47f); lineTo(21.52f, 10.76f); lineTo(21.52f, 13.24f); lineTo(18.83f, 13.53f); lineTo(17.91f, 15.75f); lineTo(19.61f, 17.85f); lineTo(17.85f, 19.61f); lineTo(15.75f, 17.91f); lineTo(13.53f, 18.83f); lineTo(13.24f, 21.52f); lineTo(10.76f, 21.52f); lineTo(10.47f, 18.83f); lineTo(8.25f, 17.91f); lineTo(6.15f, 19.61f); lineTo(4.39f, 17.85f); lineTo(6.09f, 15.75f); lineTo(5.17f, 13.53f); lineTo(2.48f, 13.24f); lineTo(2.48f, 10.76f); lineTo(5.17f, 10.47f); lineTo(6.09f, 8.25f); lineTo(4.39f, 6.15f); lineTo(6.15f, 4.39f); lineTo(8.25f, 6.09f); lineTo(10.47f, 5.17f); lineTo(10.76f, 2.48f); lineTo(13.24f, 2.48f); lineTo(13.53f, 5.17f); lineTo(15.75f, 6.09f); lineTo(17.85f, 4.39f); lineTo(19.61f, 6.15f); lineTo(17.91f, 8.25f); close(); moveTo(15.20f, 12.00f); lineTo(14.77f, 13.60f); lineTo(13.60f, 14.77f); lineTo(12.00f, 15.20f); lineTo(10.40f, 14.77f); lineTo(9.23f, 13.60f); lineTo(8.80f, 12.00f); lineTo(9.23f, 10.40f); lineTo(10.40f, 9.23f); lineTo(12.00f, 8.80f); lineTo(13.60f, 9.23f); lineTo(14.77f, 10.40f); close() }
+    // マイク（ポッドキャスト）
+    val Podcast = icon("podcast") { rect(9f, 3f, 15f, 13f); rect(6f, 10f, 8f, 14f); rect(16f, 10f, 18f, 14f); rect(6f, 14f, 18f, 16f); rect(11f, 16f, 13f, 19f); rect(8f, 19f, 16f, 21f) }
     val Play = icon("play") { moveTo(8f, 5f); lineTo(19f, 12f); lineTo(8f, 19f); close() }
     val Pause = icon("pause") { rect(6f, 5f, 10f, 19f); rect(14f, 5f, 18f, 19f) }
     val Next = icon("next") { moveTo(6f, 6f); lineTo(14.5f, 12f); lineTo(6f, 18f); close(); rect(16f, 6f, 18f, 18f) }

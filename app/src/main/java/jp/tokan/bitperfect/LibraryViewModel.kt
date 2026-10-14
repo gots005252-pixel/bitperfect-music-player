@@ -101,7 +101,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun createPlaylist(name: String, initial: List<Track> = emptyList()): Long {
         val id = System.currentTimeMillis()
         initial.forEach(::remember)
-        edit { it + Playlist(id, name.ifBlank { "新しいプレイリスト" }, initial.map(Track::uri)) }
+        edit { it + Playlist(id, name.ifBlank { "New playlist" }, initial.map(Track::uri)) }
         return id
     }
 

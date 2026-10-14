@@ -29,11 +29,11 @@ object Lan {
 
     /** 許可されない通信先なら IOException。 */
     fun require(url: String) {
-        val u = try { URI(url) } catch (e: Exception) { throw IOException("URL が不正です: $url") }
+        val u = try { URI(url) } catch (e: Exception) { throw IOException("Invalid URL: $url") }
         if (u.scheme != "http") return // https は暗号化あり、content:// などは端末内
-        val host = u.host ?: throw IOException("URL にホストがありません")
+        val host = u.host ?: throw IOException("URL has no host")
         if (host.lowercase() in publicHttpHosts) return
         val addrs = InetAddress.getAllByName(host)
-        if (addrs.isEmpty() || !addrs.all(::isLocal)) throw IOException("暗号化なしの通信は家庭内 LAN 以外（$host）へは行いません")
+        if (addrs.isEmpty() || !addrs.all(::isLocal)) throw IOException("Unencrypted connections are only allowed on the home network (blocked: $host)")
     }
 }

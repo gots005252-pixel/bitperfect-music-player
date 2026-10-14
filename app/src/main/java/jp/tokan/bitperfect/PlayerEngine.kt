@@ -119,7 +119,7 @@ class PlayerEngine private constructor(private val app: Application) {
 
     private val player = PcmPlayer(object : PcmPlayer.Listener {
         override fun onRouted(device: AudioDeviceInfo?) {
-            _state.update { it.copy(routedDevice = device?.let { d -> "${d.productName}（type=${d.type}）" } ?: "不明") }
+            _state.update { it.copy(routedDevice = device?.let { d -> "${d.productName} (type=${d.type})" } ?: "Unknown") }
         }
         override fun onFinished(inexactSamples: Long) {
             val s = _state.value
@@ -132,7 +132,7 @@ class PlayerEngine private constructor(private val app: Application) {
             }
         }
         override fun onError(message: String) {
-            addMessage("エラー: $message", banner = true)
+            addMessage("Error: $message", banner = true)
             stop()
         }
     })
@@ -171,8 +171,8 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         // 再生中の機器が外れたら止める（別の機器やスピーカーから急に音が出ないように）
         if (previous != null && previous.id != device?.id && isActive()) {
-            val what = when { UsbAudioMonitor.isBluetooth(previous) -> "Bluetooth 機器"; UsbAudioMonitor.isWired(previous) -> "ヘッドホン"; else -> "USB DAC" }
-            addMessage("$what が外れたため停止しました。つなぎ直して再生してください。", banner = true)
+            val what = when { UsbAudioMonitor.isBluetooth(previous) -> "Bluetooth device"; UsbAudioMonitor.isWired(previous) -> "Headphones"; else -> "USB DAC" }
+            addMessage("$what disconnected, so playback stopped. Reconnect and press play.", banner = true)
             stop(clearFor = previous)
         }
         // OS を通さずに出せる形式（BIT_PERFECT 経路）の一覧
@@ -205,7 +205,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (tracks.isEmpty()) return
         val start = _state.value.queue.size
         _state.update { it.copy(queue = it.queue + tracks) }
-        if (_state.value.current == null) playIndex(start) else notify("${tracks.size} 曲をキューに追加しました")
+        if (_state.value.current == null) playIndex(start) else notify("Added ${tracks.size} to queue")
         preAnalyzeNext()
     }
 
@@ -214,7 +214,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val s = _state.value
         if (s.current == null) return enqueue(tracks)
         _state.update { it.copy(queue = it.queue.toMutableList().apply { addAll(s.index + 1, tracks) }) }
-        notify("次に再生します")
+        notify("Will play next")
         preAnalyzeNext()
     }
 
@@ -376,15 +376,15 @@ class PlayerEngine private constructor(private val app: Application) {
         _artwork.value = null
         _state.update {
             it.copy(index = i, playState = PlayState.LOADING, positionMs = startMs, durationMs = maxOf(0, track.durationMs),
-                banner = null, sourceShort = null, fxInfo = null, route = "読み込み中", routeOk = null)
+                banner = null, sourceShort = null, fxInfo = null, route = "Loading", routeOk = null)
         }
         loadJob = scope.launch {
             launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
             // ヘッダー解析とデコーダー起動は UI スレッド外で
             val probe = withContext(Dispatchers.IO) { runCatching { PcmSources.open(ctx, track.uri).use { Probe(it) } } }
             val p = probe.getOrElse { e ->
-                _state.update { it.copy(playState = PlayState.IDLE, route = "再生できません", routeOk = false) }
-                addMessage("読み込めません: ${e.message}（この端末のデコーダーが対応していない形式の可能性）", banner = true)
+                _state.update { it.copy(playState = PlayState.IDLE, route = "Cannot play", routeOk = false) }
+                addMessage("Cannot open: ${e.message} (the format may not be supported by this device's decoder)", banner = true)
                 return@launch
             }
             pcm = p.output
@@ -425,7 +425,7 @@ class PlayerEngine private constructor(private val app: Application) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                addMessage("曲全体の音量解析に失敗（連続可変のまま再生）: ${e.message}")
+                addMessage("Whole-track loudness analysis failed (staying adaptive): ${e.message}")
                 return@launch
             }
             Loudness.save(ctx, track.uri, dur, r)
@@ -438,7 +438,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val g = Loudness.gainDb(r, limiter = true)
         fx.fixGain(g, smooth)
         val pk = if (r.peak > 0) "%.1f".format(20 * log10(r.peak)) else "-∞"
-        loudText = "曲全体 ${"%.1f".format(r.lufs)} LUFS（ピーク $pk dBFS）→ ${"%+.1f".format(g)} dB で一定"
+        loudText = "Track ${"%.1f".format(r.lufs)} LUFS (peak $pk dBFS) → fixed ${"%+.1f".format(g)} dB"
     }
 
     /** 再生中に、キューの次の曲を先に解析しておく（曲の頭から一定値で始められる）。 */
@@ -495,12 +495,12 @@ class PlayerEngine private constructor(private val app: Application) {
         if (device == null) {
             // 外部機器がない：スピーカーから急に音が出ないよう、まず確認する
             _state.update { it.copy(askSpeaker = true) }
-            return idle("出力機器 未接続")
+            return idle("No output device")
         }
         usb = external
         onSpeaker = external == null
         val bt = UsbAudioMonitor.isBluetooth(device)
-        val wanted = fmt.toAudioFormat() ?: return idle("非対応の形式").also { addMessage("この形式（${fmt.describe()}）は再生できません。", banner = true) }
+        val wanted = fmt.toAudioFormat() ?: return idle("Unsupported format").also { addMessage("This format (${fmt.describe()}) cannot be played.", banner = true) }
         val fx = enhancer
 
         val bitPerfect = try {
@@ -517,7 +517,7 @@ class PlayerEngine private constructor(private val app: Application) {
             direct = requestedMixer == match || try {
                 audioManager.setPreferredMixerAttributes(mediaAttributes, device, match)
             } catch (e: Exception) {
-                addMessage("DAC 直結の設定に失敗: ${e.javaClass.simpleName}: ${e.message}")
+                addMessage("Failed to set DAC direct: ${e.javaClass.simpleName}: ${e.message}")
                 false
             }
             requestedMixer = if (direct) match else null
@@ -529,14 +529,14 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         val trackFormat = if (direct) match!!.format else outFmt.toAudioFormat() ?: wanted
         if (onSpeaker) {
-            addMessage("外部の出力機器がないため、スマホのスピーカーで再生します。")
+            addMessage("No external output connected, playing on the phone speaker.")
         } else if (!direct && bt) {
-            addMessage("Bluetooth は仕組み上、OS のミキサーと無線用の圧縮（SBC / AAC / LDAC など）を必ず通ります。" +
-                "アプリ側では OS の空間オーディオを止め、32bit float で劣化なく渡しています。")
+            addMessage("Bluetooth always goes through the system mixer and a wireless codec (SBC / AAC / LDAC, etc.). " +
+                "The app disables system spatial audio and hands over 32-bit float without loss.")
         } else if (!direct) {
             addMessage(
-                if (bitPerfect.isEmpty()) "この DAC は OS を通さない出力に対応していないため、OS のミキサー経由で再生します（48kHz 等への変換が入る可能性）。"
-                else "この曲の形式（${fmt.describe()}）に合う直結経路がないため、OS のミキサー経由で再生します。"
+                if (bitPerfect.isEmpty()) "This DAC does not support bit-perfect output, so playback goes through the system mixer (may be resampled, e.g. to 48 kHz)."
+                else "No direct path matches this format (${fmt.describe()}), so playback goes through the system mixer."
             )
         }
 
@@ -555,8 +555,8 @@ class PlayerEngine private constructor(private val app: Application) {
                 positionMs = startMs,
                 seekMark = SystemClock.elapsedRealtime(),
                 outputFormat = describeAudioFormat(trackFormat),
-                route = if (direct) "${if (bt) "BT" else "DAC"} 直結 ${bitsLabel(trackFormat.encoding)} / ${khz(trackFormat.sampleRate)}"
-                    else if (bt) "Bluetooth（OS 経由）" else if (onSpeaker) "スマホのスピーカー" else "OS ミキサー経由",
+                route = if (direct) "${if (bt) "BT" else "DAC"} direct ${bitsLabel(trackFormat.encoding)} / ${khz(trackFormat.sampleRate)}"
+                    else if (bt) "Bluetooth (via system)" else if (onSpeaker) "Phone speaker" else "Via system mixer",
                 routeOk = direct,
             )
         }
@@ -578,13 +578,13 @@ class PlayerEngine private constructor(private val app: Application) {
         val parts = mutableListOf<String>()
         if (fx.bandLimit) {
             fun hz(v: Float) = if (v >= 1000) "${"%.1f".format(v / 1000)}kHz" else "${v.roundToInt()}Hz"
-            parts += "帯域 ${hz(fx.loHz)}–${if (fx.hiHz > 0) hz(fx.hiHz) else "上限まで"}"
+            parts += "Band ${hz(fx.loHz)}–${if (fx.hiHz > 0) hz(fx.hiHz) else "full"}"
         }
-        if (fx.loudCompDb > 0.05f) parts += "ラウドネス補償 低域 +${"%.1f".format(fx.loudCompDb)} dB"
-        if (fx.crossfeed) parts += "クロスフィード"
+        if (fx.loudCompDb > 0.05f) parts += "Loudness comp. bass +${"%.1f".format(fx.loudCompDb)} dB"
+        if (fx.crossfeed) parts += "Crossfeed"
         if (fx.autoGain) {
             val whole = _state.value.wholeTrack && _state.value.current?.podcast != true
-            parts += loudText ?: ("音量 ${"%+.1f".format(fx.gainDb)} dB（連続可変" + (if (whole) "・曲全体を解析中）" else "）"))
+            parts += loudText ?: ("Gain ${"%+.1f".format(fx.gainDb)} dB (adaptive" + (if (whole) ", analyzing track)" else ")"))
         }
         return parts.joinToString(" · ")
     }
@@ -679,19 +679,19 @@ class PlayerEngine private constructor(private val app: Application) {
     }
 
     private fun shortLabel(s: SourceInfo): String =
-        listOfNotNull(s.codec.substringBefore(" /").substringBefore("（"), s.bits?.let { "${it}bit" }, khz(s.sampleRate)).joinToString(" · ")
+        listOfNotNull(s.codec.substringBefore(" /").substringBefore(" ("), s.bits?.let { "${it}bit" }, khz(s.sampleRate)).joinToString(" · ")
 
     private fun sameFormat(a: AudioFormat, b: AudioFormat) =
         a.encoding == b.encoding && a.sampleRate == b.sampleRate && a.channelMask == b.channelMask
 
     private fun deviceInfoText() =
-        "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）"
+        "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 }
 
 fun describeAudioFormat(f: AudioFormat): String {
     val ch = when (f.channelMask) {
-        AudioFormat.CHANNEL_OUT_MONO -> "モノラル"
-        AudioFormat.CHANNEL_OUT_STEREO -> "ステレオ"
+        AudioFormat.CHANNEL_OUT_MONO -> "Mono"
+        AudioFormat.CHANNEL_OUT_STEREO -> "Stereo"
         else -> "${f.channelCount}ch"
     }
     return "${encodingName(f.encoding)} / ${f.sampleRate} Hz / $ch"

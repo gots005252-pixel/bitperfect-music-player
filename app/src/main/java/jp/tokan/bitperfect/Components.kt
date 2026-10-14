@@ -107,12 +107,12 @@ fun TrackRow(
         }
         if (t.durationMs > 0) Text(fmtTime(t.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.More, "メニュー") }
+            IconButton(onClick = { menu = true }) { Icon(Icons.More, "Menu") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 val item = @Composable { label: String, f: () -> Unit -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; f() }) }
-                item("次に再生") { actions.playNext(t) }
-                item("キューに追加") { actions.enqueue(t) }
-                item("プレイリストに追加…") { actions.addToPlaylist(t) }
+                item("Play next") { actions.playNext(t) }
+                item("Add to queue") { actions.enqueue(t) }
+                item("Add to playlist…") { actions.addToPlaylist(t) }
                 extraMenu.forEach { (label, f) -> item(label, f) }
             }
         }
@@ -132,23 +132,23 @@ fun AddToPlaylistDialog(
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (count > 1) "$count 曲をプレイリストに追加" else "プレイリストに追加") },
+        title = { Text(if (count > 1) "Add $count songs to playlist" else "Add to playlist") },
         text = {
             if (creating) {
-                OutlinedTextField(name, { name = it }, label = { Text("新しいプレイリスト名") }, singleLine = true)
+                OutlinedTextField(name, { name = it }, label = { Text("New playlist name") }, singleLine = true)
             } else {
                 LazyColumn {
                     item {
                         Row(Modifier.fillMaxWidth().clickable { creating = true }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Add, null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(12.dp))
-                            Text("新しいプレイリスト", color = MaterialTheme.colorScheme.primary)
+                            Text("New playlist", color = MaterialTheme.colorScheme.primary)
                         }
                         HorizontalDivider()
                     }
                     items(playlists, key = { it.id }) { p ->
                         Text(
-                            "${p.name}（${p.uris.size}）",
+                            "${p.name} (${p.uris.size})",
                             Modifier.fillMaxWidth().clickable { onPick(p.id) }.padding(vertical = 12.dp),
                         )
                     }
@@ -156,9 +156,9 @@ fun AddToPlaylistDialog(
             }
         },
         confirmButton = {
-            if (creating) TextButton(onClick = { onCreate(name.trim()) }, enabled = name.isNotBlank()) { Text("作成して追加") }
+            if (creating) TextButton(onClick = { onCreate(name.trim()) }, enabled = name.isNotBlank()) { Text("Create & add") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
@@ -170,7 +170,7 @@ fun NameDialog(title: String, initial: String, confirm: String, onConfirm: (Stri
         title = { Text(title) },
         text = { OutlinedTextField(name, { name = it }, singleLine = true) },
         confirmButton = { TextButton(onClick = { onConfirm(name.trim()) }, enabled = name.isNotBlank()) { Text(confirm) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
@@ -200,5 +200,5 @@ fun fmtTime(ms: Long): String {
 
 fun totalTime(tracks: List<Track>): String {
     val min = tracks.sumOf { maxOf(0, it.durationMs) } / 60000
-    return if (min >= 60) "${min / 60}時間${min % 60}分" else "${min}分"
+    return if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min"
 }

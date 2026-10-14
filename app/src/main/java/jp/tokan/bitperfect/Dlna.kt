@@ -185,13 +185,13 @@ object Dlna {
                 XmlPullParser.END_TAG -> {
                     when (p.name) {
                         "container" -> {
-                            if (inContainer) folders += DlnaFolder(id, title ?: "（名称なし）", childCount)
+                            if (inContainer) folders += DlnaFolder(id, title ?: "(untitled)", childCount)
                             inContainer = false
                         }
                         "item" -> {
                             val u = url
                             if (inItem && u != null) {
-                                val name = (title ?: "曲") + "." + extOf(mime)
+                                val name = (title ?: "track") + "." + extOf(mime)
                                 tracks += Track(
                                     uri = Uri.parse(u), fileName = name, title = title, artist = artist ?: creator,
                                     album = album, trackNo = trackNo, durationMs = duration, artUrl = art,

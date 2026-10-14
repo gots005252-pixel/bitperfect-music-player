@@ -77,6 +77,15 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     // ライブラリのトップで「戻る」：アプリを閉じず裏へ回す（再生は続く）
     BackHandler { if (stack.size > 1) pop() else activity?.moveTaskToBack(true) }
 
+    // 外部の出力機器がないときの確認（スピーカーから急に音が出ないように）
+    if (s.askSpeaker) androidx.compose.material3.AlertDialog(
+        onDismissRequest = pvm::declineSpeaker,
+        title = { androidx.compose.material3.Text("スピーカーで再生しますか？") },
+        text = { androidx.compose.material3.Text("USB DAC・ヘッドホン・Bluetooth 機器がつながっていません。スマホのスピーカーから音が出ます。") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = pvm::allowSpeaker) { androidx.compose.material3.Text("スピーカーで再生") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = pvm::declineSpeaker) { androidx.compose.material3.Text("やめる") } },
+    )
+
     // 「プレイリストに追加」の対象（null ならダイアログ非表示）
     var addTarget by remember { mutableStateOf<List<Track>?>(null) }
     var renaming by remember { mutableStateOf<Playlist?>(null) }

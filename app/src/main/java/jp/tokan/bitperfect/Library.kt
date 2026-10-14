@@ -169,6 +169,7 @@ object Library {
         val key = "$px:$url"
         remoteCache.get(key)?.let { return it }
         return try {
+            Lan.require(url)
             val bytes = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).run {
                 connectTimeout = 4000; readTimeout = 6000
                 try { inputStream.use { it.readBytes() } } finally { disconnect() }

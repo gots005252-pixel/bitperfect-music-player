@@ -6,15 +6,15 @@ plugins {
 
 android {
     namespace = "jp.tokan.bitperfect"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "jp.tokan.bitperfect"
         // AudioMixerAttributes / setPreferredMixerAttributes は API 34 (Android 14) から
         minSdk = 34
-        targetSdk = 35
-        versionCode = 12
-        versionName = "0.12"
+        targetSdk = 36
+        versionCode = 13
+        versionName = "0.13"
         // Pixel 9a は arm64。他 CPU 向けのネイティブライブラリは同梱しない
         ndk { abiFilters += "arm64-v8a" }
     }

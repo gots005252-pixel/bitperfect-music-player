@@ -78,18 +78,24 @@ object Loudness {
         return want.coerceAtMost(headroom + if (limiter) 3.0 else 0.0).coerceIn(-15.0, 12.0).toFloat()
     }
 
-    // ---- 測定結果の保存（同じ曲は二度測らない）----
+    // ---- 測定結果はアプリが動いている間だけメモリに持つ（端末には保存しない）----
+    // 次の曲の先読み解析を使うため。件数に上限を付け、古いものから捨てる。
 
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences("loudness", Context.MODE_PRIVATE)
+    private const val MAX_ENTRIES = 200
+    private val memo = object : LinkedHashMap<String, LoudResult>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LoudResult>?) = size > MAX_ENTRIES
+    }
     private fun key(uri: Uri, durationMs: Long) = "$uri|$durationMs"
 
-    fun cached(ctx: Context, uri: Uri, durationMs: Long): LoudResult? =
-        prefs(ctx).getString(key(uri, durationMs), null)?.split(',')?.let { p ->
-            if (p.size == 2) LoudResult(p[0].toDouble(), p[1].toDouble()) else null
-        }
+    @Suppress("UNUSED_PARAMETER")
+    fun cached(ctx: Context, uri: Uri, durationMs: Long): LoudResult? = synchronized(memo) { memo[key(uri, durationMs)] }
 
-    fun save(ctx: Context, uri: Uri, durationMs: Long, r: LoudResult) {
-        prefs(ctx).edit().putString(key(uri, durationMs), "${r.lufs},${r.peak}").apply()
+    @Suppress("UNUSED_PARAMETER")
+    fun save(ctx: Context, uri: Uri, durationMs: Long, r: LoudResult) { synchronized(memo) { memo[key(uri, durationMs)] = r } }
+
+    /** 以前の版が端末に保存した測定結果を消す。 */
+    fun deleteOldStore(ctx: Context) {
+        try { ctx.deleteSharedPreferences("loudness") } catch (_: Exception) {}
     }
 
     // ---- BS.1770 の K 特性（任意のサンプルレート用に設計式から係数を計算）----

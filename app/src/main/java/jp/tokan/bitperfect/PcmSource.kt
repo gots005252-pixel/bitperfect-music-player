@@ -148,6 +148,7 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource
 
     init {
         try {
+            Lan.require(uri.toString())
             extractor.setDataSource(context, uri, null)
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true

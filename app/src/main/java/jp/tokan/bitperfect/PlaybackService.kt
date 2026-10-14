@@ -60,7 +60,7 @@ class PlaybackService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "再生中の曲", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
         )
-        session = MediaSession(this, "BPPlayer").apply {
+        session = MediaSession(this, "TokanPlayer").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() = engine.play()
                 override fun onPause() = engine.pause()
@@ -117,7 +117,7 @@ class PlaybackService : Service() {
             // startForegroundService で起動された直後は、止める場合でも一度 startForeground が必要
             if (!foreground) startForeground(
                 NOTIF_ID,
-                Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_note).setContentTitle("BP Player").build(),
+                Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_note).setContentTitle(getString(R.string.app_name)).build(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
             )
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -189,7 +189,7 @@ class PlaybackService : Service() {
     private fun acquireWifi() {
         if (wifiLock?.isHeld == true) return
         wifiLock = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
-            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "BPPlayer:stream").apply { setReferenceCounted(false); acquire() }
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TokanPlayer:stream").apply { setReferenceCounted(false); acquire() }
     }
 
     private fun releaseWifi() {

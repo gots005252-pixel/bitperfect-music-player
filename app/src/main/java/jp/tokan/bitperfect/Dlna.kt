@@ -107,6 +107,7 @@ object Dlna {
             """<s:Body><u:Browse xmlns:u="$CD"><ObjectID>${esc(id)}</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag>""" +
             """<Filter>*</Filter><StartingIndex>$start</StartingIndex><RequestedCount>$count</RequestedCount>""" +
             """<SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>"""
+        Lan.require(control)
         val conn = (URL(control).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true; connectTimeout = 5000; readTimeout = 15000
             setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
@@ -235,6 +236,7 @@ object Dlna {
     }
 
     private fun http(url: String): InputStream {
+        Lan.require(url)
         val c = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 4000; readTimeout = 8000 }
         return c.inputStream
     }

@@ -64,6 +64,7 @@ data class UiState(
     val messages: List<String> = emptyList(),
     val banner: String? = null,
     val toast: String? = null,
+    val askSpeaker: Boolean = false,     // 外部機器がないとき「スピーカーで再生するか」を確認する
 ) {
     val current: Track? get() = queue.getOrNull(index)
     val processing: Boolean get() = bandOpt || normalize || crossfeed || volumeDb < 0f
@@ -89,7 +90,9 @@ class PlayerEngine private constructor(private val app: Application) {
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     private var pcm: PcmFormat? = null           // 今の曲のデコーダー出力形式
-    private var usb: AudioDeviceInfo? = null
+    private var usb: AudioDeviceInfo? = null      // 外部出力機器（USB / 有線 / Bluetooth）
+    private var speakerOk = false                 // スピーカー再生を了承済み（外部機器をつなぐと取り消し）
+    private var onSpeaker = false                 // いまスマホのスピーカーで鳴らしている
     private var requestedMixer: AudioMixerAttributes? = null
     private var enhancer: Enhancer? = null        // 処理（帯域・音量）を使うとき、曲ごとに作る
     private var positionBaseMs = 0L
@@ -137,8 +140,8 @@ class PlayerEngine private constructor(private val app: Application) {
     init {
         _state.update {
             it.copy(
-                // 初回は耳を守るため -20 dB から
-                volumeDb = prefs.getFloat("volumeDb", -20f),
+                // 初回は耳を守るため少し下げて始める（目標 −14 LUFS に合わせて −12 dB）
+                volumeDb = prefs.getFloat("volumeDb", -12f),
                 bandOpt = prefs.getBoolean("enhance", false),
                 normalize = prefs.getBoolean("normalize", true),
                 wholeTrack = prefs.getBoolean("wholeTrack", true),
@@ -146,6 +149,7 @@ class PlayerEngine private constructor(private val app: Application) {
             )
         }
         applyVolume()
+        Loudness.deleteOldStore(ctx)
         monitor.start()
     }
 
@@ -156,9 +160,15 @@ class PlayerEngine private constructor(private val app: Application) {
     private fun onUsbChanged(device: AudioDeviceInfo?) {
         val previous = usb
         usb = device
+        if (device != null) speakerOk = false
+        // スピーカーで再生中にイヤホン等をつないだら、そちらへ切り替えて続きから
+        if (previous == null && device != null && onSpeaker && isActive()) {
+            val s = _state.value
+            playIndex(s.index, s.positionMs)
+        }
         // 再生中の機器が外れたら止める（別の機器やスピーカーから急に音が出ないように）
         if (previous != null && previous.id != device?.id && isActive()) {
-            val what = if (UsbAudioMonitor.isBluetooth(previous)) "Bluetooth 機器" else "USB DAC"
+            val what = when { UsbAudioMonitor.isBluetooth(previous) -> "Bluetooth 機器"; UsbAudioMonitor.isWired(previous) -> "ヘッドホン"; else -> "USB DAC" }
             addMessage("$what が外れたため停止しました。つなぎ直して再生してください。", banner = true)
             stop(clearFor = previous)
         }
@@ -472,12 +482,15 @@ class PlayerEngine private constructor(private val app: Application) {
         val fmt = pcm ?: return
         val idle = { why: String -> _state.update { it.copy(playState = PlayState.IDLE, positionMs = startMs, route = why, routeOk = false) } }
 
-        val device = usb ?: monitor.currentOutput()
+        val external = usb ?: monitor.currentOutput()
+        val device = external ?: if (speakerOk) speakerDevice() else null
         if (device == null) {
-            addMessage("USB DAC も Bluetooth 機器もつながっていないため再生しません（スマホのスピーカーから急に音が出るのを防ぐため）。", banner = true)
+            // 外部機器がない：スピーカーから急に音が出ないよう、まず確認する
+            _state.update { it.copy(askSpeaker = true) }
             return idle("出力機器 未接続")
         }
-        usb = device
+        usb = external
+        onSpeaker = external == null
         val bt = UsbAudioMonitor.isBluetooth(device)
         val wanted = fmt.toAudioFormat() ?: return idle("非対応の形式").also { addMessage("この形式（${fmt.describe()}）は再生できません。", banner = true) }
         val fx = enhancer
@@ -507,7 +520,9 @@ class PlayerEngine private constructor(private val app: Application) {
             else -> PcmFormat(AudioFormat.ENCODING_PCM_FLOAT, fmt.sampleRate, fmt.channels)
         }
         val trackFormat = if (direct) match!!.format else outFmt.toAudioFormat() ?: wanted
-        if (!direct && bt) {
+        if (onSpeaker) {
+            addMessage("外部の出力機器がないため、スマホのスピーカーで再生します。")
+        } else if (!direct && bt) {
             addMessage("Bluetooth は仕組み上、OS のミキサーと無線用の圧縮（SBC / AAC / LDAC など）を必ず通ります。" +
                 "アプリ側では OS の空間オーディオを止め、32bit float で劣化なく渡しています。")
         } else if (!direct) {
@@ -533,7 +548,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 seekMark = SystemClock.elapsedRealtime(),
                 outputFormat = describeAudioFormat(trackFormat),
                 route = if (direct) "${if (bt) "BT" else "DAC"} 直結 ${bitsLabel(trackFormat.encoding)} / ${khz(trackFormat.sampleRate)}"
-                    else if (bt) "Bluetooth（OS 経由）" else "OS ミキサー経由",
+                    else if (bt) "Bluetooth（OS 経由）" else if (onSpeaker) "スマホのスピーカー" else "OS ミキサー経由",
                 routeOk = direct,
             )
         }
@@ -574,6 +589,7 @@ class PlayerEngine private constructor(private val app: Application) {
     }
 
     private fun stop(clearFor: AudioDeviceInfo?) {
+        onSpeaker = false
         positionJob?.cancel()
         player.stop()
         pausedByFocus = false
@@ -583,6 +599,21 @@ class PlayerEngine private constructor(private val app: Application) {
         requestedMixer = null
         _state.update { it.copy(playState = PlayState.IDLE, routedDevice = null) }
     }
+
+    // ---------- スピーカー再生の確認 ----------
+
+    private fun speakerDevice(): AudioDeviceInfo? =
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+
+    /** 「スピーカーで再生」を了承：今の曲をそのまま鳴らす。 */
+    fun allowSpeaker() {
+        speakerOk = true
+        val s = _state.value
+        _state.update { it.copy(askSpeaker = false) }
+        if (s.current != null) playIndex(s.index, s.positionMs)
+    }
+
+    fun declineSpeaker() = _state.update { it.copy(askSpeaker = false) }
 
     // ---------- オーディオフォーカス（他のアプリが鳴らし始めたら一時停止）----------
 

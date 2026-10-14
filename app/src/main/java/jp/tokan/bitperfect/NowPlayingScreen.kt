@@ -167,15 +167,15 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
 @Composable
 private fun StatusRow(s: UiState, onRoute: () -> Unit, onSound: () -> Unit) {
     val dot = when {
-        s.usbName == null -> MaterialTheme.colorScheme.outline
+        s.routeOk == null && s.usbName == null -> MaterialTheme.colorScheme.outline
         s.routeOk == true -> Color(0xFF34C759)
         s.routeOk == false -> Color(0xFFFFB020)
         else -> MaterialTheme.colorScheme.outline
     }
+    val playing = s.current != null && s.route.isNotEmpty() && s.routeOk != null
     val routeText = when {
-        s.usbName == null -> "出力機器 未接続"
-        s.current == null || s.route.isEmpty() -> s.usbName
-        else -> s.route
+        playing -> s.route
+        else -> s.usbName ?: "出力機器 未接続"
     }
     val active = listOf(s.bandOpt, s.normalize, s.crossfeed).count { it }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

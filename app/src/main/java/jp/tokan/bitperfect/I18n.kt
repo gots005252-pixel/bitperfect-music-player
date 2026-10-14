@@ -105,6 +105,11 @@ object I18n {
             "DAC 直結：OS のミキサー（リサンプル・音量処理・他アプリとの混合）を通さずに DAC へ送る経路。",
         "Processed in 64-bit floating point and sent at 24-bit or better (dithered when only 16-bit is available)." to
             "処理は 64bit 浮動小数点で行い、24bit 以上で送ります（16bit 経路のみの場合はディザ付き）。",
+        "On: empty sub-bass/ultrasonic bands removed with 4th-order filters" to "オン：音の入っていない超低域・超高域を 4 次フィルターで除去",
+        "On: adaptive at first, then glides to a fixed per-track gain once the whole track is analyzed (ITU-R BS.1770, −14 LUFS)" to "オン：最初は連続可変、曲全体の解析後に曲ごとの一定値へ滑らかに移行（ITU-R BS.1770・−14 LUFS）",
+        "On: adaptive (follows over a few seconds)" to "オン：連続可変（数秒単位で追従）",
+        "Always on: boosts bass (below 180 Hz) and a little treble in proportion to the in-app volume reduction, about 70% of the ISO 226 equal-loudness correction. Inactive at max volume." to "常時：アプリ内音量を下げた分に応じて低域（180 Hz 以下）と高域を少し持ち上げる（ISO 226 等ラウドネス曲線の約 7 割）。音量最大では働かない",
+        "On: Bauer method, 700 Hz / 4.5 dB" to "オン：Bauer 方式・700 Hz / 4.5 dB",
         // ポッドキャスト
         "Search podcasts" to "番組を検索", "Close search" to "検索を閉じる", "All results" to "すべての結果", "Your shows" to "登録した番組",
         "Region" to "地域", "Subscribed" to "登録済み", "Subscribe" to "登録", "Unsubscribe" to "登録を解除", "No episodes." to "エピソードがありません。",

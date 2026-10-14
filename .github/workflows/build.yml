@@ -50,14 +50,17 @@ jobs:
         with:
           name: BitPerfectPlayer-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Publish APK to Releases (latest)
+      - name: Publish APK to Releases (per build, never overwritten)
         if: success() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk BitPerfectPlayer.apk
+          N=${{ github.run_number }}
+          F=BitPerfectPlayer-b$N.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "$F"
+          SUM=$(sha256sum "$F" | cut -c1-16)
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest BitPerfectPlayer.apk \
-            --title "最新ビルド" \
-            --notes "commit ${GITHUB_SHA::7} の自動ビルド（デバッグ版・未検証）" \
-            --target "$GITHUB_SHA"
+          gh release create "build-$N" "$F" \
+            --title "ビルド $N" \
+            --notes "commit ${GITHUB_SHA::7} の自動ビルド（デバッグ版・未検証）。SHA-256先頭: $SUM" \
+            --target "$GITHUB_SHA" --latest

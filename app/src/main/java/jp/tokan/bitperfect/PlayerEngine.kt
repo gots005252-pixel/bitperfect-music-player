@@ -65,6 +65,11 @@ data class UiState(
     val banner: String? = null,
     val toast: String? = null,
     val askSpeaker: Boolean = false,     // 外部機器がないとき「スピーカーで再生するか」を確認する
+    // ネットワーク再生機器（AV アンプ等）
+    val castName: String? = null,        // 送り先のアンプ名（null = このスマホから出力）
+    val renderers: List<DlnaRenderer> = emptyList(),
+    val castSearching: Boolean = false,
+    val castSearched: Boolean = false,
 ) {
     val current: Track? get() = queue.getOrNull(index)
     val processing: Boolean get() = bandOpt || normalize || crossfeed || volumeDb < 0f
@@ -102,7 +107,9 @@ class PlayerEngine private constructor(private val app: Application) {
     private var preJob: Job? = null
     private var originalQueue: List<Track>? = null
     private var loudText: String? = null          // 曲全体の解析結果（表示用）
-    private var finishedUri: Uri? = null          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
+    private var finishedUri: Uri? = null
+    private var renderer: DlnaRenderer? = null      // 送り先のアンプ（null = このスマホ）
+    private val castIo = Dispatchers.IO.limitedParallelism(1) // アンプへの命令は順番どおりに          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
 
     // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ BIT_PERFECT 経路を設定できる
     private val mediaAttributes: AudioAttributes = AudioAttributes.Builder()
@@ -121,7 +128,15 @@ class PlayerEngine private constructor(private val app: Application) {
         override fun onRouted(device: AudioDeviceInfo?) {
             _state.update { it.copy(routedDevice = device?.let { d -> "${d.productName} (type=${d.type})" } ?: "Unknown") }
         }
-        override fun onFinished(inexactSamples: Long) {
+        override fun onFinished(inexactSamples: Long) = advanceAfterEnd()
+        override fun onError(message: String) {
+            addMessage("Error: $message", banner = true)
+            stop()
+        }
+    })
+
+    /** 曲が最後まで終わったとき：次の曲へ（リピート設定に従う）。 */
+    private fun advanceAfterEnd() {
             val s = _state.value
             s.current?.takeIf { it.podcast }?.let { finishedUri = it.uri; Podcasts.markDone(it.uri.toString()) }
             when {
@@ -130,12 +145,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 s.repeat == Repeat.ALL && s.queue.isNotEmpty() -> playIndex(0)
                 else -> { stop(); _state.update { it.copy(positionMs = 0) } }
             }
-        }
-        override fun onError(message: String) {
-            addMessage("Error: $message", banner = true)
-            stop()
-        }
-    })
+    }
 
     private val monitor = UsbAudioMonitor(audioManager, ::onUsbChanged)
 
@@ -165,12 +175,12 @@ class PlayerEngine private constructor(private val app: Application) {
         usb = device
         if (device != null) speakerOk = false
         // スピーカーで再生中にイヤホン等をつないだら、そちらへ切り替えて続きから
-        if (previous == null && device != null && onSpeaker && isActive()) {
+        if (previous == null && device != null && onSpeaker && isActive() && renderer == null) {
             val s = _state.value
             playIndex(s.index, s.positionMs)
         }
         // 再生中の機器が外れたら止める（別の機器やスピーカーから急に音が出ないように）
-        if (previous != null && previous.id != device?.id && isActive()) {
+        if (previous != null && previous.id != device?.id && isActive() && renderer == null) {
             val what = when { UsbAudioMonitor.isBluetooth(previous) -> "Bluetooth device"; UsbAudioMonitor.isWired(previous) -> "Headphones"; else -> "USB DAC" }
             addMessage("$what disconnected, so playback stopped. Reconnect and press play.", banner = true)
             stop(clearFor = previous)
@@ -329,15 +339,16 @@ class PlayerEngine private constructor(private val app: Application) {
 
     fun pause() {
         if (_state.value.playState != PlayState.PLAYING) return
-        player.pause()
+        renderer?.let { r -> scope.launch(castIo) { runCatching { Renderers.pause(r) } } } ?: player.pause()
         _state.value.let { s -> s.current?.takeIf { it.podcast }?.let { Podcasts.savePosition(it.uri.toString(), s.positionMs) } }
         _state.update { it.copy(playState = PlayState.PAUSED) }
     }
 
     fun resume() {
         if (_state.value.playState != PlayState.PAUSED) return
-        requestFocus()
-        player.resume()
+        val r = renderer
+        if (r != null) scope.launch(castIo) { runCatching { Renderers.play(r) } }
+        else { requestFocus(); player.resume() }
         _state.update { it.copy(playState = PlayState.PLAYING) }
     }
 
@@ -356,6 +367,13 @@ class PlayerEngine private constructor(private val app: Application) {
     fun seekTo(ms: Long) {
         val s = _state.value
         val target = ms.coerceIn(0, maxOf(0, s.durationMs - 500))
+        renderer?.let { r ->
+            if (s.playState == PlayState.PLAYING || s.playState == PlayState.PAUSED) {
+                scope.launch(castIo) { runCatching { Renderers.seek(r, target) } }
+                _state.update { it.copy(positionMs = target, seekMark = SystemClock.elapsedRealtime()) }
+            }
+            return
+        }
         when (s.playState) {
             PlayState.PLAYING, PlayState.PAUSED -> {
                 player.stop() // 出力経路の設定は維持したまま、新しい位置から開き直す
@@ -378,6 +396,7 @@ class PlayerEngine private constructor(private val app: Application) {
             it.copy(index = i, playState = PlayState.LOADING, positionMs = startMs, durationMs = maxOf(0, track.durationMs),
                 banner = null, sourceShort = null, fxInfo = null, route = "Loading", routeOk = null)
         }
+        renderer?.let { r -> loadJob = scope.launch { castStart(r, track, startMs) }; return }
         loadJob = scope.launch {
             launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
             // ヘッダー解析とデコーダー起動は UI スレッド外で
@@ -611,6 +630,7 @@ class PlayerEngine private constructor(private val app: Application) {
             }
         }
         finishedUri = null
+        renderer?.let { r -> if (isActive() || _state.value.playState == PlayState.LOADING) scope.launch(castIo) { runCatching { Renderers.stop(r) } } }
         onSpeaker = false
         positionJob?.cancel()
         player.stop()
@@ -620,6 +640,84 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         requestedMixer = null
         _state.update { it.copy(playState = PlayState.IDLE, routedDevice = null) }
+    }
+
+    // ---------- AV アンプ等（DLNA レンダラー）への送出 ----------
+
+    fun discoverRenderers() {
+        if (_state.value.castSearching) return
+        _state.update { it.copy(castSearching = true) }
+        scope.launch {
+            val found = withContext(Dispatchers.IO) { runCatching { Renderers.discover() }.getOrDefault(emptyList()) }
+            _state.update { it.copy(renderers = found, castSearching = false, castSearched = true) }
+        }
+    }
+
+    /** 出力先を切り替える（null = このスマホ）。再生中なら今の位置から新しい出力先で続ける。 */
+    fun selectRenderer(r: DlnaRenderer?) {
+        if (r?.avTransport == renderer?.avTransport) return
+        val s = _state.value
+        val wasActive = isActive()
+        stop()
+        renderer = r
+        _state.update { it.copy(castName = r?.name) }
+        if (wasActive && s.current != null) playIndex(s.index, s.positionMs)
+    }
+
+    private suspend fun castStart(r: DlnaRenderer, track: Track, startMs: Long) {
+        scope.launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
+        val mime = withContext(castIo) {
+            runCatching {
+                val m = Renderers.mimeOf(track, if (track.isRemote) null else ctx.contentResolver.getType(track.uri))
+                // 端末内の曲はこのアプリが LAN 内で配信し、アンプに取りに来てもらう。ネットワーク上の曲は元の URL をそのまま渡す
+                val url = if (track.isRemote) track.uri.toString() else LocalServer.urlFor(ctx, track.uri, m)
+                runCatching { Renderers.stop(r) }
+                Renderers.setUri(r, url, track, m)
+                Renderers.play(r)
+                m
+            }
+        }.getOrElse { e ->
+            _state.update { it.copy(playState = PlayState.IDLE, route = "Cannot play on ${r.name}", routeOk = false) }
+            addMessage("${r.name}: ${e.message}. The amp may not support this format or may be in standby.", banner = true)
+            return
+        }
+        PlaybackService.start(app)
+        _state.update {
+            it.copy(
+                playState = PlayState.PLAYING, positionMs = startMs, seekMark = SystemClock.elapsedRealtime(),
+                route = "${r.name} · original file", routeOk = true, sourceShort = track.ext.ifEmpty { mime.substringAfter('/').uppercase() },
+                outputFormat = "$mime (sent unchanged to ${r.name})",
+                fxInfo = "Sound processing is off: the amp receives the original file",
+            )
+        }
+        if (startMs > 0) withContext(castIo) {
+            // 再生が始まってからシークする（始まる前のシークを受け付けない機器が多い）
+            for (i in 0 until 20) { if (runCatching { Renderers.state(r) }.getOrNull() == "PLAYING") break; delay(250) }
+            runCatching { Renderers.seek(r, startMs) }
+        }
+        positionJob?.cancel()
+        positionJob = scope.launch {
+            var sawPlaying = false; var lastPos = 0L; var lastDur = 0L; var tick = 0
+            while (true) {
+                delay(1000)
+                val st = withContext(castIo) { runCatching { Renderers.state(r) to Renderers.position(r) }.getOrNull() } ?: continue
+                val (ts, pd) = st
+                if (ts == "PLAYING") { sawPlaying = true; lastPos = pd.first; if (pd.second > 0) lastDur = pd.second }
+                if (sawPlaying && (ts == "STOPPED" || ts == "NO_MEDIA_PRESENT") && _state.value.playState == PlayState.PLAYING) {
+                    if (lastDur > 0 && lastPos > lastDur - 5000) { advanceAfterEnd(); return@launch }
+                    _state.update { it.copy(playState = PlayState.PAUSED) } // アンプ側で止められた
+                    continue
+                }
+                _state.update {
+                    it.copy(
+                        positionMs = if (ts == "PLAYING" || ts == "PAUSED_PLAYBACK") pd.first else it.positionMs,
+                        durationMs = if (pd.second > 0) pd.second else it.durationMs,
+                        playState = when (ts) { "PLAYING" -> PlayState.PLAYING; "PAUSED_PLAYBACK" -> PlayState.PAUSED; else -> it.playState },
+                    )
+                }
+                if (track.podcast && ++tick % 5 == 0 && ts == "PLAYING") Podcasts.savePosition(track.uri.toString(), pd.first)
+            }
+        }
     }
 
     // ---------- スピーカー再生の確認 ----------

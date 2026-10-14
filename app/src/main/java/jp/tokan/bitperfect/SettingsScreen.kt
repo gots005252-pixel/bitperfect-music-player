@@ -72,6 +72,9 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
             }
         }
 
+        item { SectionLabel("Play on") }
+        item { OutputPicker(s, pvm) }
+
         // ---- Sound ----
         item { SectionLabel("Sound") }
         item { SoundSettings(s, pvm) }

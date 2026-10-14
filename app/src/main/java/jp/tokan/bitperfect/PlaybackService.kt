@@ -173,7 +173,8 @@ class PlaybackService : Service() {
             getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
         }
         // ネットワーク（DLNA）の曲を画面オフで流し続けるため Wi-Fi を起こしておく
-        if (playing && t.isRemote) acquireWifi() else releaseWifi()
+        // AV アンプへ送っている間も（アンプがスマホから曲を取りに来るため）
+        if (playing && (t.isRemote || PlayerEngine.get(application).state.value.castName != null)) acquireWifi() else releaseWifi()
     }
 
     private fun openAppIntent() = PendingIntent.getActivity(

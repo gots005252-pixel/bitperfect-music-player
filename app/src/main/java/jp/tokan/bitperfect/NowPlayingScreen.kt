@@ -105,6 +105,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     var showDetails by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showSound by remember { mutableStateOf(false) }
+    var showOutput by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val t = s.current
 
@@ -112,6 +113,9 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Down, "Close") }
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = { showOutput = true }) {
+                Icon(Icons.Speaker, "Output", tint = if (s.castName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            }
             IconButton(onClick = { showQueue = true }) { Icon(Icons.Queue, "Queue") }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.More, "More") }
@@ -142,7 +146,11 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "Repeat", s.repeat != Repeat.OFF, vm::cycleRepeat)
         }
 
-        VolumeRow(s.volumeDb, vm::setVolumeDb)
+        if (s.castName == null) VolumeRow(s.volumeDb, vm::setVolumeDb)
+        else Text(
+            "Playing on ${s.castName}. Use the amp’s volume control.",
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+        )
         StatusRow(s, onRoute = { showDetails = true }, onSound = { showSound = true })
 
         s.banner?.let { msg ->
@@ -158,6 +166,12 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
 
     if (showDetails) ModalBottomSheet(onDismissRequest = { showDetails = false }) { DetailsSheet(s) }
     if (showSound) ModalBottomSheet(onDismissRequest = { showSound = false }) { SoundSheet(s, vm) }
+    if (showOutput) ModalBottomSheet(onDismissRequest = { showOutput = false }) {
+        Column(Modifier.padding(bottom = 32.dp)) {
+            Text("Play on", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            OutputPicker(s, vm) { showOutput = false }
+        }
+    }
     if (showQueue) ModalBottomSheet(onDismissRequest = { showQueue = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         QueueSheet(s, vm)
     }
@@ -354,5 +368,43 @@ private fun DetailsSheet(s: UiState) {
         if (s.messages.isNotEmpty()) item {
             Section("Log", null) { s.messages.asReversed().forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) } }
         }
+    }
+}
+
+// ---------------------------------------------------------------- 出力先の選択（このスマホ / AV アンプ等）
+
+/** Output picker: this phone (USB DAC / Bluetooth / speaker) or a network renderer such as an AV amplifier. */
+@Composable
+fun OutputPicker(s: UiState, vm: PlayerEngine, onPicked: () -> Unit = {}) {
+    LaunchedEffect(Unit) { if (!s.castSearched) vm.discoverRenderers() }
+    Column(Modifier.fillMaxWidth()) {
+        OutputRow("This phone", s.usbName ?: "Phone speaker / no device connected", selected = s.castName == null) { vm.selectRenderer(null); onPicked() }
+        s.renderers.forEach { r ->
+            OutputRow(r.name, "Network player (DLNA) · receives the original file", selected = s.castName == r.name) { vm.selectRenderer(r); onPicked() }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when {
+                    s.castSearching -> "Looking for AV amps and network players on this Wi-Fi…"
+                    s.castSearched && s.renderers.isEmpty() -> "No network players found. Turn the amp on (or enable network standby) and check it’s on the same Wi-Fi."
+                    else -> "AV amps and network players on the same Wi-Fi"
+                },
+                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!s.castSearching) TextButton(onClick = vm::discoverRenderers) { Text("Scan") }
+        }
+    }
+}
+
+@Composable
+private fun OutputRow(title: String, sub: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Speaker, null, tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = if (selected) MaterialTheme.colorScheme.primary else Color.Unspecified, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
     }
 }

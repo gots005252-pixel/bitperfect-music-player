@@ -60,7 +60,7 @@ import kotlin.math.roundToInt
 // ---------------------------------------------------------------- ミニプレーヤー（ライブラリ画面の下部）
 
 @Composable
-fun MiniPlayer(s: UiState, art: Bitmap?, vm: PlayerViewModel, onOpen: () -> Unit) {
+fun MiniPlayer(s: UiState, art: Bitmap?, vm: PlayerEngine, onOpen: () -> Unit) {
     val t = s.current ?: return
     Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
         Column {
@@ -98,7 +98,7 @@ private fun badgeColors(level: BadgeLevel): Pair<Color, Color> = when (level) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerViewModel, actions: TrackActions, onClose: () -> Unit, onArtist: (String) -> Unit, onAlbum: (Track) -> Unit) {
+fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackActions, onClose: () -> Unit, onArtist: (String) -> Unit, onAlbum: (Track) -> Unit) {
     var showDetails by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     val t = s.current
@@ -132,7 +132,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerViewModel, actions: Tra
             ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "リピート", s.repeat != Repeat.OFF, vm::cycleRepeat)
         }
 
-        SoundModeRow(s, vm::setEnhance)
+        SoundModeRow(s, vm)
         VolumeRow(s.volumeDb, vm::setVolumeDb)
 
         s.banner?.let { msg ->
@@ -217,18 +217,22 @@ private fun SeekBar(s: UiState, onSeek: (Long) -> Unit) {
     }
 }
 
-/** 「無加工」⇔「自動最適化」の切替と、推定した帯域・音量補正の表示。 */
+/** 「原音」⇔「自動最適化」の切替、曲間の音量そろえ、推定結果の表示。 */
 @Composable
-private fun SoundModeRow(s: UiState, onEnhance: (Boolean) -> Unit) {
+private fun SoundModeRow(s: UiState, vm: PlayerEngine) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(selected = !s.enhance, onClick = { onEnhance(false) }, label = { Text("無加工") })
-        FilterChip(selected = s.enhance, onClick = { onEnhance(true) }, label = { Text("自動最適化") })
+        FilterChip(selected = !s.enhance, onClick = { vm.setEnhance(false) }, label = { Text("原音") })
+        FilterChip(selected = s.enhance, onClick = { vm.setEnhance(true) }, label = { Text("自動最適化") })
+        if (!s.enhance) FilterChip(selected = s.normalize, onClick = { vm.setNormalize(!s.normalize) }, label = { Text("音量をそろえる") })
+    }
+    val text = when {
+        s.enhance -> s.fxInfo ?: "曲を分析して、音が入っていない帯域を除去・音量をそろえます。"
+        s.normalize -> s.normDb?.let { "曲間の音量そろえ：${"%+.1f".format(it)} dB（概算。0 dB 以外はビットパーフェクトではありません）" } ?: "曲間の音量そろえ：分析中"
+        else -> "音源のデータをそのまま DAC へ（音量 0 dB ならビットパーフェクト）。"
     }
     Text(
-        if (!s.enhance) "音源のデータをそのまま DAC へ（ビットパーフェクト）。"
-        else s.fxInfo ?: "曲を分析して、音が入っていない帯域を除去・音量をそろえます。",
-        Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall,
-        color = if (s.enhance) Color(0xFF6EA8FE) else MaterialTheme.colorScheme.onSurfaceVariant,
+        text, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall,
+        color = if (s.enhance || s.normalize) Color(0xFF6EA8FE) else MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
@@ -252,14 +256,14 @@ private fun VolumeRow(db: Float, onChange: (Float) -> Unit) {
         )
     }
     Text(
-        if (db >= 0f) "0 dB：無加工（ビットパーフェクト）。音量は DAC 側で調整します。"
+        if (db >= 0f) "0 dB：アプリでは音量を変えません。音量は DAC 側で調整します。"
         else "アプリで音量を下げています（この間はビットパーフェクトではありません）。",
         Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
 @Composable
-private fun QueueSheet(s: UiState, vm: PlayerViewModel) {
+private fun QueueSheet(s: UiState, vm: PlayerEngine) {
     val listState = rememberLazyListState()
     LaunchedEffect(Unit) { if (s.index > 2) listState.scrollToItem(s.index - 2) }
     Column {
@@ -313,7 +317,7 @@ private fun DetailsSheet(s: UiState, onStrict: (Boolean) -> Unit) {
                 Item("デコーダー", s.decoder ?: "—")
                 Item("デコーダー出力のPCM形式", s.decodedFormat ?: "—")
                 Item("アプリ内の形式変換", s.conversion ?: "なし")
-                Item("サウンド処理", if (s.enhance) "自動最適化：${s.fxInfo ?: "分析中"}（4次バターワースで帯域外を除去、ラウドネス −18 dB 目標、リミッター −0.5 dBFS）" else "無加工")
+                Item("サウンド処理", if (s.enhance) "自動最適化：${s.fxInfo ?: "分析中"}（4次バターワースで帯域外を除去、ラウドネス −18 dB 目標、リミッター −0.5 dBFS）" else if (s.normalize) "原音＋音量そろえ（${s.normDb?.let { "%+.1f dB".format(it) } ?: "分析中"}）" else "原音（無加工）")
                 Item("アプリ内音量", if (s.volumeDb >= 0f) "0 dB（無加工）" else "${s.volumeDb.roundToInt()} dB（PCM を加工）")
             }
         }

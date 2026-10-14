@@ -6,20 +6,36 @@
     <!-- 端末内の音楽一覧（MediaStore）を読むため。初回に利用者へ許可を求める -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
-    <!-- ネットワーク権限なし。ファイルは SAF（ファイル選択）経由で読むためストレージ権限も不要。
-         USB DAC は Android のオーディオフレームワーク経由で使うため UsbManager の権限も不要。 -->
+    <!-- バックグラウンド再生（通知付きの常駐） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- DLNA（同じ Wi-Fi 内のメディアサーバー）からの再生 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
+    <!-- USB DAC は Android のオーディオフレームワーク経由で使うため UsbManager の権限は不要。
+         通信は DLNA（LAN 内）のみ。外部サーバーへの送信は行わない。 -->
 
     <application
         android:allowBackup="false"
         android:label="@string/app_name"
+        android:icon="@drawable/ic_launcher"
+        android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTop"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

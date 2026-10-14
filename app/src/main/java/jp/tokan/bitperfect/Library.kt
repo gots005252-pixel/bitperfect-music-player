@@ -30,7 +30,9 @@ data class Track(
     val year: Int = 0,
     val folder: String = "",
     val durationMs: Long = 0,
+    val artUrl: String? = null,           // DLNA などネットワークの曲のジャケット URL
 ) {
+    val isRemote: Boolean get() = uri.scheme == "http" || uri.scheme == "https"
     val displayTitle: String get() = title ?: fileName.substringBeforeLast('.')
     val displayArtist: String get() = artist ?: albumArtist ?: UNKNOWN_ARTIST
     val displayAlbum: String get() = album ?: UNKNOWN_ALBUM
@@ -158,7 +160,32 @@ object Library {
     }
 
     /** 再生画面用の大きい画像。埋め込み画像を優先し、無ければアルバムのサムネイル。 */
+    private val remoteCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+
+    /** ネットワーク上のジャケット画像（DLNA サーバーの albumArtURI）。 */
+    fun remoteArt(url: String, px: Int = 320): Bitmap? {
+        val key = "$px:$url"
+        remoteCache.get(key)?.let { return it }
+        return try {
+            val bytes = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).run {
+                connectTimeout = 4000; readTimeout = 6000
+                try { inputStream.use { it.readBytes() } } finally { disconnect() }
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= px) sample *= 2
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?.also { remoteCache.put(key, it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun artwork(ctx: Context, t: Track): Bitmap? {
+        if (t.isRemote) return t.artUrl?.let { remoteArt(it, 900) }
         val r = MediaMetadataRetriever()
         val embedded = try {
             r.setDataSource(ctx, t.uri)

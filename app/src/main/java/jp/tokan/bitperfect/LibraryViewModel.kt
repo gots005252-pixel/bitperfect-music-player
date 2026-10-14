@@ -22,6 +22,9 @@ data class LibState(
     val artists: List<Artist> = emptyList(),
     val folders: List<Folder> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
+    val dlnaServers: List<DlnaServer> = emptyList(),
+    val dlnaSearching: Boolean = false,
+    val dlnaSearched: Boolean = false,
 )
 
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
@@ -68,6 +71,29 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         return _state.value.tracks.filter { t ->
             listOfNotNull(t.title, t.artist, t.albumArtist, t.album, t.fileName).any { it.lowercase().contains(k) }
         }
+    }
+
+    // ---------- DLNA（ネットワーク上のメディアサーバー）----------
+
+    private val pageCache = HashMap<String, DlnaPage>()
+
+    fun discoverDlna() {
+        if (_state.value.dlnaSearching) return
+        _state.update { it.copy(dlnaSearching = true) }
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { runCatching { Dlna.discover() }.getOrDefault(emptyList()) }
+            _state.update { it.copy(dlnaServers = found, dlnaSearching = false, dlnaSearched = true) }
+        }
+    }
+
+    fun server(location: String) = _state.value.dlnaServers.firstOrNull { it.location == location }
+
+    /** フォルダの中身。一度開いたフォルダは戻ったときすぐ出せるよう覚えておく。 */
+    suspend fun browse(server: DlnaServer, id: String, force: Boolean = false): Result<DlnaPage> {
+        val key = "${server.controlUrl}#$id"
+        if (!force) pageCache[key]?.let { return Result.success(it) }
+        return withContext(Dispatchers.IO) { runCatching { Dlna.browse(server, id) } }
+            .onSuccess { page -> pageCache[key] = page; page.tracks.forEach(::remember) }
     }
 
     // ---------- プレイリスト ----------

@@ -11,8 +11,11 @@ import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.net.Uri
 import android.os.Build
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
+import android.os.SystemClock
+import android.content.Intent as AIntent
+import android.media.AudioFocusRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -74,14 +77,26 @@ data class UiState(
     val repeat: Repeat = Repeat.OFF,
     val volumeDb: Float = 0f,
     val enhance: Boolean = false,
+    val normalize: Boolean = true,
+    val normDb: Float? = null,
+    val seekMark: Long = 0,
     val fxInfo: String? = null,
 ) {
     val current: Track? get() = queue.getOrNull(index)
 }
 
-class PlayerViewModel(app: Application) : AndroidViewModel(app) {
+/**
+ * 再生エンジン。画面（Activity）とは独立したアプリ全体で1つのオブジェクトなので、
+ * 画面を閉じても再生が続く（通知・ロック画面からの操作は PlaybackService 経由）。
+ */
+class PlayerEngine private constructor(private val app: Application) {
+    companion object {
+        @Volatile private var instance: PlayerEngine? = null
+        fun get(app: Application): PlayerEngine = instance ?: synchronized(this) { instance ?: PlayerEngine(app).also { instance = it } }
+    }
 
-    private val ctx: Context get() = getApplication()
+    private val ctx: Context get() = app
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val _state = MutableStateFlow(UiState(deviceInfo = deviceInfoText()))
     val state: StateFlow<UiState> = _state
@@ -96,6 +111,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var loadJob: Job? = null
     private var originalQueue: List<Track>? = null
     private var enhancer: Enhancer? = null       // 自動最適化モードのとき、曲ごとに作る
+    private var normDb: Float? = null             // 今の曲の音量そろえ量（dB）
+    private val loudCache = HashMap<android.net.Uri, Float>() // 曲ごとの音量そろえ量（分析結果の再利用）
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ許可
@@ -137,7 +154,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // 初回は耳を守るため -20 dB から
         setVolumeDb(prefs.getFloat("volumeDb", -20f))
-        _state.update { it.copy(strictMode = prefs.getBoolean("strict", true), enhance = prefs.getBoolean("enhance", false)) }
+        _state.update {
+            it.copy(
+                strictMode = prefs.getBoolean("strict", true),
+                enhance = prefs.getBoolean("enhance", false),
+                normalize = prefs.getBoolean("normalize", true),
+            )
+        }
         audioManager.addOnPreferredMixerAttributesChangedListener(app.mainExecutor, mixerListener)
         monitor.start()
     }
@@ -222,7 +245,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         uris.forEach {
             try { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         }
-        viewModelScope.launch {
+        scope.launch {
             val tracks = withContext(Dispatchers.IO) { uris.map { Library.fromDocument(ctx, it) } }
             onLoaded(tracks)
             playList(tracks)
@@ -252,9 +275,27 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     /** アプリ内音量（dB）。0 dB のときだけビットパーフェクト。 */
     fun setVolumeDb(db: Float) {
         val v = db.coerceIn(Gain.MIN_DB, 0f)
-        player.gain = Gain.dbToLinear(v)
         _state.update { it.copy(volumeDb = v) }
         prefs.edit().putFloat("volumeDb", v).apply()
+        applyGain()
+    }
+
+    /** 曲間の音量をそろえる（概算のラウドネスで曲ごとに一定のゲインを掛ける）。 */
+    fun setNormalize(on: Boolean) {
+        _state.update { it.copy(normalize = on) }
+        prefs.edit().putBoolean("normalize", on).apply()
+        if (on && normDb == null && isActive()) {
+            val s = _state.value
+            playIndex(s.index, s.positionMs) // 未分析なら分析し直して再開
+        } else applyGain()
+    }
+
+    /** アプリ内音量と音量そろえを合成して再生スレッドへ渡す。 */
+    private fun applyGain() {
+        val s = _state.value
+        val norm = if (s.normalize && !s.enhance) normDb ?: 0f else 0f
+        player.gain = if (s.volumeDb <= Gain.MIN_DB) 0f else Gain.dbToLinear(s.volumeDb + norm)
+        _state.update { it.copy(normDb = if (s.normalize && !s.enhance) normDb else null) }
         if (isActive()) evaluate()
     }
 
@@ -262,8 +303,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun togglePlay() {
         when (_state.value.playState) {
-            PlayState.PLAYING -> { player.pause(); _state.update { it.copy(playState = PlayState.PAUSED) } }
-            PlayState.PAUSED -> { player.resume(); _state.update { it.copy(playState = PlayState.PLAYING) } }
+            PlayState.PLAYING -> pause()
+            PlayState.PAUSED -> resume()
             PlayState.LOADING -> Unit
             PlayState.IDLE -> {
                 val s = _state.value
@@ -271,6 +312,47 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /** 通知・イヤホンの「再生」：一時停止中なら再開、停止中ならキューの続きから。 */
+    fun play() {
+        when (_state.value.playState) {
+            PlayState.PAUSED -> resume()
+            PlayState.IDLE -> togglePlay()
+            else -> Unit
+        }
+    }
+
+    fun pause() {
+        if (_state.value.playState != PlayState.PLAYING) return
+        player.pause()
+        _state.update { it.copy(playState = PlayState.PAUSED) }
+    }
+
+    fun resume() {
+        if (_state.value.playState != PlayState.PAUSED) return
+        requestFocus()
+        player.resume()
+        _state.update { it.copy(playState = PlayState.PLAYING) }
+    }
+
+    // ---------- オーディオフォーカス（他のアプリが鳴らし始めたら一時停止）----------
+
+    private var pausedByFocus = false
+    private val focusRequest by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(mediaAttributes)
+            .setOnAudioFocusChangeListener({ change ->
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS -> { pausedByFocus = false; pause() }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                        if (_state.value.playState == PlayState.PLAYING) { pausedByFocus = true; pause() }
+                    AudioManager.AUDIOFOCUS_GAIN -> if (pausedByFocus) { pausedByFocus = false; resume() }
+                }
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            .build()
+    }
+
+    private fun requestFocus() { audioManager.requestAudioFocus(focusRequest) }
 
     fun next() {
         val s = _state.value
@@ -308,7 +390,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 banner = null, sourceShort = null, badge = "読み込み中", badgeLevel = BadgeLevel.NONE,
             )
         }
-        loadJob = viewModelScope.launch {
+        loadJob = scope.launch {
             launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
             // ヘッダー解析とデコーダー起動は重いので UI スレッド外で行う
             val probe = withContext(Dispatchers.IO) {
@@ -330,10 +412,21 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     addMessage("非可逆圧縮のため、ビットパーフェクトの比較対象はファイルではなく「デコード後の PCM」です（デコーダー: ${p.decoder}）。")
                 }
                 enhancer = null
-                if (_state.value.enhance) {
+                normDb = null
+                val st = _state.value
+                if (st.enhance || st.normalize) {
                     _state.update { it.copy(badge = "分析中", badgeLevel = BadgeLevel.FX) }
-                    enhancer = withContext(Dispatchers.Default) { prescan(track, p.output, p.source.durationMs) }
+                    val cached = loudCache[track.uri]
+                    if (st.enhance || cached == null) {
+                        val (fx, peak) = withContext(Dispatchers.Default) { prescan(track, p.output, p.source.durationMs) }
+                        // 音量そろえ：目標ラウドネスとの差。ただし曲のピークが割れない範囲まで（-0.5 dBFS の余裕）
+                        val headroom = if (peak > 0) (-20 * kotlin.math.log10(peak) - 0.5).toFloat() else 0f
+                        loudCache[track.uri] = minOf(fx.gainDb, headroom)
+                        if (st.enhance) enhancer = fx
+                    }
+                    normDb = loudCache[track.uri]
                 }
+                applyGain()
                 startOutput(startMs, resumePaused = false)
             }.onFailure { e ->
                 _state.update { it.copy(playState = PlayState.IDLE, badge = "再生できません", badgeLevel = BadgeLevel.WARN) }
@@ -423,16 +516,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (!player.start({ PcmSources.open(ctx, track.uri, startMs) }, fmt, mediaAttributes, trackFormat, device, fx, outFmt)) {
             return stop(clearFor = device)
         }
-        if (resumePaused) player.pause()
+        if (resumePaused) player.pause() else requestFocus()
+        PlaybackService.start(app) // 通知・ロック画面の操作とバックグラウンド再生
         _state.update {
             it.copy(
                 playState = if (resumePaused) PlayState.PAUSED else PlayState.PLAYING,
                 positionMs = startMs,
+                seekMark = SystemClock.elapsedRealtime(),
                 trackFormat = player.trackFormat()?.let(::describeAudioFormat),
             )
         }
         positionJob?.cancel()
-        positionJob = viewModelScope.launch {
+        positionJob = scope.launch {
             while (true) {
                 _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), fxInfo = fx?.let(::fxLabel)) }
                 delay(250)
@@ -449,11 +544,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val conversion = s.conversion
     }
 
-    fun stop() = stop(clearFor = usb)
+    fun stop() {
+        stop(clearFor = usb)
+        audioManager.abandonAudioFocusRequest(focusRequest)
+    }
 
     private fun stop(clearFor: AudioDeviceInfo?) {
         positionJob?.cancel()
         player.stop()
+        pausedByFocus = false
         if (clearFor != null && requestedMixer != null) {
             try { audioManager.clearPreferredMixerAttributes(mediaAttributes, clearFor) } catch (_: Exception) {}
         }
@@ -480,28 +579,33 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (s.playState == PlayState.PLAYING || s.playState == PlayState.PAUSED) playIndex(s.index, s.positionMs)
     }
 
-    /** 曲の 30% 付近から最大 12 秒を先に解析して、帯域と音量の初期値を決める。 */
-    private fun prescan(track: Track, fmt: PcmFormat, durationMs: Long): Enhancer {
+    /** 曲の 20% / 50% / 80% 付近から各 4 秒を先に解析して、帯域・ラウドネス・ピークの概算を出す。 */
+    private fun prescan(track: Track, fmt: PcmFormat, durationMs: Long): Pair<Enhancer, Double> {
         val fx = Enhancer(fmt.sampleRate, fmt.channels)
-        try {
-            PcmSources.open(ctx, track.uri, (durationMs * 0.3).toLong()).use { src ->
-                val frames = 4096
-                val buf = ByteArray(frames * fmt.frameBytes)
-                val f = FloatArray(frames * fmt.channels)
-                var left = fmt.sampleRate.toLong() * 12
-                while (left > 0) {
-                    val n = src.read(buf)
-                    if (n <= 0) break
-                    val count = PcmCodec.toFloat(buf, n, fmt, f)
-                    fx.prime(f, count / fmt.channels)
-                    left -= count / fmt.channels
+        var peak = 0.0
+        val points = if (durationMs > 20_000) listOf(0.2, 0.5, 0.8) else listOf(0.0)
+        for (pt in points) {
+            try {
+                PcmSources.open(ctx, track.uri, (durationMs * pt).toLong()).use { src ->
+                    val frames = 4096
+                    val buf = ByteArray(frames * fmt.frameBytes)
+                    val f = FloatArray(frames * fmt.channels)
+                    var left = fmt.sampleRate.toLong() * (if (points.size == 1) 12 else 4)
+                    while (left > 0) {
+                        val n = src.read(buf)
+                        if (n <= 0) break
+                        val count = PcmCodec.toFloat(buf, n, fmt, f)
+                        for (i in 0 until count) { val a = kotlin.math.abs(f[i]).toDouble(); if (a > peak) peak = a }
+                        fx.prime(f, count / fmt.channels)
+                        left -= count / fmt.channels
+                    }
                 }
+            } catch (_: Exception) {
+                // 下見に失敗しても再生は続ける（自動最適化は再生中の分析で追従）
             }
-        } catch (_: Exception) {
-            // 下見に失敗しても再生中の分析で追従する
         }
         fx.finishPrime()
-        return fx
+        return fx to peak
     }
 
     private fun fxLabel(fx: Enhancer): String {
@@ -537,8 +641,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         else if (routed.id != device?.id) { b = false; reasons += "AudioTrack の出力先が USB DAC ではありません（id=${routed.id}）。" }
         val fxOn = _state.value.enhance && enhancer != null
         if (fxOn) { b = false; reasons += "自動最適化（帯域制限・音量調整）で PCM を加工中。無加工に切り替えるとビットパーフェクトになります。" }
-        val attenuated = _state.value.volumeDb < 0f
-        if (attenuated) { b = false; reasons += "アプリ内音量（${"%.0f".format(_state.value.volumeDb)} dB）で PCM を加工中。0 dB にするとビットパーフェクトになります。" }
+        val st = _state.value
+        val norm = st.normDb ?: 0f
+        val totalDb = st.volumeDb + norm
+        val attenuated = !fxOn && kotlin.math.abs(totalDb) >= 0.05f
+        if (attenuated) {
+            b = false
+            reasons += "アプリ内音量 ${"%.0f".format(st.volumeDb)} dB" + (if (norm != 0f) "・音量そろえ ${"%+.1f".format(norm)} dB" else "") +
+                " で PCM を加工中。合計 0 dB（音量そろえ OFF・音量 0 dB）でビットパーフェクトになります。"
+        }
         if (b) reasons += "アプリ・API から確認できる範囲では一致。DAC に届いたデータの一致は外部測定が必要です（C は未到達）。"
         _state.update {
             it.copy(
@@ -547,11 +658,16 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 badge = when {
                     fxOn -> "自動最適化"
                     b -> "BIT-PERFECT"
-                    attenuated && requested != null -> "音量 ${"%.0f".format(_state.value.volumeDb)} dB"
+                    attenuated && requested != null -> "音量調整 ${"%+.1f".format(totalDb)} dB"
                     requested == null -> "ミキサー経由"
                     else -> "未検証"
                 },
-                badgeLevel = when { fxOn -> BadgeLevel.FX; b -> BadgeLevel.OK; else -> BadgeLevel.WARN },
+                badgeLevel = when {
+                    fxOn -> BadgeLevel.FX
+                    b -> BadgeLevel.OK
+                    attenuated && requested != null -> BadgeLevel.FX // 意図した加工（経路は BIT_PERFECT）
+                    else -> BadgeLevel.WARN
+                },
             )
         }
     }
@@ -585,11 +701,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private fun deviceInfoText() =
         "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）"
 
-    override fun onCleared() {
-        stop()
-        monitor.stop()
-        audioManager.removeOnPreferredMixerAttributesChangedListener(mixerListener)
-    }
 }
 
 fun describeAudioFormat(f: AudioFormat): String {

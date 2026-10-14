@@ -30,13 +30,15 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 
 class MainActivity : ComponentActivity() {
-    private val player: PlayerViewModel by viewModels()
+    // 再生エンジンはアプリ全体で1つ（画面を閉じても再生が続く）
+    private val player by lazy { PlayerEngine.get(application) }
     private val library: LibraryViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,16 +56,26 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(pvm: PlayerViewModel, lvm: LibraryViewModel) {
+fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     val s by pvm.state.collectAsState()
     val art by pvm.artwork.collectAsState()
     val lib by lvm.state.collectAsState()
 
+    // 画面の履歴。各画面の状態（タブ・スクロール位置など）は holder が画面ごとに保存し、戻ったときに復元する
     val stack = remember { mutableStateListOf<Route>(Route.Home) }
+    val holder = rememberSaveableStateHolder()
     val route = stack.last()
     val go: (Route) -> Unit = { r -> if (r != stack.last()) stack.add(r) }
-    val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
-    BackHandler(enabled = stack.size > 1, onBack = back)
+    val pop: () -> Unit = {
+        if (stack.size > 1) {
+            val gone = stack.removeAt(stack.lastIndex)
+            if (gone !in stack) holder.removeState(gone.toString()) // 閉じた画面の保存状態は捨てる
+        }
+    }
+    val back: () -> Unit = pop
+    val activity = LocalContext.current as? android.app.Activity
+    // ライブラリのトップで「戻る」：アプリを閉じず裏へ回す（再生は続く）
+    BackHandler { if (stack.size > 1) pop() else activity?.moveTaskToBack(true) }
 
     // 「プレイリストに追加」の対象（null ならダイアログ非表示）
     var addTarget by remember { mutableStateOf<List<Track>?>(null) }
@@ -82,7 +94,11 @@ fun App(pvm: PlayerViewModel, lvm: LibraryViewModel) {
     )
     val nav = LibNav(
         go = go, back = back,
-        play = { list, i, shuffle -> pvm.playList(list, i, shuffle) },
+        play = { list, i, shuffle ->
+            // 今流れている曲をタップしたら、最初から再生し直さずに再生画面を開く
+            if (!shuffle && list.getOrNull(i)?.uri == pvm.state.value.current?.uri && pvm.state.value.playState != PlayState.IDLE) go(Route.NowPlaying)
+            else pvm.playList(list, i, shuffle)
+        },
         actions = actions,
         addAllToPlaylist = { addTarget = it },
         openFiles = { pickFiles.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) },
@@ -97,8 +113,8 @@ fun App(pvm: PlayerViewModel, lvm: LibraryViewModel) {
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             NowPlayingScreen(
                 s, art, pvm, actions, onClose = back,
-                onArtist = { stack.removeAt(stack.lastIndex); go(Route.ArtistR(it)) },
-                onAlbum = { t -> stack.removeAt(stack.lastIndex); go(Route.AlbumR(t.albumId, t.displayAlbum)) },
+                onArtist = { pop(); go(Route.ArtistR(it)) },
+                onAlbum = { t -> if (!t.isRemote) { pop(); go(Route.AlbumR(t.albumId, t.displayAlbum)) } },
             )
             SnackbarHost(snackbar, Modifier.padding(16.dp).align(Alignment.BottomCenter))
         }
@@ -108,7 +124,7 @@ fun App(pvm: PlayerViewModel, lvm: LibraryViewModel) {
             snackbarHost = { SnackbarHost(snackbar) },
         ) { pad ->
             Column(Modifier.fillMaxSize().padding(pad)) {
-                when (val r = route) {
+                holder.SaveableStateProvider(route.toString()) { when (val r = route) {
                     Route.Home -> LibraryHome(lib, lvm, nav)
                     Route.Search -> SearchScreen(lvm, lib, nav)
                     is Route.AlbumR -> AlbumDetail(lib.albums.firstOrNull { it.id == r.id && it.title == r.title } ?: lib.albums.firstOrNull { it.id == r.id }, nav)
@@ -121,8 +137,9 @@ fun App(pvm: PlayerViewModel, lvm: LibraryViewModel) {
                         val p = lib.playlists.firstOrNull { it.id == r.id }
                         if (p == null) LaunchedEffect(r) { back() } else PlaylistDetail(p, lvm, nav, onRename = { renaming = p }, onDeleted = back)
                     }
+                    is Route.DlnaR -> DlnaBrowse(r, lvm, nav)
                     Route.NowPlaying -> Unit
-                }
+                } }
             }
         }
     }

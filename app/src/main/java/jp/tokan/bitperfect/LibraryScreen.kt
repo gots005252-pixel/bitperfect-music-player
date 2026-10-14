@@ -1,6 +1,9 @@
 package jp.tokan.bitperfect
 
 import androidx.compose.foundation.background
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -100,6 +103,13 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     val playlistsState = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
     var newPlaylist by remember { mutableStateOf(false) }
+    // 曲名・アーティスト名の見出し（文字の種類 → 文字）で絞り込む
+    val songKeys = remember(lib.tracks) { lib.tracks.map { TextIndex.key(it.displayTitle) } }
+    val artistKeys = remember(lib.artists) { lib.artists.map { TextIndex.key(it.name) } }
+    var songSel by rememberSaveable { mutableStateOf(listOf<String>()) }     // [文字の種類, 文字]（空 = すべて）
+    var artistSel by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val songs = remember(lib.tracks, songSel) { lib.tracks.filterIndexed { i, _ -> songKeys[i].matches(songSel) } }
+    val artists = remember(lib.artists, artistSel) { lib.artists.filterIndexed { i, _ -> artistKeys[i].matches(artistSel) } }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("Music") {
             IconButton(onClick = { nav.go(Route.Search) }) { Icon(Icons.Search, "Search") }
@@ -127,10 +137,13 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
             return@Column
         }
         when (tab) {
-            0 -> LazyColumn(state = songsState, contentPadding = PaddingValues(bottom = 16.dp)) {
-                item { PlayShuffleRow(countLabel(lib.tracks.size, "song"), lib.tracks, nav) }
-                itemsIndexed(lib.tracks, key = { _, t -> t.uri.toString() }) { i, t ->
-                    TrackRow(t, { nav.play(lib.tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri)
+            0 -> Column {
+                IndexBar(songKeys, songSel) { songSel = it }
+                LazyColumn(state = songsState, contentPadding = PaddingValues(bottom = 16.dp)) {
+                    item { PlayShuffleRow(countLabel(songs.size, "song"), songs, nav) }
+                    itemsIndexed(songs, key = { _, t -> t.uri.toString() }) { i, t ->
+                        TrackRow(t, { nav.play(songs, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri)
+                    }
                 }
             }
             1 -> LazyVerticalGrid(
@@ -145,13 +158,16 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                     }
                 }
             }
-            2 -> LazyColumn(state = artistsState, contentPadding = PaddingValues(bottom = 16.dp)) {
-                items(lib.artists, key = { it.name }) { a ->
+            2 -> Column {
+                IndexBar(artistKeys, artistSel) { artistSel = it }
+                LazyColumn(state = artistsState, contentPadding = PaddingValues(bottom = 16.dp)) {
+                items(artists, key = { it.name }) { a ->
                     ListRow(
                         lead = { Initial(a.name) },
                         title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}",
                     ) { nav.go(Route.ArtistR(a.name)) }
                 }
+            }
             }
             3 -> LazyColumn(state = playlistsState, contentPadding = PaddingValues(bottom = 16.dp)) {
                 item {
@@ -394,6 +410,46 @@ fun DlnaBrowse(route: Route.DlnaR, vm: LibraryViewModel, nav: LibNav) {
                             secondary = listOfNotNull(t.artist, t.album, t.ext).joinToString(" · "))
                     }
                     if (p.folders.isEmpty() && p.tracks.isEmpty()) item { Text("This folder is empty", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
+        }
+    }
+}
+
+private fun TextIndex.Key.matches(sel: List<String>): Boolean =
+    sel.isEmpty() || (script == sel[0] && (sel.size < 2 || letter == sel[1]))
+
+/**
+ * 見出しタブ：上段＝文字の種類（ABC・かな・漢字・한글…）、下段＝その中の文字（A〜Z・あかさ…）。
+ * ライブラリにある種類・文字だけを出す。sel は [種類, 文字]（空 = すべて）。
+ */
+@Composable
+private fun IndexBar(keys: List<TextIndex.Key>, sel: List<String>, onSelect: (List<String>) -> Unit) {
+    val scripts = remember(keys) { keys.map { it.script }.toSet().let { present -> TextIndex.scriptOrder.filter { it in present } } }
+    if (keys.size < 20 || (scripts.size < 2 && keys.map { it.letter }.toSet().size < 2)) return // 少ない一覧には出さない
+    val script = sel.getOrNull(0)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(selected = script == null, onClick = { onSelect(emptyList()) }, label = { Text("All") })
+        scripts.forEach { sc ->
+            FilterChip(selected = script == sc, onClick = { onSelect(if (script == sc) emptyList() else listOf(sc)) }, label = { androidx.compose.material3.Text(sc) })
+        }
+    }
+    if (script != null) {
+        val letters = remember(keys, script) { TextIndex.letterOrder(script, keys.filter { it.script == script }.map { it.letter }.filter { it.isNotEmpty() }.toSet()) }
+        if (letters.size > 1) Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            letters.forEach { l ->
+                val on = sel.getOrNull(1) == l
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape)
+                        .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .clickable { onSelect(if (on) listOf(script) else listOf(script, l)) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.material3.Text(l, style = MaterialTheme.typography.titleSmall,
+                        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                 }
             }
         }

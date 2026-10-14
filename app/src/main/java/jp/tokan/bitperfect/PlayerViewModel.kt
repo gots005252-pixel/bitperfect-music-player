@@ -30,6 +30,8 @@ enum class Verification(val label: String, val detail: String) {
     B("B. 条件付き", "API 上はビットパーフェクト出力を要求でき、読み戻しも一致。ただし DAC に届いた実データの一致は未確認です。"),
 }
 
+enum class Repeat { OFF, ALL, ONE }
+
 /** 再生画面の「信号経路バッジ」の色分け。 */
 enum class BadgeLevel { NONE, OK, WARN }
 
@@ -66,6 +68,10 @@ data class UiState(
     val strictMode: Boolean = true,
     val messages: List<String> = emptyList(),
     val banner: String? = null,
+    val toast: String? = null,
+    val shuffle: Boolean = false,
+    val repeat: Repeat = Repeat.OFF,
+    val volumeDb: Float = 0f,
 ) {
     val current: Track? get() = queue.getOrNull(index)
 }
@@ -85,7 +91,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var positionBaseMs = 0L             // シーク開始位置（AudioTrack の再生位置に足す）
     private var positionJob: Job? = null
     private var loadJob: Job? = null
-    private var tagJob: Job? = null
+    private var originalQueue: List<Track>? = null
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ許可
     private val mediaAttributes: AudioAttributes = AudioAttributes.Builder()
@@ -108,7 +115,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         override fun onFinished(inexactSamples: Long) {
             if (inexactSamples > 0) addMessage("注意: $inexactSamples サンプルが 24bit 整数で表せず丸められました（音源が 24bit を超える精度）。")
             val s = _state.value
-            if (s.index < s.queue.lastIndex) playIndex(s.index + 1) else stop()
+            when {
+                s.repeat == Repeat.ONE -> playIndex(s.index)
+                s.index < s.queue.lastIndex -> playIndex(s.index + 1)
+                s.repeat == Repeat.ALL && s.queue.isNotEmpty() -> playIndex(0)
+                else -> { stop(); _state.update { it.copy(positionMs = 0) } }
+            }
         }
         override fun onError(message: String) {
             addMessage("エラー: $message", banner = true)
@@ -119,6 +131,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val monitor = UsbAudioMonitor(audioManager, ::onUsbChanged)
 
     init {
+        // 初回は耳を守るため -20 dB から
+        setVolumeDb(prefs.getFloat("volumeDb", -20f))
+        _state.update { it.copy(strictMode = prefs.getBoolean("strict", true)) }
         audioManager.addOnPreferredMixerAttributesChangedListener(app.mainExecutor, mixerListener)
         monitor.start()
     }
@@ -149,57 +164,94 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- キュー ----------
 
-    /** ファイル選択（複数可）。キューに追加し、何も再生していなければ先頭を再生。 */
-    fun addFiles(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        uris.forEach { keepPermission(it) }
-        viewModelScope.launch {
-            val tracks = withContext(Dispatchers.IO) { uris.map { Track(it, Library.fileName(ctx, it)) } }
-            enqueue(tracks)
+    /** 一覧（アルバム・プレイリスト等）をキューにして start 番目から再生。shuffle=true なら順番を混ぜる。 */
+    fun playList(tracks: List<Track>, start: Int = 0, shuffle: Boolean = false) {
+        if (tracks.isEmpty()) return
+        var q = tracks
+        var i = start.coerceIn(0, tracks.lastIndex)
+        if (shuffle) {
+            q = tracks.shuffled()
+            i = 0
         }
+        _state.update { it.copy(queue = q, index = -1, shuffle = shuffle) }
+        playIndex(i)
     }
 
-    /** フォルダ選択。サブフォルダを含む音声ファイルをキューに追加。 */
-    fun addFolder(tree: Uri) {
-        keepPermission(tree)
-        viewModelScope.launch {
-            val tracks = withContext(Dispatchers.IO) { runCatching { Library.scanTree(ctx, tree) }.getOrDefault(emptyList()) }
-            if (tracks.isEmpty()) addMessage("このフォルダに音声ファイルが見つかりません。", banner = true)
-            else enqueue(tracks)
-        }
-    }
-
-    private fun enqueue(tracks: List<Track>) {
+    /** キューの最後に追加。何も再生していなければ再生を始める。 */
+    fun enqueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
         val start = _state.value.queue.size
         _state.update { it.copy(queue = it.queue + tracks) }
-        loadTags()
-        if (_state.value.playState == PlayState.IDLE && _state.value.index < 0) playIndex(start)
+        if (_state.value.current == null) playIndex(start)
+        else toast("${tracks.size} 曲をキューに追加しました")
+    }
+
+    /** 今の曲の次に割り込ませる。 */
+    fun playNext(tracks: List<Track>) {
+        val s = _state.value
+        if (s.current == null) return enqueue(tracks)
+        _state.update { it.copy(queue = it.queue.toMutableList().apply { addAll(s.index + 1, tracks) }) }
+        toast("次に再生します")
+    }
+
+    fun removeFromQueue(i: Int) {
+        val s = _state.value
+        if (i !in s.queue.indices) return
+        if (i == s.index) {
+            stop()
+            _state.update { it.copy(queue = it.queue.toMutableList().apply { removeAt(i) }, index = -1) }
+            if (i <= _state.value.queue.lastIndex) playIndex(i)
+            return
+        }
+        _state.update { it.copy(queue = it.queue.toMutableList().apply { removeAt(i) }, index = if (i < s.index) s.index - 1 else s.index) }
     }
 
     fun clearQueue() {
         stop()
         _artwork.value = null
-        _state.update { it.copy(queue = emptyList(), index = -1, sourceShort = null, badge = "", durationMs = 0) }
+        _state.update { it.copy(queue = emptyList(), index = -1, sourceShort = null, badge = "", durationMs = 0, positionMs = 0) }
     }
 
-    /** キュー内のタグを順に読み込む（表示用。再生とは独立）。 */
-    private fun loadTags() {
-        if (tagJob?.isActive == true) return
-        tagJob = viewModelScope.launch {
-            while (true) {
-                val q = _state.value.queue
-                val i = q.indexOfFirst { it.title == null && it.durationMs == 0L && it.artist == null }
-                    .takeIf { it >= 0 } ?: break
-                val t = withContext(Dispatchers.IO) { Library.readTags(ctx, q[i]) }
-                // タグが無いファイルの再読込を避けるため durationMs を -1 にしておく
-                val done = if (t.title == null && t.artist == null && t.durationMs == 0L) t.copy(durationMs = -1) else t
-                _state.update { s -> if (s.queue.getOrNull(i)?.uri == t.uri) s.copy(queue = s.queue.toMutableList().also { it[i] = done }) else s }
-            }
+    /** ライブラリ外のファイルを直接開く（ファイル選択）。 */
+    fun openDocuments(uris: List<Uri>, onLoaded: (List<Track>) -> Unit = {}) {
+        if (uris.isEmpty()) return
+        uris.forEach {
+            try { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        }
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) { uris.map { Library.fromDocument(ctx, it) } }
+            onLoaded(tracks)
+            playList(tracks)
         }
     }
 
-    private fun keepPermission(uri: Uri) {
-        try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+    // ---------- シャッフル・リピート・音量 ----------
+
+    fun toggleShuffle() {
+        val s = _state.value
+        val cur = s.current
+        if (cur == null || s.queue.size < 2) return _state.update { it.copy(shuffle = !it.shuffle) }
+        if (!s.shuffle) {
+            // 今の曲を先頭に残し、残りを混ぜる（元の順番は保存して解除時に戻す）
+            originalQueue = s.queue
+            val rest = s.queue.toMutableList().apply { removeAt(s.index) }.shuffled()
+            _state.update { it.copy(queue = listOf(cur) + rest, index = 0, shuffle = true) }
+        } else {
+            val orig = originalQueue?.takeIf { o -> s.queue.all { it in o } } ?: s.queue
+            _state.update { it.copy(queue = orig, index = orig.indexOf(cur).coerceAtLeast(0), shuffle = false) }
+            originalQueue = null
+        }
+    }
+
+    fun cycleRepeat() = _state.update { it.copy(repeat = Repeat.entries[(it.repeat.ordinal + 1) % Repeat.entries.size]) }
+
+    /** アプリ内音量（dB）。0 dB のときだけビットパーフェクト。 */
+    fun setVolumeDb(db: Float) {
+        val v = db.coerceIn(Gain.MIN_DB, 0f)
+        player.gain = Gain.dbToLinear(v)
+        _state.update { it.copy(volumeDb = v) }
+        prefs.edit().putFloat("volumeDb", v).apply()
+        if (isActive()) evaluate()
     }
 
     // ---------- 再生制御 ----------
@@ -219,6 +271,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun next() {
         val s = _state.value
         if (s.index < s.queue.lastIndex) playIndex(s.index + 1)
+        else if (s.repeat == Repeat.ALL && s.queue.isNotEmpty()) playIndex(0)
     }
 
     /** 3 秒以上再生していれば曲の頭へ、そうでなければ前の曲へ。 */
@@ -252,7 +305,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         loadJob = viewModelScope.launch {
-            launch { _artwork.value = withContext(Dispatchers.IO) { Library.readArtwork(ctx, track.uri) } }
+            launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
             // ヘッダー解析とデコーダー起動は重いので UI スレッド外で行う
             val probe = withContext(Dispatchers.IO) {
                 runCatching { PcmSources.open(ctx, track.uri).use { Probe(it) } }
@@ -392,7 +445,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setStrictMode(v: Boolean) = _state.update { it.copy(strictMode = v) }
+    fun setStrictMode(v: Boolean) {
+        _state.update { it.copy(strictMode = v) }
+        prefs.edit().putBoolean("strict", v).apply()
+    }
+    fun consumeToast() = _state.update { it.copy(toast = null) }
+    fun notify(m: String) = _state.update { it.copy(toast = m) }
+    private fun toast(m: String) = notify(m)
     fun dismissBanner() = _state.update { it.copy(banner = null) }
 
     // ---------- 検証状態の判定 ----------
@@ -414,6 +473,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val routed = player.routedDevice()
         if (routed == null) { b = false; reasons += "AudioTrack の実際の出力先がまだ確定していません。" }
         else if (routed.id != device?.id) { b = false; reasons += "AudioTrack の出力先が USB DAC ではありません（id=${routed.id}）。" }
+        val attenuated = _state.value.volumeDb < 0f
+        if (attenuated) { b = false; reasons += "アプリ内音量（${"%.0f".format(_state.value.volumeDb)} dB）で PCM を加工中。0 dB にするとビットパーフェクトになります。" }
         if (b) reasons += "アプリ・API から確認できる範囲では一致。DAC に届いたデータの一致は外部測定が必要です（C は未到達）。"
         _state.update {
             it.copy(
@@ -421,6 +482,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 verificationReasons = reasons,
                 badge = when {
                     b -> "BIT-PERFECT"
+                    attenuated && requested != null -> "音量 ${"%.0f".format(_state.value.volumeDb)} dB"
                     requested == null -> "ミキサー経由"
                     else -> "未検証"
                 },

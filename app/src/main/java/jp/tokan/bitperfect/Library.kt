@@ -1,102 +1,205 @@
 package jp.tokan.bitperfect
 
+import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.LruCache
+import android.util.Size
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.Collator
+import java.util.Locale
 
-/** 再生キューの1曲。タグが読めない場合はファイル名を表示する。 */
+/** 1曲。タグが無い項目は null（表示時にファイル名や「不明な〜」で補う）。 */
 data class Track(
     val uri: Uri,
     val fileName: String,
     val title: String? = null,
     val artist: String? = null,
+    val albumArtist: String? = null,
     val album: String? = null,
+    val albumId: Long = 0,
+    val trackNo: Int = 0,
+    val discNo: Int = 0,
+    val year: Int = 0,
+    val folder: String = "",
     val durationMs: Long = 0,
 ) {
     val displayTitle: String get() = title ?: fileName.substringBeforeLast('.')
-    val subtitle: String get() = listOfNotNull(artist, album).joinToString(" — ").ifEmpty { fileName.substringAfterLast('.', "").uppercase() }
+    val displayArtist: String get() = artist ?: albumArtist ?: UNKNOWN_ARTIST
+    val displayAlbum: String get() = album ?: UNKNOWN_ALBUM
+    val groupArtist: String get() = albumArtist ?: artist ?: UNKNOWN_ARTIST
+    val subtitle: String get() = "$displayArtist — $displayAlbum"
+    val ext: String get() = fileName.substringAfterLast('.', "").uppercase()
+
+    companion object {
+        const val UNKNOWN_ARTIST = "不明なアーティスト"
+        const val UNKNOWN_ALBUM = "不明なアルバム"
+    }
 }
 
-object Library {
-    private val AUDIO_EXT = setOf(
-        "wav", "wave", "flac", "mp3", "m4a", "aac", "mp4", "ogg", "oga", "opus",
-        "alac", "aif", "aiff", "amr", "3gp", "wma", "ape", "wv", "mka", "webm",
-    )
+data class Album(val id: Long, val title: String, val artist: String, val year: Int, val tracks: List<Track>)
+data class Artist(val name: String, val albums: List<Album>) {
+    val trackCount: Int get() = albums.sumOf { it.tracks.size }
+    val tracks: List<Track> get() = albums.flatMap { it.tracks }
+}
+data class Folder(val path: String, val tracks: List<Track>) {
+    val name: String get() = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+}
+data class Playlist(val id: Long, val name: String, val uris: List<Uri>)
 
-    fun fileName(ctx: Context, uri: Uri): String =
-        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+object Library {
+    /** 日本語の読み順に近い並べ替え。 */
+    private val collator: Collator = Collator.getInstance(Locale.JAPANESE).apply { strength = Collator.SECONDARY }
+    fun <T> List<T>.sortedByName(key: (T) -> String): List<T> = sortedWith { a, b -> collator.compare(key(a), key(b)) }
+
+    // ------------------------------------------------ 端末の音楽インデックス（MediaStore）
+
+    /** Android が既に読み取り済みのタグを一括取得（ファイルを開かないので高速）。 */
+    fun queryMediaStore(ctx: Context): List<Track> {
+        val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val cols = arrayOf(
+            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM_ARTIST, MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.YEAR,
+            MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.DURATION,
+        )
+        val out = ArrayList<Track>()
+        ctx.contentResolver.query(base, cols, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val track = c.getInt(7) // 「ディスク番号×1000＋曲番号」
+                out += Track(
+                    uri = ContentUris.withAppendedId(base, c.getLong(0)),
+                    fileName = c.getString(1) ?: "",
+                    title = clean(c.getString(2)),
+                    artist = clean(c.getString(3)),
+                    albumArtist = clean(c.getString(4)),
+                    album = clean(c.getString(5)),
+                    albumId = c.getLong(6),
+                    trackNo = track % 1000,
+                    discNo = track / 1000,
+                    year = c.getInt(8),
+                    folder = c.getString(9) ?: "",
+                    durationMs = c.getLong(10),
+                )
+            }
+        }
+        return out
+    }
+
+    private fun clean(s: String?) = s?.trim()?.takeIf { it.isNotEmpty() && it != "<unknown>" }
+
+    fun albumsOf(tracks: List<Track>): List<Album> =
+        tracks.groupBy { it.albumId to it.displayAlbum }.map { (k, ts) ->
+            Album(
+                id = k.first, title = k.second,
+                artist = ts.map { it.groupArtist }.groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key,
+                year = ts.maxOf { it.year },
+                tracks = ts.sortedWith(compareBy({ it.discNo }, { it.trackNo }, { it.fileName })),
+            )
+        }.sortedByName { it.title }
+
+    fun artistsOf(albums: List<Album>): List<Artist> =
+        albums.groupBy { it.artist }.map { (name, al) -> Artist(name, al.sortedByDescending { it.year }) }.sortedByName { it.name }
+
+    fun foldersOf(tracks: List<Track>): List<Folder> =
+        tracks.groupBy { it.folder }.map { (p, ts) -> Folder(p, ts.sortedByName { it.fileName }) }.sortedByName { it.path }
+
+    // ------------------------------------------------ 個別ファイル（ファイル選択で開いたもの）
+
+    fun fromDocument(ctx: Context, uri: Uri): Track {
+        val name = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         } ?: uri.lastPathSegment ?: "不明"
-
-    /** タグ（タイトル・アーティスト・アルバム・長さ）を読む。失敗してもファイル名だけの Track を返す。 */
-    fun readTags(ctx: Context, t: Track): Track {
         val r = MediaMetadataRetriever()
         return try {
-            r.setDataSource(ctx, t.uri)
-            t.copy(
-                title = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() },
-                artist = (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                    ?: r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST))?.takeIf { it.isNotBlank() },
-                album = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() },
-                durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0,
+            r.setDataSource(ctx, uri)
+            fun k(key: Int) = clean(r.extractMetadata(key))
+            Track(
+                uri = uri, fileName = name,
+                title = k(MediaMetadataRetriever.METADATA_KEY_TITLE),
+                artist = k(MediaMetadataRetriever.METADATA_KEY_ARTIST),
+                albumArtist = k(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
+                album = k(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                durationMs = k(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0,
             )
         } catch (_: Exception) {
-            t
+            Track(uri, name)
         } finally {
             r.release()
         }
     }
 
-    /** 埋め込みジャケット画像を、表示に十分な大きさ（長辺 ~800px）まで縮小して読む。 */
-    fun readArtwork(ctx: Context, uri: Uri): Bitmap? {
-        val r = MediaMetadataRetriever()
+    // ------------------------------------------------ ジャケット画像
+
+    private val thumbCache = object : LruCache<Long, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: Long, value: Bitmap) = value.byteCount
+    }
+    private val noThumb: MutableSet<Long> = java.util.Collections.synchronizedSet(HashSet())
+
+    /** アルバムのサムネイル（MediaStore が生成・キャッシュ済み）。一覧用。 */
+    fun albumThumb(ctx: Context, albumId: Long, px: Int = 320): Bitmap? {
+        if (albumId == 0L || albumId in noThumb) return null
+        thumbCache.get(albumId)?.let { return it }
         return try {
-            r.setDataSource(ctx, uri)
-            val bytes = r.embeddedPicture ?: return null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 800) sample *= 2
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ctx.contentResolver.loadThumbnail(
+                ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId), Size(px, px), null,
+            ).also { thumbCache.put(albumId, it) }
+        } catch (_: Exception) {
+            noThumb += albumId
+            null
+        }
+    }
+
+    /** 再生画面用の大きい画像。埋め込み画像を優先し、無ければアルバムのサムネイル。 */
+    fun artwork(ctx: Context, t: Track): Bitmap? {
+        val r = MediaMetadataRetriever()
+        val embedded = try {
+            r.setDataSource(ctx, t.uri)
+            r.embeddedPicture?.let { bytes ->
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 900) sample *= 2
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            }
         } catch (_: Exception) {
             null
         } finally {
             r.release()
         }
+        return embedded ?: albumThumb(ctx, t.albumId, 900)
     }
 
-    /** フォルダ（サブフォルダ含む）内の音声ファイルを名前順で列挙する。 */
-    fun scanTree(ctx: Context, tree: Uri, limit: Int = 2000): List<Track> {
-        val out = mutableListOf<Track>()
-        fun walk(docId: String) {
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
-            val cols = arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE,
-            )
-            val dirs = mutableListOf<String>()
-            val files = mutableListOf<Track>()
-            ctx.contentResolver.query(children, cols, null, null, null)?.use { c ->
-                while (c.moveToNext()) {
-                    val id = c.getString(0)
-                    val name = c.getString(1) ?: continue
-                    val mime = c.getString(2) ?: ""
-                    when {
-                        mime == DocumentsContract.Document.MIME_TYPE_DIR -> dirs += id
-                        mime.startsWith("audio/") || name.substringAfterLast('.', "").lowercase() in AUDIO_EXT ->
-                            files += Track(DocumentsContract.buildDocumentUriUsingTree(tree, id), name)
-                    }
-                }
-            }
-            out += files.sortedBy { it.fileName.lowercase() }
-            for (d in dirs.sorted()) if (out.size < limit) walk(d)
+    // ------------------------------------------------ プレイリスト（アプリ内に JSON で保存）
+
+    private fun playlistFile(ctx: Context) = File(ctx.filesDir, "playlists.json")
+
+    fun loadPlaylists(ctx: Context): List<Playlist> = try {
+        val arr = JSONArray(playlistFile(ctx).readText())
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val u = o.getJSONArray("uris")
+            Playlist(o.getLong("id"), o.getString("name"), (0 until u.length()).map { Uri.parse(u.getString(it)) })
         }
-        walk(DocumentsContract.getTreeDocumentId(tree))
-        return out.take(limit)
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    fun savePlaylists(ctx: Context, lists: List<Playlist>) {
+        val arr = JSONArray()
+        lists.forEach { p ->
+            arr.put(JSONObject().put("id", p.id).put("name", p.name).put("uris", JSONArray(p.uris.map(Uri::toString))))
+        }
+        val f = playlistFile(ctx)
+        val tmp = File(f.path + ".tmp")
+        tmp.writeText(arr.toString())
+        tmp.renameTo(f) // 書き込み途中で落ちても既存ファイルを壊さない
     }
 }

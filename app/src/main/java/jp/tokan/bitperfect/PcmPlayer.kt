@@ -28,6 +28,9 @@ class PcmPlayer(private val listener: Listener) {
 
     val isActive: Boolean get() = running
 
+    /** アプリ内音量（線形）。1 = 0 dB = 無加工。 */
+    @Volatile var gain: Float = 1f
+
     /** AudioTrack を作れなかった場合は false（理由は listener.onError へ）。 */
     fun start(
         openSource: () -> PcmSource,
@@ -72,10 +75,15 @@ class PcmPlayer(private val listener: Listener) {
                 throw IllegalStateException("再生時の出力形式が選択時と異なります（${src.output.describe()}）")
             }
             val buf = ByteArray(chunk)
+            var applied = gain
             t.play()
             while (running) {
                 val n = src.read(buf)
                 if (n < 0) break
+                val target = gain
+                // 0 dB を保っている間は一切加工しない（ビットパーフェクト）
+                if (target != 1f || applied != 1f) Gain.apply(buf, n, expected, applied, target)
+                applied = target
                 var off = 0
                 while (off < n && running) {
                     val w = t.write(buf, off, n - off, AudioTrack.WRITE_BLOCKING)

@@ -3,6 +3,8 @@
 
     <!-- setPreferredMixerAttributes（出力ミキサー設定の変更）に必要。インストール時に自動許可される通常権限 -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- 端末内の音楽一覧（MediaStore）を読むため。初回に利用者へ許可を求める -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
     <!-- ネットワーク権限なし。ファイルは SAF（ファイル選択）経由で読むためストレージ権限も不要。
          USB DAC は Android のオーディオフレームワーク経由で使うため UsbManager の権限も不要。 -->

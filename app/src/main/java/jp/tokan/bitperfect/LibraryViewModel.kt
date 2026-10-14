@@ -1,0 +1,105 @@
+package jp.tokan.bitperfect
+
+import android.Manifest
+import android.app.Application
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class LibState(
+    val hasPermission: Boolean = false,
+    val loading: Boolean = false,
+    val tracks: List<Track> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val artists: List<Artist> = emptyList(),
+    val folders: List<Folder> = emptyList(),
+    val playlists: List<Playlist> = emptyList(),
+)
+
+class LibraryViewModel(app: Application) : AndroidViewModel(app) {
+    private val ctx: Context get() = getApplication()
+    private val _state = MutableStateFlow(LibState())
+    val state: StateFlow<LibState> = _state
+    private var byUri: Map<Uri, Track> = emptyMap()
+    /** ファイル選択で開いたなど、ライブラリ外の曲（プレイリストに入れた時に表示できるよう保持）。 */
+    private val extra = mutableMapOf<Uri, Track>()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val saveDispatcher = Dispatchers.IO.limitedParallelism(1) // 保存は順番どおりに
+
+    init {
+        _state.update { it.copy(playlists = Library.loadPlaylists(ctx)) }
+        refresh()
+    }
+
+    fun refresh() {
+        val granted = ctx.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+        _state.update { it.copy(hasPermission = granted) }
+        if (!granted) return
+        _state.update { it.copy(loading = true) }
+        viewModelScope.launch {
+            val (tracks, albums, artists, folders) = withContext(Dispatchers.IO) {
+                val t = with(Library) { Library.queryMediaStore(ctx).sortedByName { it.displayTitle } }
+                val al = Library.albumsOf(t)
+                Quad(t, al, Library.artistsOf(al), Library.foldersOf(t))
+            }
+            byUri = tracks.associateBy { it.uri }
+            _state.update { it.copy(loading = false, tracks = tracks, albums = albums, artists = artists, folders = folders) }
+        }
+    }
+
+    private data class Quad(val a: List<Track>, val b: List<Album>, val c: List<Artist>, val d: List<Folder>)
+
+    fun remember(t: Track) { if (t.uri !in byUri) extra[t.uri] = t }
+
+    /** プレイリストの URI を曲に解決（端末から消えた曲は除外）。 */
+    fun tracksOf(p: Playlist): List<Track> = p.uris.mapNotNull { byUri[it] ?: extra[it] }
+
+    fun search(q: String): List<Track> {
+        val k = q.trim().lowercase()
+        if (k.isEmpty()) return emptyList()
+        return _state.value.tracks.filter { t ->
+            listOfNotNull(t.title, t.artist, t.albumArtist, t.album, t.fileName).any { it.lowercase().contains(k) }
+        }
+    }
+
+    // ---------- プレイリスト ----------
+
+    fun createPlaylist(name: String, initial: List<Track> = emptyList()): Long {
+        val id = System.currentTimeMillis()
+        initial.forEach(::remember)
+        edit { it + Playlist(id, name.ifBlank { "新しいプレイリスト" }, initial.map(Track::uri)) }
+        return id
+    }
+
+    fun addToPlaylist(id: Long, tracks: List<Track>) {
+        tracks.forEach(::remember)
+        edit { ls -> ls.map { if (it.id == id) it.copy(uris = it.uris + tracks.map(Track::uri)) else it } }
+    }
+
+    fun removeFromPlaylist(id: Long, index: Int) =
+        edit { ls -> ls.map { if (it.id == id) it.copy(uris = it.uris.toMutableList().apply { removeAt(index) }) else it } }
+
+    fun moveInPlaylist(id: Long, from: Int, to: Int) = edit { ls ->
+        ls.map {
+            if (it.id != id || to !in it.uris.indices) it
+            else it.copy(uris = it.uris.toMutableList().apply { add(to, removeAt(from)) })
+        }
+    }
+
+    fun renamePlaylist(id: Long, name: String) = edit { ls -> ls.map { if (it.id == id) it.copy(name = name) else it } }
+    fun deletePlaylist(id: Long) = edit { ls -> ls.filterNot { it.id == id } }
+
+    private fun edit(f: (List<Playlist>) -> List<Playlist>) {
+        _state.update { it.copy(playlists = f(it.playlists)) }
+        val snapshot = _state.value.playlists
+        viewModelScope.launch(saveDispatcher) { Library.savePlaylists(ctx, snapshot) }
+    }
+}

@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 /** Navigation destinations. */
 sealed interface Route {
@@ -103,13 +104,14 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     val playlistsState = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
     var newPlaylist by remember { mutableStateOf(false) }
-    // 曲名・アーティスト名の見出し（文字の種類 → 文字）で絞り込む
-    val songKeys = remember(lib.tracks) { lib.tracks.map { TextIndex.key(it.displayTitle) } }
-    val artistKeys = remember(lib.artists) { lib.artists.map { TextIndex.key(it.name) } }
-    var songSel by rememberSaveable { mutableStateOf(listOf<String>()) }     // [文字の種類, 文字]（空 = すべて）
-    var artistSel by rememberSaveable { mutableStateOf(listOf<String>()) }
-    val songs = remember(lib.tracks, songSel) { lib.tracks.filterIndexed { i, _ -> songKeys[i].matches(songSel) } }
-    val artists = remember(lib.artists, artistSel) { lib.artists.filterIndexed { i, _ -> artistKeys[i].matches(artistSel) } }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // 曲名・アーティスト名の索引：横並びタブ＝文字の種類、縦並びタブ＝文字の順に 5〜9 区切り
+    var songScript by rememberSaveable { mutableStateOf("") }   // "" = すべて
+    var artistScript by rememberSaveable { mutableStateOf("") }
+    val songIdx = remember(lib.tracks, songScript, I18n.lang) { IndexedNames.build(lib.tracks, { it.displayTitle }, songScript) }
+    val artistIdx = remember(lib.artists, artistScript, I18n.lang) { IndexedNames.build(lib.artists, { it.name }, artistScript) }
+    val songs = songIdx.items
+    val artists = artistIdx.items
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("Music") {
             IconButton(onClick = { nav.go(Route.Search) }) { Icon(Icons.Search, "Search") }
@@ -138,8 +140,8 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
         }
         when (tab) {
             0 -> Column {
-                IndexBar(songKeys, songSel) { songSel = it }
-                LazyColumn(state = songsState, contentPadding = PaddingValues(bottom = 16.dp)) {
+                ScriptTabs(songIdx.scripts, songScript) { songScript = it; scope.launch { songsState.scrollToItem(0) } }
+                IndexedList(songIdx, songsState, header = 1) {
                     item { PlayShuffleRow(countLabel(songs.size, "song"), songs, nav) }
                     itemsIndexed(songs, key = { _, t -> t.uri.toString() }) { i, t ->
                         TrackRow(t, { nav.play(songs, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri)
@@ -159,15 +161,15 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 }
             }
             2 -> Column {
-                IndexBar(artistKeys, artistSel) { artistSel = it }
-                LazyColumn(state = artistsState, contentPadding = PaddingValues(bottom = 16.dp)) {
-                items(artists, key = { it.name }) { a ->
-                    ListRow(
-                        lead = { Initial(a.name) },
-                        title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}",
-                    ) { nav.go(Route.ArtistR(a.name)) }
+                ScriptTabs(artistIdx.scripts, artistScript) { artistScript = it; scope.launch { artistsState.scrollToItem(0) } }
+                IndexedList(artistIdx, artistsState, header = 0) {
+                    items(artists, key = { it.name }) { a ->
+                        ListRow(
+                            lead = { Initial(a.name) },
+                            title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}",
+                        ) { nav.go(Route.ArtistR(a.name)) }
+                    }
                 }
-            }
             }
             3 -> LazyColumn(state = playlistsState, contentPadding = PaddingValues(bottom = 16.dp)) {
                 item {
@@ -416,42 +418,4 @@ fun DlnaBrowse(route: Route.DlnaR, vm: LibraryViewModel, nav: LibNav) {
     }
 }
 
-private fun TextIndex.Key.matches(sel: List<String>): Boolean =
-    sel.isEmpty() || (script == sel[0] && (sel.size < 2 || letter == sel[1]))
 
-/**
- * 見出しタブ：上段＝文字の種類（ABC・かな・漢字・한글…）、下段＝その中の文字（A〜Z・あかさ…）。
- * ライブラリにある種類・文字だけを出す。sel は [種類, 文字]（空 = すべて）。
- */
-@Composable
-private fun IndexBar(keys: List<TextIndex.Key>, sel: List<String>, onSelect: (List<String>) -> Unit) {
-    val scripts = remember(keys) { keys.map { it.script }.toSet().let { present -> TextIndex.scriptOrder.filter { it in present } } }
-    if (keys.size < 20 || (scripts.size < 2 && keys.map { it.letter }.toSet().size < 2)) return // 少ない一覧には出さない
-    val script = sel.getOrNull(0)
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChip(selected = script == null, onClick = { onSelect(emptyList()) }, label = { Text("All") })
-        scripts.forEach { sc ->
-            FilterChip(selected = script == sc, onClick = { onSelect(if (script == sc) emptyList() else listOf(sc)) }, label = { androidx.compose.material3.Text(sc) })
-        }
-    }
-    if (script != null) {
-        val letters = remember(keys, script) { TextIndex.letterOrder(script, keys.filter { it.script == script }.map { it.letter }.filter { it.isNotEmpty() }.toSet()) }
-        if (letters.size > 1) Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            letters.forEach { l ->
-                val on = sel.getOrNull(1) == l
-                Box(
-                    Modifier.size(36.dp).clip(CircleShape)
-                        .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
-                        .clickable { onSelect(if (on) listOf(script) else listOf(script, l)) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.material3.Text(l, style = MaterialTheme.typography.titleSmall,
-                        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                }
-            }
-        }
-    }
-}

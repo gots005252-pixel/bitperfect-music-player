@@ -35,12 +35,12 @@ jobs:
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           APK=app/build/outputs/apk/debug/app-debug.apk
-          { "$BT/apksigner" verify --verbose --print-certs "$APK" 2>&1 | head -20
-            "$BT/aapt2" dump badging "$APK" 2>&1 | grep -E "package:|sdkVersion|targetSdk|testOnly|native-code|application:" 
-            "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" 2>&1 | grep -iE "testOnly|debuggable|minSdk|targetSdk"
-            unzip -l "$APK" | tail -1
-            "$BT/zipalign" -c -P 16 -v 4 "$APK" 2>&1 | tail -2
-          } | while IFS= read -r l; do echo "::notice::${l//%/%25}"; done
+          B=$("$BT/aapt2" dump badging "$APK" 2>&1 | grep -E "^package:|sdkVersion|targetSdk|testOnly|native-code|^application:" | tr '\n' ' | ')
+          X=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" 2>&1 | grep -iE "testOnly|debuggable|extractNativeLibs" | tr -s ' ' | tr '\n' ' | ')
+          Z=$(unzip -l "$APK" | tail -1); D=$(unzip -l "$APK" | grep -c '\.dex$'); L=$(unzip -l "$APK" | grep -c '\.so$')
+          echo "::notice::BADGING ${B//%/%25}"
+          echo "::notice::XML ${X//%/%25}"
+          echo "::notice::ZIP $Z dex=$D so=$L BT=$(basename $BT)"
       - uses: actions/upload-artifact@v5
         if: success()
         with:

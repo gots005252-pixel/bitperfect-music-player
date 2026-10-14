@@ -33,7 +33,7 @@ class Enhancer(
         private const val HOP = N / 2
         private const val SUB = 256                 // フィルター係数を更新する単位（フレーム）
         const val TARGET_LUFS = -18.0               // 目標ラウドネス（曲全体の解析と同じ基準）
-        private const val CEIL = 0.944              // リミッターの上限（−0.5 dBFS）
+        private const val CEIL = 1.0                // リミッターの上限（0 dBFS。持ち上げたときの音割れ防止。元の音量なら働かない）
     }
 
     private val nyq = fs / 2.0
@@ -67,6 +67,17 @@ class Enhancer(
     // ---- フィルター（チャンネルごとに HPF 2 段 + LPF 2 段 = 各 4 次）----
     private val hp = Array(ch) { Array(2) { Biquad() } }
     private val lp = Array(ch) { Array(2) { Biquad() } }
+
+    // ---- ラウドネス補償（ISO 226 の等ラウドネス曲線に基づく、小音量時の低域・高域の持ち上げ）----
+    private val lcLow = Array(ch) { Biquad() }
+    private val lcHigh = Array(ch) { Biquad() }
+    private var lcAtten = -1.0                       // 係数を作ったときの減衰量（dB）
+    /** 画面表示用：ラウドネス補償による低域の持ち上げ量（dB）。 */
+    @Volatile var loudCompDb = 0f; private set
+
+    // ---- クロスフィード（Bauer 方式 / bs2b 既定値 700 Hz・4.5 dB）。ステレオのみ ----
+    @Volatile var crossfeed = false
+    private val cf = Crossfeed(fs)
     private val q4 = doubleArrayOf(0.5411961, 1.3065630)   // 4 次バターワースの各段の Q
     private var limEnv = 1.0
     private val limRelease = exp(-1.0 / (0.15 * fs))
@@ -99,23 +110,32 @@ class Enhancer(
     fun resetState() {
         hp.forEach { s -> s.forEach(Biquad::reset) }
         lp.forEach { s -> s.forEach(Biquad::reset) }
+        lcLow.forEach(Biquad::reset); lcHigh.forEach(Biquad::reset)
         limEnv = 1.0
     }
 
     /** x（インターリーブの float, ±1）をその場で処理する。userGain はアプリ内音量（線形）。 */
     fun process(x: FloatArray, frames: Int, userGain: Float) {
+        updateLoudComp(userGain)
+        val lcOn = lcAtten > 0.05
+        val cfOn = crossfeed && ch == 2
         var p = 0
         for (i in 0 until frames) {
             push(mono(x, i))
             if (subPos == 0) updateFilters()
             subPos = (subPos + 1) % SUB
             val g = 10.0.pow(cGainDb / 20) * userGain
-            var peak = 0.0
             for (c in 0 until ch) {
                 var y = x[p + c].toDouble()
                 y = hp[c][0].process(y); y = hp[c][1].process(y)
                 y = lp[c][0].process(y); y = lp[c][1].process(y)
-                y *= g
+                if (lcOn) { y = lcLow[c].process(y); y = lcHigh[c].process(y) }
+                frameBuf[c] = y
+            }
+            if (cfOn) cf.process(frameBuf)
+            var peak = 0.0
+            for (c in 0 until ch) {
+                val y = frameBuf[c] * g
                 frameBuf[c] = y
                 val a = if (y < 0) -y else y
                 if (a > peak) peak = a
@@ -203,6 +223,24 @@ class Enhancer(
     }
 
     /** SUB フレームごとに現在値を目標へ寄せ、変化があれば係数を作り直す（ジッパーノイズ防止）。 */
+    /**
+     * 小音量時のラウドネス補償。アプリ内音量 0 dB を基準（≒ 80 phon）とし、下げた分 A dB に応じて
+     * 低域シェルフ（180 Hz）を A × 0.3 dB（最大 +12 dB）、高域シェルフ（10 kHz）を A × 0.04 dB（最大 +2 dB）持ち上げる。
+     * 係数は ISO 226:2003 の等ラウドネス曲線から必要量を計算し、その 7 割を目安に当てはめたもの（全量補償はこもりやすい）。
+     */
+    private fun updateLoudComp(userGain: Float) {
+        val a = if (userGain <= 0f) 0.0 else (-20 * log10(userGain.toDouble())).coerceIn(0.0, 60.0)
+        if (kotlin.math.abs(a - lcAtten) < 0.1) return
+        lcAtten = a
+        val low = minOf(a * 0.3, 12.0, a)
+        val high = minOf(a * 0.04, 2.0)
+        for (c in 0 until ch) {
+            lcLow[c].lowShelf(180.0, fs.toDouble(), low)
+            lcHigh[c].highShelf(10_000.0, fs.toDouble(), high)
+        }
+        loudCompDb = low.toFloat()
+    }
+
     private fun updateFilters() {
         val kf = 1 - exp(-SUB / (fs * 1.5))   // 帯域：時定数 1.5 秒（対数軸で補間）
         val kg = 1 - exp(-SUB / (fs * 2.5))   // 音量：時定数 2.5 秒（解析完了時の移行もこの速さで滑らかに）
@@ -251,6 +289,26 @@ class Biquad {
     }
 
     fun bypass() { b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0 }
+
+    /** RBJ のシェルフ（傾き S = 1）。gainDb はシェルフ側の増減量。 */
+    fun lowShelf(fc: Double, fs: Double, gainDb: Double) = shelf(fc, fs, gainDb, low = true)
+    fun highShelf(fc: Double, fs: Double, gainDb: Double) = shelf(fc, fs, gainDb, low = false)
+
+    private fun shelf(fc: Double, fs: Double, gainDb: Double, low: Boolean) {
+        val a = 10.0.pow(gainDb / 40); val w = 2 * PI * fc / fs; val cs = cos(w); val sn = sin(w)
+        val al = sn / 2 * kotlin.math.sqrt(2.0) // S = 1
+        val sa = 2 * kotlin.math.sqrt(a) * al
+        val (nb0, nb1, nb2, na0, na1, na2) = if (low) Six(
+            a * ((a + 1) - (a - 1) * cs + sa), 2 * a * ((a - 1) - (a + 1) * cs), a * ((a + 1) - (a - 1) * cs - sa),
+            (a + 1) + (a - 1) * cs + sa, -2 * ((a - 1) + (a + 1) * cs), (a + 1) + (a - 1) * cs - sa,
+        ) else Six(
+            a * ((a + 1) + (a - 1) * cs + sa), -2 * a * ((a - 1) + (a + 1) * cs), a * ((a + 1) + (a - 1) * cs - sa),
+            (a + 1) - (a - 1) * cs + sa, 2 * ((a - 1) - (a + 1) * cs), (a + 1) - (a - 1) * cs - sa,
+        )
+        set(nb0 / na0, nb1 / na0, nb2 / na0, na1 / na0, na2 / na0)
+    }
+
+    private data class Six(val a: Double, val b: Double, val c: Double, val d: Double, val e: Double, val f: Double)
     fun set(nb0: Double, nb1: Double, nb2: Double, na1: Double, na2: Double) { b0 = nb0; b1 = nb1; b2 = nb2; a1 = na1; a2 = na2 }
     fun reset() { z1 = 0.0; z2 = 0.0 }
 
@@ -259,6 +317,42 @@ class Biquad {
         z1 = b1 * x - a1 * y + z2
         z2 = b2 * x - a2 * y
         return y
+    }
+}
+
+/**
+ * ヘッドホン用クロスフィード（Bauer 方式。bs2b の既定値：700 Hz / 4.5 dB）。
+ * 反対側の耳にも低めの音が少し遅れて届くスピーカー再生を近似し、左右に極端に振られた音の「頭の中で鳴る」感じを和らげる。
+ * 直接音：高域を相対的に持ち上げる 1 次フィルター、交差音：700 Hz の 1 次ローパス。
+ */
+class Crossfeed(fs: Int) {
+    private val a0Lo: Double; private val b1Lo: Double
+    private val a0Hi: Double; private val a1Hi: Double; private val b1Hi: Double
+    private val gain: Double
+    private var loL = 0.0; private var loR = 0.0
+    private var hiL = 0.0; private var hiR = 0.0
+    private var inL = 0.0; private var inR = 0.0
+
+    init {
+        val fcut = 700.0; val feed = 4.5
+        val gbLo = feed * -5 / 6 - 3; val gbHi = feed / 6 - 3
+        val gLo = 10.0.pow(gbLo / 20); val gHi = 1 - 10.0.pow(gbHi / 20)
+        val fcHi = fcut * 2.0.pow((gbLo - 20 * log10(gHi)) / 12)
+        val x = exp(-2 * PI * fcut / fs); a0Lo = gLo * (1 - x); b1Lo = x
+        val xh = exp(-2 * PI * fcHi / fs); a0Hi = 1 - gHi * (1 - xh); a1Hi = -xh; b1Hi = xh
+        gain = 1 / (1 - gHi + gLo)
+    }
+
+    /** f[0] = 左, f[1] = 右 をその場で処理する。 */
+    fun process(f: DoubleArray) {
+        val l = f[0]; val r = f[1]
+        loL = a0Lo * l + b1Lo * loL
+        loR = a0Lo * r + b1Lo * loR
+        hiL = a0Hi * l + a1Hi * inL + b1Hi * hiL
+        hiR = a0Hi * r + a1Hi * inR + b1Hi * hiR
+        inL = l; inR = r
+        f[0] = (hiL + loR) * gain
+        f[1] = (hiR + loL) * gain
     }
 }
 

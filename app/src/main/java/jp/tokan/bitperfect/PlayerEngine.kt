@@ -46,6 +46,7 @@ data class UiState(
     val bandOpt: Boolean = false,        // 帯域最適化（音の入っていない帯域を除去）
     val normalize: Boolean = true,       // 曲間の音量をそろえる
     val wholeTrack: Boolean = true,      // 曲全体の解析が終わったら、その値で一定に（それまでは連続可変）
+    val crossfeed: Boolean = false,      // ヘッドホン用クロスフィード
     // 表示
     val sourceShort: String? = null,     // 例「FLAC · 24bit · 96kHz」
     val route: String = "",              // 例「DAC 直結 24bit / 96kHz」「OS ミキサー経由」
@@ -65,7 +66,7 @@ data class UiState(
     val toast: String? = null,
 ) {
     val current: Track? get() = queue.getOrNull(index)
-    val processing: Boolean get() = bandOpt || normalize
+    val processing: Boolean get() = bandOpt || normalize || crossfeed || volumeDb < 0f
 }
 
 /**
@@ -134,6 +135,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 bandOpt = prefs.getBoolean("enhance", false),
                 normalize = prefs.getBoolean("normalize", true),
                 wholeTrack = prefs.getBoolean("wholeTrack", true),
+                crossfeed = prefs.getBoolean("crossfeed", false),
             )
         }
         applyVolume()
@@ -256,6 +258,13 @@ class PlayerEngine private constructor(private val app: Application) {
         player.gain = if (v <= Gain.MIN_DB) 0f else Gain.dbToLinear(v)
     }
 
+    /** クロスフィードの ON/OFF（再生中もそのまま切り替わる）。 */
+    fun setCrossfeed(on: Boolean) {
+        _state.update { it.copy(crossfeed = on) }
+        prefs.edit().putBoolean("crossfeed", on).apply()
+        enhancer?.crossfeed = on
+    }
+
     /** 帯域最適化の ON/OFF。再生中なら今の位置から切り替える。 */
     fun setBandOpt(on: Boolean) = changeSetting("enhance", on) { it.copy(bandOpt = on) }
 
@@ -360,10 +369,13 @@ class PlayerEngine private constructor(private val app: Application) {
 
             val st = _state.value
             var needWhole = false
-            if (st.processing) {
+            run {
+                // 処理系は常に通す（音量に連動するラウドネス補償・クロスフィードを再生中に切り替えられるように）。
+                // 何も有効でなく音量 0 dB なら、値はほぼそのまま（64bit 浮動小数点で計算し 24bit 以上で出力）。
                 val fx = Enhancer(p.output.sampleRate, p.output.channels, bandLimit = st.bandOpt, autoGain = st.normalize)
+                fx.crossfeed = st.crossfeed
                 // 待ち時間を作らないよう、下見は 1 か所 4 秒だけ（ローカルの曲のみ）。あとは再生中の分析で追従
-                if (!track.isRemote) withContext(Dispatchers.Default) { quickPrime(fx, track, p.output, dur) }
+                if ((st.bandOpt || st.normalize) && !track.isRemote) withContext(Dispatchers.Default) { quickPrime(fx, track, p.output, dur) }
                 fx.finishPrime()
                 if (st.normalize && st.wholeTrack) {
                     val cached = Loudness.cached(ctx, track.uri, dur)
@@ -524,6 +536,8 @@ class PlayerEngine private constructor(private val app: Application) {
             fun hz(v: Float) = if (v >= 1000) "${"%.1f".format(v / 1000)}kHz" else "${v.roundToInt()}Hz"
             parts += "帯域 ${hz(fx.loHz)}–${if (fx.hiHz > 0) hz(fx.hiHz) else "上限まで"}"
         }
+        if (fx.loudCompDb > 0.05f) parts += "ラウドネス補償 低域 +${"%.1f".format(fx.loudCompDb)} dB"
+        if (fx.crossfeed) parts += "クロスフィード"
         if (fx.autoGain) {
             parts += loudText ?: ("音量 ${"%+.1f".format(fx.gainDb)} dB（連続可変" + (if (_state.value.wholeTrack) "・曲全体を解析中）" else "）"))
         }

@@ -223,6 +223,7 @@ private fun SoundModeRow(s: UiState, vm: PlayerEngine) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         FilterChip(selected = s.bandOpt, onClick = { vm.setBandOpt(!s.bandOpt) }, label = { Text("帯域最適化") })
         FilterChip(selected = s.normalize, onClick = { vm.setNormalize(!s.normalize) }, label = { Text("音量をそろえる") })
+        FilterChip(selected = s.crossfeed, onClick = { vm.setCrossfeed(!s.crossfeed) }, label = { Text("クロスフィード") })
     }
     if (s.normalize) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -234,7 +235,7 @@ private fun SoundModeRow(s: UiState, vm: PlayerEngine) {
     Text(
         when {
             !s.processing -> "処理なし（音源のデータをそのまま出力）"
-            s.fxInfo != null -> s.fxInfo
+            !s.fxInfo.isNullOrEmpty() -> s.fxInfo
             else -> "解析中…"
         },
         Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall,
@@ -318,7 +319,9 @@ private fun DetailsSheet(s: UiState) {
             Section("アプリ内の処理", "処理は 64bit 浮動小数点で行い、DAC へは 24bit 以上で送ります（16bit 経路のみの場合はディザ付き）。") {
                 Item("帯域最適化", if (s.bandOpt) "ON：音の入っていない超低域・高域を 4 次フィルターで除去" else "OFF")
                 Item("音量そろえ", if (!s.normalize) "OFF" else if (s.wholeTrack) "ON：再生開始は連続可変 → 曲全体の解析（ITU-R BS.1770、目標 −18 LUFS）が終わると滑らかに一定へ" else "ON：連続可変（数秒単位で追従）")
-                Item("状態", s.fxInfo ?: if (s.processing) "—" else "処理なし")
+                Item("ラウドネス補償", "常時：アプリ内音量を下げた分に応じて低域（180 Hz 以下）と高域を持ち上げ、小音量でも低音が痩せて聞こえないようにする（ISO 226 等ラウドネス曲線の約 7 割）。音量 0 dB では働かない")
+                Item("クロスフィード", if (s.crossfeed) "ON：左右の音を 700 Hz 以下で 4.5 dB 混ぜ、スピーカーで聴く自然さに近づける（Bauer 方式）" else "OFF")
+                Item("状態", s.fxInfo?.ifEmpty { null } ?: "処理なし")
                 Item("アプリ内音量", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")
             }
         }

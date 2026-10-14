@@ -61,7 +61,7 @@ object Podcasts {
         private set
     private var settings: android.content.SharedPreferences? = null
 
-    fun setRegion(cc: String) { region = cc; settings?.edit()?.putString("region", cc)?.apply() }
+    fun chooseRegion(cc: String) { region = cc; settings?.edit()?.putString("region", cc)?.apply() }
 
     /** 国旗の絵文字（地域コード 2 文字から）。 */
     fun flag(cc: String): String = cc.uppercase().map { String(Character.toChars(0x1F1E6 + (it - 'A'))) }.joinToString("")

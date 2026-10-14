@@ -169,7 +169,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
         LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
             items(Podcasts.regions.sortedBy { Podcasts.regionName(it) }, key = { it }) { cc ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { Podcasts.setRegion(cc); regionSheet = false }.padding(horizontal = 20.dp, vertical = 12.dp),
+                    Modifier.fillMaxWidth().clickable { Podcasts.chooseRegion(cc); regionSheet = false }.padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(Podcasts.flag(cc), style = MaterialTheme.typography.titleLarge)

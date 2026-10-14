@@ -142,8 +142,14 @@ object Podcasts {
     fun topCharts(cc0: String = region): List<PodcastShow> {
         val cc = cc0
         chartCache[cc]?.let { (t, v) -> if (System.currentTimeMillis() - t < 30 * 60_000) return v }
-        val feed = JSONObject(String(get("https://rss.marketingtools.apple.com/api/v2/$cc/podcasts/top/100/podcasts.json"), Charsets.UTF_8))
-            .getJSONObject("feed").optJSONArray("results") ?: JSONArray()
+        // 番組数の少ない国では 100 件指定だとサーバーエラーになるため、件数を減らして取り直す
+        var lastErr: Exception? = null
+        val feed = listOf(100, 50, 25, 10).firstNotNullOfOrNull { n ->
+            try {
+                JSONObject(String(get("https://rss.marketingtools.apple.com/api/v2/$cc/podcasts/top/$n/podcasts.json"), Charsets.UTF_8))
+                    .getJSONObject("feed").optJSONArray("results")?.takeIf { it.length() > 0 }
+            } catch (e: Exception) { lastErr = e; null }
+        } ?: throw IOException("Top charts aren’t available for ${regionName(cc)} right now. Search still works.", lastErr)
         val ids = (0 until feed.length()).map { feed.getJSONObject(it).getString("id") }
         val byId = HashMap<String, PodcastShow>()
         ids.chunked(50).forEach { chunk ->

@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,6 +90,7 @@ fun MiniPlayer(s: UiState, art: Bitmap?, vm: PlayerViewModel, onOpen: () -> Unit
 private fun badgeColors(level: BadgeLevel): Pair<Color, Color> = when (level) {
     BadgeLevel.OK -> Color(0xFF2E7D32) to Color(0xFFC8E6C9)
     BadgeLevel.WARN -> Color(0xFF8D6200) to Color(0xFFFFE0A3)
+    BadgeLevel.FX -> Color(0xFF1E5AA8) to Color(0xFFD6E4FF)
     BadgeLevel.NONE -> MaterialTheme.colorScheme.outline to MaterialTheme.colorScheme.onSurfaceVariant
 }
 
@@ -130,6 +132,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerViewModel, actions: Tra
             ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "リピート", s.repeat != Repeat.OFF, vm::cycleRepeat)
         }
 
+        SoundModeRow(s, vm::setEnhance)
         VolumeRow(s.volumeDb, vm::setVolumeDb)
 
         s.banner?.let { msg ->
@@ -214,6 +217,21 @@ private fun SeekBar(s: UiState, onSeek: (Long) -> Unit) {
     }
 }
 
+/** 「無加工」⇔「自動最適化」の切替と、推定した帯域・音量補正の表示。 */
+@Composable
+private fun SoundModeRow(s: UiState, onEnhance: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(selected = !s.enhance, onClick = { onEnhance(false) }, label = { Text("無加工") })
+        FilterChip(selected = s.enhance, onClick = { onEnhance(true) }, label = { Text("自動最適化") })
+    }
+    Text(
+        if (!s.enhance) "音源のデータをそのまま DAC へ（ビットパーフェクト）。"
+        else s.fxInfo ?: "曲を分析して、音が入っていない帯域を除去・音量をそろえます。",
+        Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall,
+        color = if (s.enhance) Color(0xFF6EA8FE) else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** アプリ内音量。-60〜0 dB を 1 dB 刻み。0 dB のときだけビットパーフェクト。 */
 @Composable
 private fun VolumeRow(db: Float, onChange: (Float) -> Unit) {
@@ -295,6 +313,7 @@ private fun DetailsSheet(s: UiState, onStrict: (Boolean) -> Unit) {
                 Item("デコーダー", s.decoder ?: "—")
                 Item("デコーダー出力のPCM形式", s.decodedFormat ?: "—")
                 Item("アプリ内の形式変換", s.conversion ?: "なし")
+                Item("サウンド処理", if (s.enhance) "自動最適化：${s.fxInfo ?: "分析中"}（4次バターワースで帯域外を除去、ラウドネス −18 dB 目標、リミッター −0.5 dBFS）" else "無加工")
                 Item("アプリ内音量", if (s.volumeDb >= 0f) "0 dB（無加工）" else "${s.volumeDb.roundToInt()} dB（PCM を加工）")
             }
         }

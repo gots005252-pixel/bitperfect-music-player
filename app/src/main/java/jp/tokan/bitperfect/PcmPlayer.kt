@@ -38,9 +38,11 @@ class PcmPlayer(private val listener: Listener) {
         attributes: AudioAttributes,
         format: AudioFormat,
         device: AudioDeviceInfo,
+        enhancer: Enhancer? = null,
+        outFormat: PcmFormat = expected,
     ): Boolean {
         stop()
-        val frame = expected.frameBytes
+        val frame = outFormat.frameBytes
         val minBuf = AudioTrack.getMinBufferSize(format.sampleRate, format.channelMask, format.encoding)
         if (minBuf <= 0) {
             listener.onError("この出力形式は AudioTrack が受け付けません（getMinBufferSize=$minBuf）")
@@ -63,30 +65,40 @@ class PcmPlayer(private val listener: Listener) {
         track = t
         running = true
         paused = false
-        thread = Thread({ feed(openSource, expected, t, bufBytes) }, "pcm-feeder").also { it.start() }
+        val frames = bufBytes / frame
+        thread = Thread({ feed(openSource, expected, t, frames, enhancer, outFormat) }, "pcm-feeder").also { it.start() }
         return true
     }
 
-    private fun feed(openSource: () -> PcmSource, expected: PcmFormat, t: AudioTrack, chunk: Int) {
+    private fun feed(openSource: () -> PcmSource, expected: PcmFormat, t: AudioTrack, frames: Int, fx: Enhancer?, outFormat: PcmFormat) {
         var src: PcmSource? = null
         try {
             src = openSource()
             if (src.output != expected) {
                 throw IllegalStateException("再生時の出力形式が選択時と異なります（${src.output.describe()}）")
             }
-            val buf = ByteArray(chunk)
+            val buf = ByteArray(frames * expected.frameBytes)
+            // 自動最適化モードだけ float で処理して出力形式へ詰め直す
+            val fbuf = if (fx != null) FloatArray(frames * expected.channels) else null
+            val obuf = if (fx != null) ByteArray(frames * outFormat.frameBytes) else buf
             var applied = gain
             t.play()
             while (running) {
-                val n = src.read(buf)
+                var n = src.read(buf)
                 if (n < 0) break
                 val target = gain
-                // 0 dB を保っている間は一切加工しない（ビットパーフェクト）
-                if (target != 1f || applied != 1f) Gain.apply(buf, n, expected, applied, target)
+                if (fx != null && fbuf != null) {
+                    val count = PcmCodec.toFloat(buf, n, expected, fbuf)
+                    fx.process(fbuf, count / expected.channels, target)
+                    n = PcmCodec.fromFloat(fbuf, count, outFormat, obuf)
+                } else if (target != 1f || applied != 1f) {
+                    // 0 dB を保っている間は一切加工しない（ビットパーフェクト）
+                    Gain.apply(buf, n, expected, applied, target)
+                }
                 applied = target
                 var off = 0
                 while (off < n && running) {
-                    val w = t.write(buf, off, n - off, AudioTrack.WRITE_BLOCKING)
+                    val w = t.write(obuf, off, n - off, AudioTrack.WRITE_BLOCKING)
                     // ERROR_DEAD_OBJECT などは USB DAC 切断時に起こりうる
                     if (w < 0) throw IllegalStateException("AudioTrack.write エラー $w（出力デバイスが失われた可能性）")
                     off += w

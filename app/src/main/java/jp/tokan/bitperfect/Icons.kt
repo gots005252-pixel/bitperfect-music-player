@@ -17,6 +17,12 @@ object Icons {
 
     private fun PathBuilder.rect(l: Float, t: Float, r: Float, b: Float) { moveTo(l, t); lineTo(r, t); lineTo(r, b); lineTo(l, b); close() }
 
+    // 音質設定（スライダー 3 本）。偶奇塗りなので重ならないように分割
+    val Tune = icon("tune") {
+        rect(3f, 6f, 7f, 8f); rect(7f, 4f, 10f, 10f); rect(10f, 6f, 21f, 8f)
+        rect(3f, 11f, 14f, 13f); rect(14f, 9f, 17f, 15f); rect(17f, 11f, 21f, 13f)
+        rect(3f, 16f, 9f, 18f); rect(9f, 14f, 12f, 20f); rect(12f, 16f, 21f, 18f)
+    }
     val Play = icon("play") { moveTo(8f, 5f); lineTo(19f, 12f); lineTo(8f, 19f); close() }
     val Pause = icon("pause") { rect(6f, 5f, 10f, 19f); rect(14f, 5f, 18f, 19f) }
     val Next = icon("next") { moveTo(6f, 6f); lineTo(14.5f, 12f); lineTo(6f, 18f); close(); rect(16f, 6f, 18f, 18f) }

@@ -13,8 +13,8 @@ android {
         // AudioMixerAttributes / setPreferredMixerAttributes は API 34 (Android 14) から
         minSdk = 34
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.11"
+        versionCode = 12
+        versionName = "0.12"
         // Pixel 9a は arm64。他 CPU 向けのネイティブライブラリは同梱しない
         ndk { abiFilters += "arm64-v8a" }
     }

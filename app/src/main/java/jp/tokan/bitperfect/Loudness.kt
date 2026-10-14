@@ -16,7 +16,9 @@ data class LoudResult(val lufs: Double, val peak: Double)
  * 絶対ゲート（−70 LUFS）と相対ゲート（−10 LU）で無音・ごく小さい部分を除いて平均する。
  */
 object Loudness {
-    const val TARGET_LUFS = -18.0
+    // 目標 −14 LUFS：Spotify（標準）・YouTube・Amazon Music・TIDAL と同じ基準。
+    // 以前の −18（ReplayGain 2 の基準）は据え置きオーディオ向けで、スマホでは配信アプリより約 4 dB 小さく聞こえた
+    const val TARGET_LUFS = -14.0
 
     /** 曲全体をデコードして測る。onProgress は 0〜1。 */
     fun measure(ctx: Context, track: Track, fmt: PcmFormat, durationMs: Long, onProgress: (Float) -> Unit = {}): LoudResult {
@@ -66,7 +68,7 @@ object Loudness {
     }
 
     /**
-     * 補正量（dB）。目標 −18 LUFS との差。
+     * 補正量（dB）。目標 LUFS との差。
      * limiter = false（原音＋音量そろえ）のときは、ピークが −0.5 dBFS を超えない所までしか上げない。
      * limiter = true（自動最適化）はリミッターがあるので、ピーク超えを +3 dB まで許す。
      */

@@ -32,7 +32,7 @@ class Enhancer(
         const val N = 8192
         private const val HOP = N / 2
         private const val SUB = 256                 // フィルター係数を更新する単位（フレーム）
-        const val TARGET_LUFS = -18.0               // 目標ラウドネス（曲全体の解析と同じ基準）
+        const val TARGET_LUFS = Loudness.TARGET_LUFS // 目標ラウドネス（曲全体の解析と同じ基準）
         private const val CEIL = 1.0                // リミッターの上限（0 dBFS。持ち上げたときの音割れ防止。元の音量なら働かない）
     }
 
@@ -218,7 +218,8 @@ class Enhancer(
         val estLufs = -0.691 + db(loud * ch)
         tGainDb = when {
             !autoGain -> 0.0
-            else -> fixedGainDb ?: (TARGET_LUFS - estLufs).coerceIn(-15.0, 12.0)
+            // 連続可変はピークを知らないので、持ち上げは +6 dB まで（リミッターのかけ過ぎを防ぐ）
+            else -> fixedGainDb ?: (TARGET_LUFS - estLufs).coerceIn(-15.0, 6.0)
         }
     }
 

@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
@@ -95,31 +97,39 @@ private fun routeColors(ok: Boolean?): Pair<Color, Color> = when (ok) {
 }
 
 // ---------------------------------------------------------------- 再生画面（全画面）
+// 画面に常に出すのは「曲・シーク・操作・音量・出力の状態」だけ。音質の切替は「サウンド」シート、技術情報は「詳細」シートへ。
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackActions, onClose: () -> Unit, onArtist: (String) -> Unit, onAlbum: (Track) -> Unit) {
     var showDetails by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
+    var showSound by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     val t = s.current
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Down, "閉じる") }
             Spacer(Modifier.weight(1f))
-            DacChip(s) { showDetails = true }
-            IconButton(onClick = { showDetails = true }) { Icon(Icons.Info, "出力の詳細") }
+            IconButton(onClick = { showQueue = true }) { Icon(Icons.Queue, "再生キュー") }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.More, "その他") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (t != null) DropdownMenuItem(text = { Text("プレイリストに追加") }, onClick = { menu = false; actions.addToPlaylist(t) })
+                    if (t != null) DropdownMenuItem(text = { Text("アルバムへ移動") }, onClick = { menu = false; onAlbum(t) })
+                    DropdownMenuItem(text = { Text("再生の詳細") }, onClick = { menu = false; showDetails = true })
+                }
+            }
         }
         AlbumArt(t?.albumId ?: 0, Modifier.padding(horizontal = 28.dp, vertical = 8.dp).fillMaxWidth().aspectRatio(1f), 20.dp, bitmap = art)
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)) {
             Text(t?.displayTitle ?: "曲が選ばれていません", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (t != null) {
-                Text(t.displayArtist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onArtist(t.groupArtist) })
-                Text(t.displayAlbum, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onAlbum(t) })
+                Text(t.displayArtist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onArtist(t.groupArtist) })
             }
         }
-        SignalBadge(s) { showDetails = true }
         SeekBar(s, vm::seekTo)
 
         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
@@ -132,43 +142,51 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "リピート", s.repeat != Repeat.OFF, vm::cycleRepeat)
         }
 
-        SoundModeRow(s, vm)
         VolumeRow(s.volumeDb, vm::setVolumeDb)
+        StatusRow(s, onRoute = { showDetails = true }, onSound = { showSound = true })
 
         s.banner?.let { msg ->
-            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(msg, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     TextButton(onClick = vm::dismissBanner) { Text("閉じる") }
                 }
             }
         }
-
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = { showQueue = true }) { Icon(Icons.Queue, null); Spacer(Modifier.width(8.dp)); Text("再生キュー（${s.queue.size}）") }
-            if (t != null) TextButton(onClick = { actions.addToPlaylist(t) }) { Icon(Icons.PlaylistAdd, null); Spacer(Modifier.width(8.dp)); Text("プレイリストへ") }
-        }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(24.dp))
     }
 
     if (showDetails) ModalBottomSheet(onDismissRequest = { showDetails = false }) { DetailsSheet(s) }
+    if (showSound) ModalBottomSheet(onDismissRequest = { showSound = false }) { SoundSheet(s, vm) }
     if (showQueue) ModalBottomSheet(onDismissRequest = { showQueue = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         QueueSheet(s, vm)
     }
 }
 
+/** 下部の 1 行：左＝出力先と経路（色付きの点。タップで詳細）、右＝サウンド設定（有効な処理の数）。 */
 @Composable
-private fun DacChip(s: UiState, onClick: () -> Unit) {
-    val connected = s.usbName != null
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = if (connected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick),
-    ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (connected) Color(0xFF34C759) else MaterialTheme.colorScheme.outline))
-            Spacer(Modifier.width(6.dp))
-            Text(s.usbName ?: "出力機器 未接続", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+private fun StatusRow(s: UiState, onRoute: () -> Unit, onSound: () -> Unit) {
+    val dot = when {
+        s.usbName == null -> MaterialTheme.colorScheme.outline
+        s.routeOk == true -> Color(0xFF34C759)
+        s.routeOk == false -> Color(0xFFFFB020)
+        else -> MaterialTheme.colorScheme.outline
+    }
+    val routeText = when {
+        s.usbName == null -> "出力機器 未接続"
+        s.current == null || s.route.isEmpty() -> s.usbName
+        else -> s.route
+    }
+    val active = listOf(s.bandOpt, s.normalize, s.crossfeed).count { it }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clip(RoundedCornerShape(50)).clickable(onClick = onRoute).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(8.dp))
+            Text(routeText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        TextButton(onClick = onSound) {
+            Icon(Icons.Tune, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+            Text(if (active > 0) "サウンド・$active" else "サウンド")
         }
     }
 }
@@ -177,24 +195,6 @@ private fun DacChip(s: UiState, onClick: () -> Unit) {
 private fun ToggleIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, on: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick) {
         Icon(icon, desc, tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-    }
-}
-
-/** 「FLAC · 24bit · 96kHz → DAC 直結 24bit / 96kHz」の出力経路表示。タップで詳細。 */
-@Composable
-private fun SignalBadge(s: UiState, onClick: () -> Unit) {
-    if (s.current == null || s.route.isEmpty()) return
-    val (bg, fg) = routeColors(s.routeOk).let { (c, f) -> if (s.routeOk == null) c to f else c.copy(alpha = 0.85f) to f }
-    Box(Modifier.fillMaxWidth().padding(horizontal = 28.dp)) {
-        Surface(shape = RoundedCornerShape(50), color = bg, modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick)) {
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                s.sourceShort?.let {
-                    Text(it, color = fg, style = MaterialTheme.typography.labelLarge)
-                    Text("  →  ", color = fg.copy(alpha = 0.7f), style = MaterialTheme.typography.labelLarge)
-                }
-                Text(s.route, color = fg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            }
-        }
     }
 }
 
@@ -217,33 +217,45 @@ private fun SeekBar(s: UiState, onSeek: (Long) -> Unit) {
     }
 }
 
-/** 音の処理の切替（帯域最適化・音量そろえ・補正方式）と、いまの処理状態。 */
+/** サウンド設定シート：処理ごとにスイッチと一行説明。 */
 @Composable
-private fun SoundModeRow(s: UiState, vm: PlayerEngine) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(selected = s.bandOpt, onClick = { vm.setBandOpt(!s.bandOpt) }, label = { Text("帯域最適化") })
-        FilterChip(selected = s.normalize, onClick = { vm.setNormalize(!s.normalize) }, label = { Text("音量をそろえる") })
-        FilterChip(selected = s.crossfeed, onClick = { vm.setCrossfeed(!s.crossfeed) }, label = { Text("クロスフィード") })
-    }
-    if (s.normalize) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("音量補正", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text("連続可変") })
-            FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("解析後は一定") })
+private fun SoundSheet(s: UiState, vm: PlayerEngine) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        Text("サウンド", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        SettingSwitch("音量をそろえる", "曲ごとの音量差をなくします（配信サービスと同じ −14 LUFS 基準）", s.normalize, vm::setNormalize)
+        if (s.normalize) {
+            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("曲全体で一定（推奨）") })
+                FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text("連続可変") })
+            }
         }
+        SettingSwitch("帯域最適化", "音の入っていない超低域・高域を取り除きます", s.bandOpt, vm::setBandOpt)
+        SettingSwitch("クロスフィード", "ヘッドホンで左右の分離を和らげ、スピーカーに近い聴こえ方にします", s.crossfeed, vm::setCrossfeed)
+        HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+        Text(
+            "ラウドネス補償は常に有効です（アプリの音量を下げたときだけ、聞こえにくくなる低音を補います）。",
+            Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!s.fxInfo.isNullOrEmpty()) Text(
+            "いまの処理：${s.fxInfo}", Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+        )
     }
-    Text(
-        when {
-            !s.processing -> "処理なし（音源のデータをそのまま出力）"
-            !s.fxInfo.isNullOrEmpty() -> s.fxInfo
-            else -> "解析中…"
-        },
-        Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall,
-        color = if (s.processing) Color(0xFF6EA8FE) else MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }
 
-/** アプリ内音量。-60〜0 dB を 1 dB 刻み。0 dB のときだけビットパーフェクト。 */
+@Composable
+private fun SettingSwitch(title: String, desc: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!on) }.padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = on, onCheckedChange = onChange)
+    }
+}
+
+/** アプリ内音量。-60〜0 dB を 1 dB 刻み。 */
 @Composable
 private fun VolumeRow(db: Float, onChange: (Float) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -255,18 +267,13 @@ private fun VolumeRow(db: Float, onChange: (Float) -> Unit) {
         Text(
             when {
                 db <= Gain.MIN_DB -> "ミュート"
-                db >= 0f -> "0 dB"
+                db >= 0f -> "最大"
                 else -> "${db.roundToInt()} dB"
             },
-            Modifier.width(64.dp), textAlign = TextAlign.End, style = MaterialTheme.typography.labelLarge,
-            color = if (db >= 0f) Color(0xFF34C759) else MaterialTheme.colorScheme.onSurfaceVariant,
+            Modifier.width(56.dp), textAlign = TextAlign.End, style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-    Text(
-        if (db >= 0f) "0 dB：アプリでは音量を下げません（DAC・イヤホン側の音量で調整）。"
-        else "アプリ内で音量を下げています。DAC の最小音量でも大きい場合に使います。",
-        Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }
 
 @Composable
@@ -318,7 +325,7 @@ private fun DetailsSheet(s: UiState) {
         item {
             Section("アプリ内の処理", "処理は 64bit 浮動小数点で行い、DAC へは 24bit 以上で送ります（16bit 経路のみの場合はディザ付き）。") {
                 Item("帯域最適化", if (s.bandOpt) "ON：音の入っていない超低域・高域を 4 次フィルターで除去" else "OFF")
-                Item("音量そろえ", if (!s.normalize) "OFF" else if (s.wholeTrack) "ON：再生開始は連続可変 → 曲全体の解析（ITU-R BS.1770、目標 −18 LUFS）が終わると滑らかに一定へ" else "ON：連続可変（数秒単位で追従）")
+                Item("音量そろえ", if (!s.normalize) "OFF" else if (s.wholeTrack) "ON：再生開始は連続可変 → 曲全体の解析（ITU-R BS.1770、目標 −14 LUFS）が終わると滑らかに一定へ" else "ON：連続可変（数秒単位で追従）")
                 Item("ラウドネス補償", "常時：アプリ内音量を下げた分に応じて低域（180 Hz 以下）と高域を持ち上げ、小音量でも低音が痩せて聞こえないようにする（ISO 226 等ラウドネス曲線の約 7 割）。音量 0 dB では働かない")
                 Item("クロスフィード", if (s.crossfeed) "ON：左右の音を 700 Hz 以下で 4.5 dB 混ぜ、スピーカーで聴く自然さに近づける（Bauer 方式）" else "OFF")
                 Item("状態", s.fxInfo?.ifEmpty { null } ?: "処理なし")

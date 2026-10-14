@@ -62,6 +62,13 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
                 onClick = { sheet = "servers" },
             ) { Chevron() }
         }
+        item {
+            SettingRow(
+                Icons.Disc, "Import CD", "USB CD drive → FLAC",
+                info = "Import CD" to "Copy music CDs with a USB CD/DVD drive (the kind used with PCs), bit for bit, into lossless FLAC files with track names.",
+                onClick = { nav.go(Route.RipR) },
+            ) { Chevron() }
+        }
         item { SettingRow(Icons.Folder, "Open files", null, onClick = nav.openFiles) }
         item { SettingRow(Icons.Note, "Rescan library", countLabel(lib.tracks.size, "song"), onClick = lvm::refresh) }
 

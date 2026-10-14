@@ -18,10 +18,15 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Android 17+：同じ Wi-Fi 内の機器（DLNA サーバー・AV アンプ）との通信。実行時に利用者の許可を得る -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- CD の取り込み：取り込んだ曲の保存（Android 9 以前のみ。10 以降は MediaStore で許可不要） -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <!-- USB の CD ドライブを直接操作（USB ホスト）。非対応の端末にもインストールできるよう必須にはしない -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <!-- 暗号化なし（http）の通信は DLNA 用。宛先は Lan.require() で家庭内 LAN（プライベート/リンクローカル）に限定している。
          USB DAC は Android のオーディオフレームワーク経由で使うため UsbManager の権限は不要。
-         通信は DLNA（LAN 内）のみ。外部サーバーへの送信は行わない。 -->
+         外部への通信は https のみ（ポッドキャスト、CD の曲名照会＝MusicBrainz・Cover Art Archive）。
+         CD の照会で送るのはディスクの目次から計算した ID だけ。 -->
 
     <application
         android:allowBackup="false"

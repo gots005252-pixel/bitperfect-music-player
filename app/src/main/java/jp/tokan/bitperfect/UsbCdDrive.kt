@@ -1,0 +1,332 @@
+package jp.tokan.bitperfect
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbEndpoint
+import android.hardware.usb.UsbInterface
+import android.hardware.usb.UsbManager
+import android.os.Build
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+/** CD の 1 トラック（TOC の内容）。lba は開始セクタ、sectors は長さ。 */
+data class CdTrack(val number: Int, val lba: Int, val sectors: Int, val audio: Boolean) {
+    val durationMs: Long get() = sectors * 1000L / 75
+}
+
+/** CD の目次。leadout は最終トラックの終わり（セクタ）。 */
+data class CdToc(val first: Int, val last: Int, val tracks: List<CdTrack>, val leadout: Int)
+
+class CdException(message: String, val kind: Kind = Kind.OTHER) : IOException(message) {
+    enum class Kind { NO_DISC, NOT_READY, DISCONNECTED, OTHER }
+}
+
+/**
+ * 一般的な USB 接続の CD/DVD ドライブ（パソコン用の外付けドライブ）を直接操作する。
+ *
+ * Android は光学ドライブをマウントしないため、USB マスストレージ（Bulk-Only Transport）で
+ * SCSI MMC コマンドを送る：INQUIRY（機種名）、READ TOC（目次）、READ CD（音楽データ 2352 バイト/セクタ）、
+ * START STOP UNIT（取り出し）。OS の音声処理は通らず、ディスクのデータをそのまま読む。
+ */
+class UsbCdDrive private constructor(
+    private val conn: UsbDeviceConnection,
+    private val intf: UsbInterface,
+    private val epIn: UsbEndpoint,
+    private val epOut: UsbEndpoint,
+    val device: UsbDevice,
+) : AutoCloseable {
+    var vendor = ""; private set
+    var product = ""; private set
+    private var tag = 1
+    private val lun = 0
+
+    val name: String get() = listOf(vendor, product).filter { it.isNotBlank() }.joinToString(" ").ifBlank { device.productName ?: "USB CD drive" }
+
+    companion object {
+        private const val ACTION_PERMISSION = "jp.tokan.bitperfect.USB_CD_PERMISSION"
+        const val SECTOR = 2352
+        private const val CHUNK_SECTORS = 26 // 1 回の転送 61,152 バイト（多くのドライブの上限 64KB 以内）
+
+        /** 接続中の USB マスストレージ（Bulk-Only）機器。CD ドライブかどうかは開いて INQUIRY で確かめる。 */
+        fun candidates(ctx: Context): List<UsbDevice> {
+            val um = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
+            // CD/DVD ドライブが名乗ることの多いサブクラス 2（MMC）を先に
+            return um.deviceList.values.filter { d -> massStorage(d) != null }.sortedBy { if (massStorage(it)?.interfaceSubclass == 2) 0 else 1 }
+        }
+
+        private fun massStorage(d: UsbDevice): UsbInterface? =
+            (0 until d.interfaceCount).map { d.getInterface(it) }.firstOrNull {
+                it.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE && it.interfaceProtocol == 0x50 // Bulk-Only
+            }
+
+        fun hasPermission(ctx: Context, d: UsbDevice) = (ctx.getSystemService(Context.USB_SERVICE) as UsbManager).hasPermission(d)
+
+        /** 利用者に USB 機器の使用許可を求める（ダイアログ）。 */
+        suspend fun requestPermission(ctx: Context, d: UsbDevice): Boolean {
+            val um = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
+            if (um.hasPermission(d)) return true
+            return suspendCancellableCoroutine { cont ->
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(c: Context, i: Intent) {
+                        runCatching { ctx.unregisterReceiver(this) }
+                        if (cont.isActive) cont.resume(i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
+                    }
+                }
+                val filter = IntentFilter(ACTION_PERMISSION)
+                if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                else @Suppress("UnspecifiedRegisterReceiverFlag") ctx.registerReceiver(receiver, filter)
+                val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+                val pi = PendingIntent.getBroadcast(ctx, 0, Intent(ACTION_PERMISSION).setPackage(ctx.packageName), flags)
+                um.requestPermission(d, pi)
+                cont.invokeOnCancellation { runCatching { ctx.unregisterReceiver(receiver) } }
+            }
+        }
+
+        /** 開いて CD/DVD ドライブか確かめる。違えば null。 */
+        fun open(ctx: Context, d: UsbDevice): UsbCdDrive? {
+            val um = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
+            val intf = massStorage(d) ?: return null
+            var epIn: UsbEndpoint? = null; var epOut: UsbEndpoint? = null
+            for (i in 0 until intf.endpointCount) {
+                val e = intf.getEndpoint(i)
+                if (e.type != UsbConstants.USB_ENDPOINT_XFER_BULK) continue
+                if (e.direction == UsbConstants.USB_DIR_IN) epIn = e else epOut = e
+            }
+            if (epIn == null || epOut == null) return null
+            val conn = um.openDevice(d) ?: return null
+            // OS のストレージ用ドライバが掴んでいても、切り離して使う（force = true）
+            if (!conn.claimInterface(intf, true)) { conn.close(); return null }
+            val drive = UsbCdDrive(conn, intf, epIn, epOut, d)
+            return try {
+                if (!drive.inquiry()) { drive.close(); null } else drive
+            } catch (e: Exception) { drive.close(); null }
+        }
+    }
+
+    override fun close() {
+        runCatching { conn.releaseInterface(intf) }
+        conn.close()
+    }
+
+    // ---- SCSI コマンド ----
+
+    /** INQUIRY：機種名を読み、CD/DVD ドライブ（周辺機器の種類 5）なら true。 */
+    private fun inquiry(): Boolean {
+        val r = command(byteArrayOf(0x12, 0, 0, 0, 36, 0), 36, timeoutMs = 5000)
+        vendor = String(r, 8, 8, Charsets.US_ASCII).trim()
+        product = String(r, 16, 16, Charsets.US_ASCII).trim()
+        return (r[0].toInt() and 0x1F) == 5
+    }
+
+    /** ディスクが読める状態か。読めなければ理由を CdException で。 */
+    fun testUnitReady() {
+        try {
+            command(ByteArray(6), 0, timeoutMs = 5000)
+        } catch (e: ScsiError) {
+            throw when (e.asc) {
+                0x3A -> CdException("No disc", CdException.Kind.NO_DISC)
+                0x04, 0x28, 0x29 -> CdException("Drive is getting ready", CdException.Kind.NOT_READY)
+                else -> CdException("Drive not ready (${e.describe()})", CdException.Kind.NOT_READY)
+            }
+        }
+    }
+
+    /** READ TOC（形式 0）：トラックの開始位置と、音楽かデータか。 */
+    fun readToc(): CdToc {
+        val r = command(byteArrayOf(0x43, 0, 0, 0, 0, 0, 1, 0x03, 0x24.toByte(), 0), 804, timeoutMs = 15000)
+        val len = ((r[0].toInt() and 0xFF) shl 8) or (r[1].toInt() and 0xFF)
+        val first = r[2].toInt() and 0xFF
+        val last = r[3].toInt() and 0xFF
+        data class E(val no: Int, val control: Int, val lba: Int)
+        val es = mutableListOf<E>()
+        var p = 4
+        while (p + 8 <= minOf(len + 2, r.size)) {
+            val control = r[p + 1].toInt() and 0x0F
+            val no = r[p + 2].toInt() and 0xFF
+            val lba = ByteBuffer.wrap(r, p + 4, 4).order(ByteOrder.BIG_ENDIAN).int
+            es += E(no, control, lba)
+            p += 8
+        }
+        val lead = es.firstOrNull { it.no == 0xAA } ?: throw CdException("Could not read the disc's table of contents")
+        val tr = es.filter { it.no in 1..99 }.sortedBy { it.no }
+        if (tr.isEmpty()) throw CdException("No tracks on this disc")
+        val tracks = tr.mapIndexed { i, e ->
+            val next = tr.getOrNull(i + 1)?.lba ?: lead.lba
+            // 次がデータトラック（CD-EXTRA）なら、その前のセッション間の空き 11,400 セクタは含めない
+            val end = if (next != lead.lba && tr[i + 1].control and 0x04 != 0 && e.control and 0x04 == 0) next - 11400 else next
+            CdTrack(e.no, e.lba, (end - e.lba).coerceAtLeast(0), e.control and 0x04 == 0)
+        }
+        return CdToc(first, last, tracks, lead.lba)
+    }
+
+    /** CD-TEXT（ディスクに記録された曲名など）。なければ空。添字 0 がアルバム、1〜 が各トラック。 */
+    fun readCdText(): Pair<Map<Int, String>, Map<Int, String>> {
+        val r = try {
+            val head = command(byteArrayOf(0x43, 0, 5, 0, 0, 0, 0, 0, 4, 0), 4, timeoutMs = 8000)
+            val len = (((head[0].toInt() and 0xFF) shl 8) or (head[1].toInt() and 0xFF)) + 2
+            if (len <= 4) return emptyMap<Int, String>() to emptyMap()
+            command(byteArrayOf(0x43, 0, 5, 0, 0, 0, 0, (len shr 8).toByte(), len.toByte(), 0), len, timeoutMs = 8000)
+        } catch (_: Exception) { return emptyMap<Int, String>() to emptyMap() }
+        return CdText.parse(r)
+    }
+
+    /**
+     * READ CD：音楽セクタを読む（2352 バイト/セクタ、16bit リトルエンディアンのステレオ）。
+     * [count] セクタを [dst] へ。読めない箇所は CdException。
+     */
+    fun readAudio(lba: Int, count: Int, dst: ByteArray, off: Int = 0) {
+        var done = 0
+        while (done < count) {
+            val n = minOf(CHUNK_SECTORS, count - done)
+            val l = lba + done
+            val cdb = byteArrayOf(
+                0xBE.toByte(), 0x04, // 期待するセクタ種別：CD-DA
+                (l shr 24).toByte(), (l shr 16).toByte(), (l shr 8).toByte(), l.toByte(),
+                (n shr 16).toByte(), (n shr 8).toByte(), n.toByte(),
+                0x10, 0, 0, // ユーザーデータのみ（サブチャンネルなし）
+            )
+            commandInto(cdb, dst, off + done * SECTOR, n * SECTOR, timeoutMs = 20000)
+            done += n
+        }
+    }
+
+    /** 回転速度を下げる（静かに読む）。KB/s 単位、0xFFFF で最大。対応しないドライブは無視する。 */
+    fun setSpeed(kbPerSec: Int) {
+        runCatching {
+            command(byteArrayOf(0xBB.toByte(), 0, (kbPerSec shr 8).toByte(), kbPerSec.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0, 0, 0, 0, 0, 0), 0, timeoutMs = 5000)
+        }
+    }
+
+    /** トレイを開ける（ディスクを取り出す）。 */
+    fun eject() {
+        runCatching { command(byteArrayOf(0x1E, 0, 0, 0, 0, 0), 0, timeoutMs = 3000) } // 取り出し禁止の解除
+        command(byteArrayOf(0x1B, 0, 0, 0, 0x02, 0), 0, timeoutMs = 15000)
+    }
+
+    // ---- Bulk-Only Transport ----
+
+    private class ScsiError(val senseKey: Int, val asc: Int, val ascq: Int) : IOException("SCSI error") {
+        fun describe() = "sense %X/%02X/%02X".format(senseKey, asc, ascq)
+    }
+
+    private fun command(cdb: ByteArray, dataLen: Int, timeoutMs: Int): ByteArray {
+        val buf = ByteArray(dataLen)
+        commandInto(cdb, buf, 0, dataLen, timeoutMs)
+        return buf
+    }
+
+    @Synchronized
+    private fun commandInto(cdb: ByteArray, dst: ByteArray, off: Int, len: Int, timeoutMs: Int) {
+        val status = transfer(cdb, dst, off, len, timeoutMs)
+        if (status != 0) {
+            val sense = requestSense()
+            throw ScsiError(sense[2].toInt() and 0x0F, sense[12].toInt() and 0xFF, sense[13].toInt() and 0xFF)
+        }
+    }
+
+    private fun requestSense(): ByteArray {
+        val s = ByteArray(18)
+        transfer(byteArrayOf(0x03, 0, 0, 0, 18, 0), s, 0, 18, 5000)
+        return s
+    }
+
+    /** CBW → データ → CSW。戻り値は CSW の状態（0 = 成功）。 */
+    @android.annotation.SuppressLint("NewApi") // offset 付き bulkTransfer は API 28+（それ未満は scratch 経由）
+    private fun transfer(cdb: ByteArray, dst: ByteArray, off: Int, len: Int, timeoutMs: Int): Int {
+        val t = tag++
+        val cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN)
+        cbw.putInt(0x43425355).putInt(t).putInt(len)
+        cbw.put(if (len > 0) 0x80.toByte() else 0).put(lun.toByte()).put(cdb.size.toByte())
+        cbw.put(cdb.copyOf(16))
+        val c = cbw.array()
+        if (conn.bulkTransfer(epOut, c, 31, 5000) != 31) { reset(); throw CdException("Lost connection to the CD drive", CdException.Kind.DISCONNECTED) }
+        var got = 0
+        var stalled = false
+        val scratch = if (Build.VERSION.SDK_INT >= 28) null else ByteArray(minOf(len, 16384).coerceAtLeast(1))
+        while (got < len) {
+            val want = minOf(16384, len - got) // 古い Android は 1 回 16KB まで
+            val n = if (scratch == null) {
+                conn.bulkTransfer(epIn, dst, off + got, want, timeoutMs)
+            } else {
+                conn.bulkTransfer(epIn, scratch, want, timeoutMs).also { if (it > 0) System.arraycopy(scratch, 0, dst, off + got, it) }
+            }
+            if (n < 0) { stalled = true; break }
+            if (n == 0) break
+            got += n
+            if (n < want) break // 短いパケット＝データ終わり
+        }
+        if (stalled) clearHalt(epIn)
+        // CSW（13 バイト）。止まっていれば解除して読み直す
+        val csw = ByteArray(13)
+        var r = conn.bulkTransfer(epIn, csw, 13, timeoutMs)
+        if (r < 0) { clearHalt(epIn); r = conn.bulkTransfer(epIn, csw, 13, timeoutMs) }
+        if (r != 13) { reset(); throw CdException("Lost connection to the CD drive", CdException.Kind.DISCONNECTED) }
+        val bb = ByteBuffer.wrap(csw).order(ByteOrder.LITTLE_ENDIAN)
+        if (bb.getInt(0) != 0x53425355 || bb.getInt(4) != t) { reset(); throw IOException("USB: unexpected response") }
+        val status = csw[12].toInt() and 0xFF
+        if (status == 2) { reset(); throw IOException("USB: phase error") }
+        if (status == 0 && stalled) return 1
+        return status
+    }
+
+    private fun clearHalt(ep: UsbEndpoint) {
+        conn.controlTransfer(0x02, 0x01, 0, ep.address, null, 0, 2000) // CLEAR_FEATURE(ENDPOINT_HALT)
+    }
+
+    /** Bulk-Only のリセット（通信が乱れたときの立て直し）。 */
+    private fun reset() {
+        conn.controlTransfer(0x21, 0xFF, 0, intf.id, null, 0, 2000)
+        clearHalt(epIn); clearHalt(epOut)
+    }
+}
+
+/** CD-TEXT の解析（18 バイトのパック）。日本語盤の多くは Shift_JIS（MS-JIS）。 */
+object CdText {
+    fun parse(r: ByteArray): Pair<Map<Int, String>, Map<Int, String>> {
+        val titles = HashMap<Int, String>()
+        val performers = HashMap<Int, String>()
+        for ((type, target) in listOf(0x80 to titles, 0x81 to performers)) {
+            val bytes = java.io.ByteArrayOutputStream()
+            var firstTrack = -1
+            var dbcs = false
+            var p = 4
+            while (p + 18 <= r.size) {
+                val t = r[p].toInt() and 0xFF
+                val block = (r[p + 3].toInt() shr 4) and 0x07
+                if (t == type && block == 0) {
+                    if (firstTrack < 0) { firstTrack = r[p + 1].toInt() and 0x7F; dbcs = r[p + 3].toInt() and 0x80 != 0 }
+                    bytes.write(r, p + 4, 12)
+                }
+                p += 18
+            }
+            if (firstTrack < 0) continue
+            val all = bytes.toByteArray()
+            val cs = if (dbcs) charset("Shift_JIS") else Charsets.ISO_8859_1
+            val step = if (dbcs) 2 else 1
+            var track = firstTrack
+            var start = 0
+            var prev = ""
+            var i = 0
+            while (i + step <= all.size && track <= 99) {
+                val isNul = if (dbcs) all[i] == 0.toByte() && all[i + 1] == 0.toByte() else all[i] == 0.toByte()
+                if (isNul) {
+                    var s = String(all, start, i - start, cs).trim()
+                    if (s == "\t" || s == "\t\t") s = prev // 前と同じ
+                    if (s.isNotEmpty()) target[track] = s
+                    prev = s; track++; start = i + step
+                }
+                i += step
+            }
+        }
+        return titles to performers
+    }
+}

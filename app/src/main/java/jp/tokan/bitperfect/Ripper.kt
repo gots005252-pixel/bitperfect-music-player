@@ -1,0 +1,381 @@
+package jp.tokan.bitperfect
+
+import android.content.ContentValues
+import android.content.Context
+import android.hardware.usb.UsbDevice
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.zip.CRC32
+
+/** 取り込みの各トラックの結果。 */
+enum class RipResult { OK, VERIFIED, CORRECTED, ERRORS, FAILED }
+
+data class RipState(
+    val phase: Phase = Phase.IDLE,
+    val driveName: String = "",
+    val toc: CdToc? = null,
+    val info: DiscInfo? = null,
+    val album: String = "",
+    val artist: String = "",
+    val year: String = "",
+    val titles: Map<Int, String> = emptyMap(),
+    val selected: Set<Int> = emptySet(),
+    val lookupFailed: Boolean = false,
+    val current: Int = 0,          // 取り込み中のトラック番号
+    val progress: Float = 0f,      // 全体の進み具合 0〜1
+    val speed: Float = 0f,         // 読み取り速度（等倍＝1）
+    val step: String = "",         // "Reading" / "Verifying" / "Saving"
+    val results: Map<Int, RipResult> = emptyMap(),
+    val message: String? = null,
+) {
+    enum class Phase { IDLE, NO_DRIVE, NEED_PERMISSION, NOT_CD_DRIVE, NO_DISC, LOADING, READY, RIPPING, DONE, ERROR }
+}
+
+/**
+ * CD の取り込み（リッピング）。
+ * 1. USB の CD ドライブを探して開く → 目次・CD-TEXT を読む → MusicBrainz で曲名を調べる
+ * 2. 各トラックを読む（確実モードは 2 回読んで照合し、食い違う箇所は読み直して多数決）
+ * 3. FLAC（可逆）にしてタグ・ジャケットを付け、「Music/Tokan Player/アーティスト/アルバム」に保存
+ */
+object Ripper {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _state = MutableStateFlow(RipState())
+    val state: StateFlow<RipState> = _state
+    private var drive: UsbCdDrive? = null
+    private var device: UsbDevice? = null
+    private var job: Job? = null
+    private var cover: ByteArray? = null
+
+    // 設定（保存）
+    var verify: Boolean
+        get() = prefs?.getBoolean("rip_verify", true) ?: true
+        set(v) { prefs?.edit()?.putBoolean("rip_verify", v)?.apply() }
+    var quiet: Boolean
+        get() = prefs?.getBoolean("rip_quiet", false) ?: false
+        set(v) { prefs?.edit()?.putBoolean("rip_quiet", v)?.apply() }
+    private var prefs: android.content.SharedPreferences? = null
+
+    private const val BATCH = 26 * 10 // 1 回に読むセクタ数（約 0.6MB、3.5 秒分）
+
+    /** ドライブを探して、ディスクを読み込む。 */
+    fun start(ctx: Context) {
+        val app = ctx.applicationContext
+        prefs = app.getSharedPreferences("rip", Context.MODE_PRIVATE)
+        if (job?.isActive == true) return
+        // 前回中断したときの一時ファイルを消す
+        app.cacheDir.listFiles()?.filter { it.name.startsWith("rip_") }?.forEach { it.delete() }
+        job = scope.launch { connect(app) }
+    }
+
+    private suspend fun connect(ctx: Context) {
+        val cur = _state.value
+        if (cur.phase == RipState.Phase.RIPPING) return
+        _state.value = RipState(phase = RipState.Phase.LOADING, step = "Looking for a CD drive…")
+        val devs = UsbCdDrive.candidates(ctx)
+        if (devs.isEmpty()) { closeDrive(); _state.value = RipState(phase = RipState.Phase.NO_DRIVE); return }
+        var opened: UsbCdDrive? = drive?.takeIf { d -> devs.any { it.deviceName == d.device.deviceName } }
+        if (opened == null) {
+            closeDrive()
+            for (d in devs) {
+                if (!UsbCdDrive.hasPermission(ctx, d)) {
+                    _state.value = RipState(phase = RipState.Phase.NEED_PERMISSION)
+                    if (!UsbCdDrive.requestPermission(ctx, d)) continue
+                    _state.value = RipState(phase = RipState.Phase.LOADING, step = "Looking for a CD drive…")
+                }
+                opened = UsbCdDrive.open(ctx, d)
+                if (opened != null) break
+            }
+        }
+        val dr = opened ?: run { _state.value = RipState(phase = RipState.Phase.NOT_CD_DRIVE); return }
+        drive = dr; device = dr.device
+        _state.value = RipState(phase = RipState.Phase.LOADING, driveName = dr.name, step = "Reading the disc…")
+        // ディスクが回り始めるまで待つ（最大 30 秒）
+        var waited = 0
+        while (true) {
+            try { dr.testUnitReady(); break } catch (e: CdException) {
+                if (e.kind == CdException.Kind.NO_DISC) { _state.value = RipState(phase = RipState.Phase.NO_DISC, driveName = dr.name); return }
+                if (waited >= 30000) { _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, message = e.message); return }
+                delay(1000); waited += 1000
+            } catch (e: Exception) {
+                _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, message = e.message); return
+            }
+        }
+        val toc = try { dr.readToc() } catch (e: Exception) {
+            _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, message = e.message); return
+        }
+        if (toc.tracks.none { it.audio }) {
+            _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, toc = toc, message = "This disc has no music tracks."); return
+        }
+        val (cdTitles, cdPerformers) = dr.readCdText()
+        val audio = toc.tracks.filter { it.audio }
+        val base = RipState(
+            phase = RipState.Phase.READY, driveName = dr.name, toc = toc,
+            album = cdTitles[0] ?: "", artist = cdPerformers[0] ?: "",
+            titles = audio.associate { it.number to (cdTitles[it.number] ?: "") },
+            selected = audio.map { it.number }.toSet(),
+            step = "Looking up the album…",
+        )
+        _state.value = base
+        cover = null
+        val info = runCatching { MusicBrainz.lookup(toc) }
+        val i = info.getOrNull()
+        if (i != null) {
+            _state.update {
+                it.copy(
+                    info = i, album = i.album.ifEmpty { it.album }, artist = i.albumArtist.ifEmpty { it.artist }, year = i.year,
+                    titles = it.titles.mapValues { (n, t) -> i.titles[n]?.ifEmpty { null } ?: t }, step = "",
+                )
+            }
+            cover = MusicBrainz.cover(i.releaseId)
+        } else {
+            _state.update { it.copy(lookupFailed = true, step = "", info = if (cdTitles.isNotEmpty()) DiscInfo(it.album, it.artist, "", cdTitles, cdPerformers, "CD-TEXT") else null) }
+        }
+    }
+
+    fun edit(album: String? = null, artist: String? = null, year: String? = null) = _state.update {
+        it.copy(album = album ?: it.album, artist = artist ?: it.artist, year = year ?: it.year)
+    }
+    fun editTitle(n: Int, title: String) = _state.update { it.copy(titles = it.titles + (n to title)) }
+    fun toggle(n: Int) = _state.update { it.copy(selected = if (n in it.selected) it.selected - n else it.selected + n) }
+    fun selectAll(on: Boolean) = _state.update { s -> s.copy(selected = if (on) s.toc?.tracks?.filter { it.audio }?.map { it.number }?.toSet() ?: emptySet() else emptySet()) }
+
+    fun eject() {
+        val d = drive ?: return
+        scope.launch {
+            runCatching { d.eject() }
+            _state.value = RipState(phase = RipState.Phase.NO_DISC, driveName = d.name)
+        }
+    }
+
+    fun cancel() { job?.cancel(); _state.update { it.copy(phase = RipState.Phase.READY, step = "", message = "Cancelled") } }
+
+    fun close() {
+        if (_state.value.phase == RipState.Phase.RIPPING) return
+        job?.cancel(); closeDrive(); _state.value = RipState()
+    }
+
+    private fun closeDrive() { runCatching { drive?.close() }; drive = null; device = null }
+
+    // ---- 取り込み ----
+
+    fun rip(ctx: Context, onSaved: () -> Unit) {
+        val app = ctx.applicationContext
+        val s0 = _state.value
+        val dr = drive ?: return
+        val toc = s0.toc ?: return
+        val tracks = toc.tracks.filter { it.audio && it.number in s0.selected }
+        if (tracks.isEmpty()) return
+        job = scope.launch {
+            _state.update { it.copy(phase = RipState.Phase.RIPPING, results = emptyMap(), progress = 0f, message = null) }
+            if (quiet) dr.setSpeed(8 * 176) else dr.setSpeed(0xFFFF) // 8 倍速 ＝ 静か
+            val totalSectors = tracks.sumOf { it.sectors }.toLong() * (if (verify) 2 else 1)
+            var doneSectors = 0L
+            val t0 = System.nanoTime()
+            fun advance(n: Int, step: String, track: Int) {
+                doneSectors += n
+                val sec = (System.nanoTime() - t0) / 1e9
+                _state.update { it.copy(progress = doneSectors.toFloat() / totalSectors, speed = if (sec > 0) (doneSectors / 75.0 / sec).toFloat() else 0f, step = step, current = track) }
+            }
+            val s = _state.value
+            val saving = ArrayList<kotlinx.coroutines.Deferred<Unit>>()
+            for (t in tracks) {
+                if (!isActive) break
+                try {
+                    val (readResult, raw) = ripTrack(app, dr, toc, t, ::advance)
+                    // FLAC 化と保存は次のトラックを読みながら（1 曲ずつ順に）
+                    saving += async(encoder) {
+                        val r = try { encodeAndSave(app, raw, toc, t, s); readResult } catch (e: Exception) {
+                            _state.update { it.copy(message = e.message) }; RipResult.FAILED
+                        } finally { raw.delete() }
+                        _state.update { it.copy(results = it.results + (t.number to r)) }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                    _state.update { it.copy(message = e.message, results = it.results + (t.number to RipResult.FAILED)) }
+                    if (e is CdException && e.kind == CdException.Kind.DISCONNECTED) break
+                }
+            }
+            if (saving.any { it.isActive }) _state.update { it.copy(step = "Saving", progress = 1f) }
+            saving.forEach { it.await() }
+            _state.update { it.copy(phase = RipState.Phase.DONE, step = "", progress = 1f) }
+            onSaved()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val encoder = Dispatchers.Default.limitedParallelism(1)
+
+    /** 1 トラックを読んで一時ファイル（PCM）にする。 */
+    private suspend fun ripTrack(ctx: Context, dr: UsbCdDrive, toc: CdToc, t: CdTrack, advance: (Int, String, Int) -> Unit): Pair<RipResult, File> {
+        val raw = File(ctx.cacheDir, "rip_${t.number}.pcm")
+        val bytes = ByteArray(BATCH * UsbCdDrive.SECTOR)
+        val crcs = ArrayList<Long>()
+        var errors = 0
+        // 1 回目：読んで一時ファイルへ
+        raw.outputStream().buffered(1 shl 20).use { out ->
+            var pos = 0
+            while (pos < t.sectors) {
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException()
+                val n = minOf(BATCH, t.sectors - pos)
+                errors += readSafe(dr, t.lba + pos, n, bytes)
+                out.write(bytes, 0, n * UsbCdDrive.SECTOR)
+                crcs += crc(bytes, n * UsbCdDrive.SECTOR)
+                pos += n
+                advance(n, "Reading", t.number)
+            }
+        }
+        var corrected = false
+        var unresolved = false
+        if (verify) {
+            // 2 回目：読み直して照合（ドライブのキャッシュを避けるため、短い曲は先に別の場所を読む）
+            if (t.sectors < 4000) flushCache(dr, toc, t)
+            java.io.RandomAccessFile(raw, "rw").use { f ->
+                var pos = 0; var b = 0
+                while (pos < t.sectors) {
+                    if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException()
+                    val n = minOf(BATCH, t.sectors - pos)
+                    readSafe(dr, t.lba + pos, n, bytes)
+                    val c = crc(bytes, n * UsbCdDrive.SECTOR)
+                    if (c != crcs[b]) {
+                        // 食い違い：何度か読み直し、同じ内容が 2 回出たものを採用
+                        val seen = HashMap<Long, Int>(); seen[crcs[b]] = 1; seen[c] = (seen[c] ?: 0) + 1
+                        var agreed: Long? = seen.entries.firstOrNull { it.value >= 2 }?.key
+                        var tries = 0
+                        while (agreed == null && tries < 8) {
+                            flushCache(dr, toc, t)
+                            readSafe(dr, t.lba + pos, n, bytes)
+                            val c2 = crc(bytes, n * UsbCdDrive.SECTOR)
+                            seen[c2] = (seen[c2] ?: 0) + 1
+                            if (seen[c2]!! >= 2) agreed = c2
+                            tries++
+                        }
+                        if (agreed != null && agreed != crcs[b]) {
+                            // 採用した内容が 1 回目と違えば書き換える（直前に読んだものが採用値のはず）
+                            if (crc(bytes, n * UsbCdDrive.SECTOR) == agreed) {
+                                f.seek(pos.toLong() * UsbCdDrive.SECTOR); f.write(bytes, 0, n * UsbCdDrive.SECTOR)
+                            } else unresolved = true
+                        }
+                        if (agreed == null) unresolved = true else corrected = true
+                    }
+                    pos += n; b++
+                    advance(n, "Verifying", t.number)
+                }
+            }
+        }
+        val result = when {
+            errors > 0 || unresolved -> RipResult.ERRORS
+            corrected -> RipResult.CORRECTED
+            verify -> RipResult.VERIFIED
+            else -> RipResult.OK
+        }
+        return result to raw
+    }
+
+    /** FLAC にしてタグ・ジャケットを付け、保存する。 */
+    private fun encodeAndSave(ctx: Context, raw: File, toc: CdToc, t: CdTrack, s: RipState) {
+        val title = s.titles[t.number].orEmpty().ifBlank { "Track %02d".format(t.number) }
+        val trackArtist = s.info?.artists?.get(t.number)?.ifBlank { null } ?: s.artist
+        val audioTracks = toc.tracks.filter { it.audio }
+        val tags = buildList {
+            add("TITLE" to title); add("ARTIST" to trackArtist); add("ALBUM" to s.album); add("ALBUMARTIST" to s.artist)
+            add("TRACKNUMBER" to t.number.toString()); add("TRACKTOTAL" to audioTracks.size.toString())
+            if (s.year.isNotBlank()) add("DATE" to s.year)
+            s.info?.let { i ->
+                if (i.discNumber > 0) { add("DISCNUMBER" to i.discNumber.toString()); add("DISCTOTAL" to i.discTotal.toString()) }
+                if (i.releaseId.isNotEmpty()) add("MUSICBRAINZ_ALBUMID" to i.releaseId)
+            }
+            add("MUSICBRAINZ_DISCID" to runCatching { MusicBrainz.discId(toc) }.getOrDefault(""))
+        }
+        val flac = File(ctx.cacheDir, "rip_${t.number}.flac")
+        FlacEncoder(flac, tags = tags, picture = cover?.let { FlacEncoder.Picture("image/jpeg", it) }).use { enc ->
+            raw.inputStream().buffered(1 shl 20).use { inp ->
+                val b = ByteArray(1 shl 16)
+                while (true) { val n = inp.read(b); if (n <= 0) break; enc.write(b, 0, n) }
+            }
+        }
+        try { save(ctx, flac, s.artist, s.album, "%02d %s.flac".format(t.number, title)) } finally { flac.delete() }
+    }
+
+    /** 読めない箇所は小さく区切って読み直し、それでも駄目なセクタは無音で埋める。戻り値は読めなかったセクタ数。 */
+    private fun readSafe(dr: UsbCdDrive, lba: Int, n: Int, dst: ByteArray): Int {
+        var lost = 0
+        repeat(3) {
+            try { dr.readAudio(lba, n, dst); return 0 } catch (e: CdException) {
+                // USB が抜けた・電力不足で止まった：無音で埋めずに中断する
+                if (e.kind == CdException.Kind.DISCONNECTED && ++lost >= 2) throw e
+            } catch (_: java.io.IOException) {}
+        }
+        var bad = 0
+        for (i in 0 until n) {
+            var ok = false
+            repeat(5) {
+                if (!ok) try { dr.readAudio(lba + i, 1, dst, i * UsbCdDrive.SECTOR); ok = true } catch (e: CdException) {
+                    if (e.kind == CdException.Kind.DISCONNECTED) throw e
+                } catch (_: java.io.IOException) {}
+            }
+            if (!ok) { java.util.Arrays.fill(dst, i * UsbCdDrive.SECTOR, (i + 1) * UsbCdDrive.SECTOR, 0); bad++ }
+        }
+        return bad
+    }
+
+    /** ドライブの先読みキャッシュ（数 MB）を追い出すため、離れた場所を約 5MB 読む。 */
+    private fun flushCache(dr: UsbCdDrive, toc: CdToc, t: CdTrack) {
+        val audio = toc.tracks.filter { it.audio }
+        val end = audio.last().let { it.lba + it.sectors }
+        val far = if (t.lba > end / 2) audio.first().lba else (end - 2200).coerceAtLeast(0)
+        val tmp = ByteArray(BATCH * UsbCdDrive.SECTOR)
+        var p = 0
+        while (p < 2200) { runCatching { dr.readAudio(far + p, minOf(BATCH, 2200 - p), tmp) }; p += BATCH }
+    }
+
+    private fun crc(b: ByteArray, n: Int): Long = CRC32().apply { update(b, 0, n) }.value
+
+    // ---- 保存 ----
+
+    private fun safe(s: String) = s.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_").trim().trimEnd('.').ifEmpty { "Unknown" }.take(80)
+
+    /** 「Music/Tokan Player/アーティスト/アルバム/NN 曲名.flac」に保存し、ライブラリに載せる。 */
+    @android.annotation.SuppressLint("NewApi", "InlinedApi")
+    private fun save(ctx: Context, src: File, artist: String, album: String, fileName: String) {
+        val dir = listOf("Tokan Player", safe(artist.ifBlank { "Unknown artist" }), safe(album.ifBlank { "Unknown album" }))
+        val name = safe(fileName.removeSuffix(".flac")) + ".flac"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cr = ctx.contentResolver
+            val v = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, name)
+                put(MediaStore.Audio.Media.MIME_TYPE, "audio/flac")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, (listOf(Environment.DIRECTORY_MUSIC) + dir).joinToString("/") + "/")
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val uri = cr.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v)
+                ?: throw java.io.IOException("Could not save $name")
+            try {
+                cr.openOutputStream(uri)!!.use { out -> src.inputStream().use { it.copyTo(out, 1 shl 16) } }
+                cr.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
+            } catch (e: Exception) { cr.delete(uri, null, null); throw e }
+        } else {
+            @Suppress("DEPRECATION")
+            val d = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), dir.joinToString("/"))
+            d.mkdirs()
+            val f = File(d, name)
+            src.copyTo(f, overwrite = true)
+            MediaScannerConnection.scanFile(ctx, arrayOf(f.absolutePath), arrayOf("audio/flac"), null)
+        }
+    }
+
+    /** Android 9 以前は保存に「ストレージへの書き込み」の許可が要る。 */
+    fun needsWritePermission() = Build.VERSION.SDK_INT < 29
+}

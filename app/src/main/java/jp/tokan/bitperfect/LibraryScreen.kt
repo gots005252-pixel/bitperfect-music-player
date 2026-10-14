@@ -73,6 +73,7 @@ sealed interface Route {
     data class PlaylistR(val id: Long) : Route
     data class DlnaR(val location: String, val id: String, val title: String) : Route
     data class PodcastR(val feedUrl: String, val title: String, val appleId: String = "") : Route
+    data object RipR : Route
 }
 
 /** Top-level sections (bottom navigation). */
@@ -154,13 +155,10 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 ScriptTabs(albumIdx.scripts, albumScript) { albumScript = it; scope.launch { albumsState.scrollToItem(0) } }
                 IndexedList(albumIdx, albumsState, header = 0) {
                     items(albumIdx.items, key = { "${it.id}/${it.title}" }) { a ->
-                        Column(Modifier.fillMaxWidth().clickable { nav.go(Route.AlbumR(a.id, a.title)) }.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                            Text(a.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                listOfNotNull(a.artist.ifBlank { null }, a.year.takeIf { it > 0 }?.toString(), countLabel(a.tracks.size, "song")).joinToString(" · "),
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        ListRow(
+                            lead = { Initial(a.title) }, title = a.title,
+                            sub = listOfNotNull(a.artist.ifBlank { null }, a.year.takeIf { it > 0 }?.toString(), countLabel(a.tracks.size, "song")).joinToString(" · "),
+                        ) { nav.go(Route.AlbumR(a.id, a.title)) }
                     }
                 }
             }

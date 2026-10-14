@@ -41,7 +41,7 @@ class IndexedNames<T>(
     val sections: List<TextIndex.Section>,            // 縦並びタブ
 ) {
     companion object {
-        private const val MIN_ITEMS = 20 // これより少ない一覧には索引を出さない
+        private const val MIN_ITEMS = 1 // 曲・アルバム・アーティストで表示をそろえるため、件数に関係なく索引を出す
 
         fun <T> build(all: List<T>, name: (T) -> String, selected: String): IndexedNames<T> {
             if (all.size < MIN_ITEMS) return IndexedNames(all, emptyList(), "", emptyList())

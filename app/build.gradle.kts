@@ -6,15 +6,15 @@ plugins {
 
 android {
     namespace = "jp.tokan.bitperfect"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "jp.tokan.bitperfect"
-        // AudioMixerAttributes / setPreferredMixerAttributes は API 34 (Android 14) から
-        minSdk = 34
-        targetSdk = 36
-        versionCode = 26
-        versionName = "0.26"
+        // Android 8.0 以上で動く。DAC 直結（BIT_PERFECT）は Android 14 以上でのみ有効（実行時に分岐）
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 27
+        versionName = "1.0"
         // Pixel 9a は arm64。他 CPU 向けのネイティブライブラリは同梱しない
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -55,7 +55,13 @@ android {
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json")
     }
-    dependenciesInfo {
+    // 新しい OS の API を古い OS で呼んでいないかをビルド時に検査（漏れがあればビルド失敗）
+    lint {
+        checkOnly += setOf("NewApi")
+        abortOnError = true
+        checkReleaseBuilds = false
+    }
+        dependenciesInfo {
         includeInApk = false
         includeInBundle = false
     }

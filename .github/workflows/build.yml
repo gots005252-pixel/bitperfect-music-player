@@ -19,6 +19,18 @@ jobs:
       # ubuntu ランナーには Android SDK がプリインストール済み（ANDROID_HOME）
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Lint (API level check for old Android versions)
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew lintRelease --no-daemon 2>&1 | tee lint.log
+      - name: Report lint errors
+        if: failure()
+        run: |
+          grep -E "Error:|NewApi|requires API" lint.log | head -60 | while IFS= read -r line; do
+            echo "::error::${line//%/%25}"
+          done
+          f=$(ls app/build/reports/lint-results-release.txt 2>/dev/null) && head -80 "$f" | while IFS= read -r line; do echo "::error::${line//%/%25}"; done || true
       - name: Build release APK (R8 minified)
         run: |
           chmod +x gradlew

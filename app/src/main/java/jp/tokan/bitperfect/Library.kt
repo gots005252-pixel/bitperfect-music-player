@@ -147,17 +147,36 @@ object Library {
     private val noThumb: MutableSet<Long> = java.util.Collections.synchronizedSet(HashSet())
 
     /** アルバムのサムネイル（MediaStore が生成・キャッシュ済み）。一覧用。 */
+    /** 端末内の音楽を読む権限（Android 13 からは音楽専用の権限）。 */
+    val audioPermission: String get() =
+        if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_AUDIO else android.Manifest.permission.READ_EXTERNAL_STORAGE
+
     fun albumThumb(ctx: Context, albumId: Long, px: Int = 320): Bitmap? {
         if (albumId == 0L || albumId in noThumb) return null
         thumbCache.get(albumId)?.let { return it }
         return try {
-            ctx.contentResolver.loadThumbnail(
+            (if (android.os.Build.VERSION.SDK_INT >= 29) ctx.contentResolver.loadThumbnail(
                 ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId), Size(px, px), null,
-            ).also { thumbCache.put(albumId, it) }
+            ) else legacyAlbumArt(ctx, albumId, px) ?: throw java.io.FileNotFoundException())
+                .also { thumbCache.put(albumId, it) }
         } catch (_: Exception) {
             noThumb += albumId
             null
         }
+    }
+
+    /** Android 10 未満：MediaStore のアルバム画像のパス（ALBUM_ART）から縮小して読む。 */
+    @Suppress("DEPRECATION")
+    private fun legacyAlbumArt(ctx: Context, albumId: Long, px: Int): Bitmap? {
+        val path = ctx.contentResolver.query(
+            ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId),
+            arrayOf(MediaStore.Audio.Albums.ALBUM_ART), null, null, null,
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: return null
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= px && bounds.outHeight / (sample * 2) >= px) sample *= 2
+        return android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     /** 再生画面用の大きい画像。埋め込み画像を優先し、無ければアルバムのサムネイル。 */

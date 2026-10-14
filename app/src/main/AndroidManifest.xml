@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- 端末内の音楽一覧（MediaStore）を読むため。初回に利用者へ許可を求める -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- Android 12 以前は音楽専用の権限がないため、ストレージ読み取りで代用 -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
     <!-- バックグラウンド再生（通知付きの常駐） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -14,6 +16,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Android 17+：同じ Wi-Fi 内の機器（DLNA サーバー・AV アンプ）との通信。実行時に利用者の許可を得る -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <!-- 暗号化なし（http）の通信は DLNA 用。宛先は Lan.require() で家庭内 LAN（プライベート/リンクローカル）に限定している。
          USB DAC は Android のオーディオフレームワーク経由で使うため UsbManager の権限は不要。

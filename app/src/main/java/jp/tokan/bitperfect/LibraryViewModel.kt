@@ -43,7 +43,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh() {
-        val granted = ctx.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val granted = ctx.checkSelfPermission(Library.audioPermission) == PackageManager.PERMISSION_GRANTED
         _state.update { it.copy(hasPermission = granted) }
         if (!granted) return
         _state.update { it.copy(loading = true) }
@@ -79,6 +79,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun discoverDlna() {
         if (_state.value.dlnaSearching) return
+        if (!PlayerEngine.get(getApplication()).ensureLocalNetwork()) return // Android 17+：許可が先
         _state.update { it.copy(dlnaSearching = true) }
         viewModelScope.launch {
             val found = withContext(Dispatchers.IO) { runCatching { Dlna.discover() }.getOrDefault(emptyList()) }

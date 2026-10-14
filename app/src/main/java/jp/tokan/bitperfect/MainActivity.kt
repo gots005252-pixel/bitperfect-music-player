@@ -52,7 +52,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val ctx = LocalContext.current
             // Pixel の壁紙に合わせた Material You 配色
-            val scheme = if (isSystemInDarkTheme()) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+            // 壁紙に合わせた配色は Android 12 から。それより前は標準の配色
+            val dark = isSystemInDarkTheme()
+            val scheme = if (android.os.Build.VERSION.SDK_INT >= 31) { if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx) }
+                else if (dark) androidx.compose.material3.darkColorScheme() else androidx.compose.material3.lightColorScheme()
             MaterialTheme(colorScheme = scheme) {
                 // 右から左に書く言語（アラビア語など）を選んだら画面の並びも反転する
                 val dir = if (I18n.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
@@ -110,6 +113,14 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     var renaming by remember { mutableStateOf<Playlist?>(null) }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { lvm.refresh() }
+    // Android 17+：同じ Wi-Fi の機器（DLNA・AV アンプ）と通信する許可
+    val localNet = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) { pvm.discoverRenderers(); lvm.discoverDlna() }
+        else pvm.notify(tr("Allow “Nearby devices” to find players and servers on your Wi-Fi."))
+    }
+    LaunchedEffect(s.askLocalNetwork) {
+        if (s.askLocalNetwork) { pvm.localNetworkAsked(); localNet.launch(LocalNet.PERMISSION) }
+    }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         pvm.openDocuments(uris) { it.forEach(lvm::remember) }
         if (uris.isNotEmpty()) go(Route.NowPlaying)
@@ -135,7 +146,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
         actions = actions,
         addAllToPlaylist = { addTarget = it },
         openFiles = { pickFiles.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) },
-        requestPermission = { permission.launch(Manifest.permission.READ_MEDIA_AUDIO) },
+        requestPermission = { permission.launch(Library.audioPermission) },
         currentUri = s.current?.uri,
     )
 

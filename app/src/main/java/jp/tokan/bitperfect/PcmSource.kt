@@ -36,7 +36,8 @@ data class PcmFormat(val encoding: Int, val sampleRate: Int, val channels: Int) 
     fun toAudioFormat(): AudioFormat? {
         val mask = channelMask ?: return null
         if (bytesPerSample == 0) return null
-        return AudioFormat.Builder().setEncoding(encoding).setSampleRate(sampleRate).setChannelMask(mask).build()
+        // 24bit / 32bit 整数の AudioFormat は Android 12 から（それより前は例外になるので null）
+        return try { AudioFormat.Builder().setEncoding(encoding).setSampleRate(sampleRate).setChannelMask(mask).build() } catch (_: Exception) { null }
     }
 
     fun describe() = "${encodingName(encoding)} / $sampleRate Hz / ${channelsName(channels)}"

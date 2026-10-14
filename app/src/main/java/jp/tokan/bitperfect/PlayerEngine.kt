@@ -70,6 +70,7 @@ data class UiState(
     val renderers: List<DlnaRenderer> = emptyList(),
     val castSearching: Boolean = false,
     val castSearched: Boolean = false,
+    val askLocalNetwork: Boolean = false, // Android 17+：同じ Wi-Fi の機器と通信する許可を求める
 ) {
     val current: Track? get() = queue.getOrNull(index)
     val processing: Boolean get() = bandOpt || normalize || crossfeed || volumeDb < 0f
@@ -98,7 +99,8 @@ class PlayerEngine private constructor(private val app: Application) {
     private var usb: AudioDeviceInfo? = null      // 外部出力機器（USB / 有線 / Bluetooth）
     private var speakerOk = false                 // スピーカー再生を了承済み（外部機器をつなぐと取り消し）
     private var onSpeaker = false                 // いまスマホのスピーカーで鳴らしている
-    private var requestedMixer: AudioMixerAttributes? = null
+    // AudioMixerAttributes は Android 14 から。古い OS でクラスを参照しないよう Any で持つ
+    private var requestedMixer: Any? = null
     private var enhancer: Enhancer? = null        // 処理（帯域・音量）を使うとき、曲ごとに作る
     private var positionBaseMs = 0L
     private var positionJob: Job? = null
@@ -124,7 +126,7 @@ class PlayerEngine private constructor(private val app: Application) {
     private val btAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-        .setSpatializationBehavior(AudioAttributes.SPATIALIZATION_BEHAVIOR_NEVER)
+        .apply { if (Build.VERSION.SDK_INT >= 32) setSpatializationBehavior(AudioAttributes.SPATIALIZATION_BEHAVIOR_NEVER) } // 空間オーディオは Android 12L から
         .build()
 
     private val player = PcmPlayer(object : PcmPlayer.Listener {
@@ -167,7 +169,7 @@ class PlayerEngine private constructor(private val app: Application) {
         Loudness.deleteOldStore(ctx)
         I18n.init(ctx)
         Podcasts.init(ctx)
-        discoverRenderers() // 再生機器（AV アンプ等）を起動時に裏で探しておく
+        if (LocalNet.granted(ctx)) discoverRenderers() // 再生機器（AV アンプ等）を起動時に裏で探しておく（許可済みのときだけ）
         monitor.start()
     }
 
@@ -175,6 +177,7 @@ class PlayerEngine private constructor(private val app: Application) {
 
     // ---------- USB ----------
 
+    @android.annotation.SuppressLint("NewApi") // Android 14 未満では BIT_PERFECT の問い合わせをしない（中で分岐済み）
     private fun onUsbChanged(device: AudioDeviceInfo?) {
         val previous = usb
         usb = device
@@ -191,7 +194,7 @@ class PlayerEngine private constructor(private val app: Application) {
             stop(clearFor = previous)
         }
         // OS を通さずに出せる形式（BIT_PERFECT 経路）の一覧
-        val formats = device?.let { d ->
+        val formats = device?.takeIf { Build.VERSION.SDK_INT >= 34 }?.let { d ->
             try {
                 audioManager.getSupportedMixerAttributes(d)
                     .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
@@ -525,6 +528,7 @@ class PlayerEngine private constructor(private val app: Application) {
      * OS のミキサー（リサンプル・音量処理・他アプリとの混合）を通さない BIT_PERFECT 経路を優先し、
      * 使えない場合だけ OS 経由にする。
      */
+    @android.annotation.SuppressLint("NewApi") // DAC 直結（Android 14+）の部分は SDK_INT で分岐済み
     private fun startOutput(startMs: Long, resumePaused: Boolean) {
         val track = _state.value.current ?: return
         val fmt = pcm ?: return
@@ -540,21 +544,24 @@ class PlayerEngine private constructor(private val app: Application) {
         usb = external
         onSpeaker = external == null
         val bt = UsbAudioMonitor.isBluetooth(device)
-        val wanted = fmt.toAudioFormat() ?: return idle("Unsupported format").also { addMessage("This format (${fmt.describe()}) cannot be played.", banner = true) }
+        // OS が表せない形式（Android 12 未満の 24bit など）なら null。その場合は 32bit float で OS に渡す
+        val wanted = fmt.toAudioFormat()
         val fx = enhancer
 
-        val bitPerfect = try {
+        // DAC 直結（BIT_PERFECT）は Android 14 から
+        val bitPerfect = if (Build.VERSION.SDK_INT >= 34 && wanted != null) try {
             audioManager.getSupportedMixerAttributes(device).filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
-        } catch (_: Exception) { emptyList() }
+        } catch (_: Exception) { emptyList() } else emptyList()
         // 処理なし：デコーダー出力と同じ形式。処理あり：同じレート・ch で一番精度の高い形式（24bit > 32bit > float > 16bit）
         val pref = listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_16BIT)
-        val match = if (fx == null) bitPerfect.firstOrNull { sameFormat(it.format, wanted) }
+        val match = if (wanted == null || bitPerfect.isEmpty()) null
+        else if (fx == null) bitPerfect.firstOrNull { sameFormat(it.format, wanted) }
         else bitPerfect.filter { it.format.sampleRate == wanted.sampleRate && it.format.channelMask == wanted.channelMask && it.format.encoding in pref }
             .minByOrNull { pref.indexOf(it.format.encoding) }
 
         var direct = false
         if (match != null) {
-            direct = requestedMixer == match || try {
+            direct = requestedMixer == match || Build.VERSION.SDK_INT >= 34 && try {
                 audioManager.setPreferredMixerAttributes(mediaAttributes, device, match)
             } catch (e: Exception) {
                 addMessage("Failed to set DAC direct: ${e.javaClass.simpleName}: ${e.message}")
@@ -563,11 +570,12 @@ class PlayerEngine private constructor(private val app: Application) {
             requestedMixer = if (direct) match else null
         }
         val outFmt = when {
-            fx == null -> fmt
             direct -> PcmFormat(match!!.format.encoding, fmt.sampleRate, fmt.channels)
+            fx == null && wanted != null -> fmt
             else -> PcmFormat(AudioFormat.ENCODING_PCM_FLOAT, fmt.sampleRate, fmt.channels)
         }
-        val trackFormat = if (direct) match!!.format else outFmt.toAudioFormat() ?: wanted
+        val trackFormat = if (direct) match!!.format else outFmt.toAudioFormat()
+            ?: return idle("Unsupported format").also { addMessage("This format (${fmt.describe()}) cannot be played.", banner = true) }
         if (onSpeaker) {
             addMessage("No external output connected, playing on the phone speaker.")
         } else if (!direct && bt) {
@@ -657,7 +665,7 @@ class PlayerEngine private constructor(private val app: Application) {
         player.stop()
         pausedByFocus = false
         if (clearFor != null && requestedMixer != null) {
-            try { audioManager.clearPreferredMixerAttributes(mediaAttributes, clearFor) } catch (_: Exception) {}
+            if (Build.VERSION.SDK_INT >= 34) try { audioManager.clearPreferredMixerAttributes(mediaAttributes, clearFor) } catch (_: Exception) {}
         }
         requestedMixer = null
         _state.update { it.copy(playState = PlayState.IDLE, routedDevice = null) }
@@ -666,8 +674,18 @@ class PlayerEngine private constructor(private val app: Application) {
     // ---------- AV アンプ等（DLNA レンダラー）への送出 ----------
 
     /** 再生機器を探す。見つかったものから順に一覧へ足す（前回のアンプはすぐ出る）。 */
+    /** 同じ Wi-Fi の機器と通信する許可（Android 17+）。無ければ画面に許可の確認を出させて false。 */
+    fun ensureLocalNetwork(): Boolean {
+        if (LocalNet.granted(ctx)) return true
+        _state.update { it.copy(askLocalNetwork = true) }
+        return false
+    }
+
+    fun localNetworkAsked() = _state.update { it.copy(askLocalNetwork = false) }
+
     fun discoverRenderers() {
         if (_state.value.castSearching) return
+        if (!ensureLocalNetwork()) return
         _state.update { it.copy(castSearching = true) }
         val add = { r: DlnaRenderer ->
             scope.launch { _state.update { s -> if (s.renderers.any { it.avTransport == r.avTransport }) s else s.copy(renderers = s.renderers + r) } }

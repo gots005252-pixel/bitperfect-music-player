@@ -115,10 +115,8 @@ class PlaybackService : Service() {
             // 停止したら常駐をやめて通知を消す
             releaseWifi()
             // startForegroundService で起動された直後は、止める場合でも一度 startForeground が必要
-            if (!foreground) startForeground(
-                NOTIF_ID,
+            if (!foreground) startFg(
                 Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_note).setContentTitle(getString(R.string.app_name)).build(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
             )
             stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
@@ -167,7 +165,7 @@ class PlaybackService : Service() {
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
             .build()
         if (!foreground) {
-            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            startFg(n)
             foreground = true
         } else {
             getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
@@ -175,6 +173,12 @@ class PlaybackService : Service() {
         // ネットワーク（DLNA）の曲を画面オフで流し続けるため Wi-Fi を起こしておく
         // AV アンプへ送っている間も（アンプがスマホから曲を取りに来るため）
         if (playing && (t.isRemote || PlayerEngine.get(application).state.value.castName != null)) acquireWifi() else releaseWifi()
+    }
+
+    /** 常駐開始（種類「メディア再生」の指定は Android 10 から）。 */
+    private fun startFg(n: Notification) {
+        if (android.os.Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        else startForeground(NOTIF_ID, n)
     }
 
     private fun openAppIntent() = PendingIntent.getActivity(

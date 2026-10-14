@@ -37,7 +37,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -68,7 +67,7 @@ sealed interface Route {
     data class ArtistR(val name: String) : Route
     data class PlaylistR(val id: Long) : Route
     data class DlnaR(val location: String, val id: String, val title: String) : Route
-    data class PodcastR(val feedUrl: String, val title: String) : Route
+    data class PodcastR(val feedUrl: String, val title: String, val appleId: String = "") : Route
 }
 
 /** Top-level sections (bottom navigation). */
@@ -166,8 +165,6 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     if (newPlaylist) NameDialog("New playlist", "", "Create", { vm.createPlaylist(it); newPlaylist = false }, { newPlaylist = false })
 }
 
-/** "1 song", "12 songs". */
-fun countLabel(n: Int, noun: String) = if (n == 1) "1 $noun" else "$n ${noun}s"
 
 @Composable
 private fun PermissionCard(nav: LibNav) {

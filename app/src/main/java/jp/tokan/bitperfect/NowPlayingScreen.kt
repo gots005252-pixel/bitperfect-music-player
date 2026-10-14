@@ -40,7 +40,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -149,7 +148,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
 
         if (s.castName == null) VolumeRow(s.volumeDb, vm::setVolumeDb)
         else Text(
-            "Playing on ${s.castName}. Use the amp’s volume control.",
+            if (I18n.lang == "ja") "${s.castName} で再生中。音量はアンプ側で調整してください。" else "Playing on ${s.castName}. Use the amp’s volume control.",
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
         )
         StatusRow(s, onRoute = { showDetails = true }, onSound = { showSound = true })
@@ -197,11 +196,11 @@ private fun StatusRow(s: UiState, onRoute: () -> Unit, onSound: () -> Unit) {
         Row(Modifier.weight(1f).clip(RoundedCornerShape(50)).clickable(onClick = onRoute).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
             Spacer(Modifier.width(8.dp))
-            Text(routeText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(routeLabel(routeText), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         TextButton(onClick = onSound) {
             Icon(Icons.Tune, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-            Text(if (active > 0) "Sound · $active" else "Sound")
+            Text(if (active > 0) "${tr("Sound")} · $active" else "Sound")
         }
     }
 }
@@ -332,7 +331,7 @@ private fun DetailsSheet(s: UiState) {
         }
         item {
             Section("Output path", "DAC direct: audio goes to the DAC without the system mixer (no resampling, volume processing or mixing with other apps).") {
-                Item("Path", if (s.routeOk == true) "${s.route} (no system conversion)" else s.route.ifEmpty { "—" })
+                Item("Path", routeLabel(s.route).ifEmpty { "—" })
                 Item("Format sent", s.outputFormat ?: "—")
                 Item("Routed device", s.routedDevice ?: "—")
             }
@@ -388,7 +387,7 @@ fun OutputPicker(s: UiState, vm: PlayerEngine, onPicked: () -> Unit = {}) {
         }
         SettingRow(
             Icons.Wifi, if (s.castSearching) "Searching…" else "Find network players", null, active = false,
-            info = "Network players" to "AV amplifiers and network players (DLNA / UPnP) on the same Wi-Fi. The amp receives the original file and decodes it itself. " +
+            info = "Network players" to "AV amplifiers and network players (DLNA / UPnP) on the same Wi-Fi. The amp receives the original file and decodes it itself.\n\n" +
                 "If yours doesn’t appear, turn it on or enable “network standby”, and check it is on the same Wi-Fi.",
             onClick = { if (!s.castSearching) vm.discoverRenderers() },
         ) { if (s.castSearching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }

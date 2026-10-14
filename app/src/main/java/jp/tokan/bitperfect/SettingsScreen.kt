@@ -10,7 +10,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,9 +43,9 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
                 Icons.Headphones, s.usbName ?: "No device connected",
                 when { s.usbName == null -> "Phone speaker"; bitPerfect -> "Bit-perfect ready"; else -> "Via system mixer" },
                 active = bitPerfect,
-                info = "Output device" to (s.usbDevice ?: "Connect a USB DAC, wired headphones or a Bluetooth device.") +
-                    if (bitPerfect) "\n\nBit-perfect formats:\n" + s.dacFormats.joinToString("\n") { "• $it" }
-                    else "\n\nThis device plays through the system mixer (Bluetooth always does).",
+                info = "Output device" to (s.usbDevice ?: tr("Connect a USB DAC, wired headphones or a Bluetooth device.")) +
+                    if (bitPerfect) "\n\n" + tr("Bit-perfect formats:") + "\n" + s.dacFormats.joinToString("\n") { "• $it" }
+                    else "\n\n" + tr("This device plays through the system mixer (Bluetooth always does)."),
             )
         }
 
@@ -67,6 +66,9 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
         item { SettingRow(Icons.Note, "Rescan library", countLabel(lib.tracks.size, "song"), onClick = lvm::refresh) }
 
         item { GroupLabel("About") }
+        item {
+            SettingRow(Icons.Globe, "Language", when (I18n.mode) { "en" -> "English"; "ja" -> "日本語"; else -> tr("System default") }, onClick = { sheet = "language" }) { Chevron() }
+        }
         item { SettingRow(Icons.Info2, "Tokan Player", "$version · ${s.deviceInfo}", active = false) }
     }
 
@@ -75,6 +77,16 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
             Column(Modifier.padding(bottom = 32.dp)) {
                 SheetTitle("Play on")
                 OutputPicker(s, pvm) { sheet = null }
+            }
+        }
+        "language" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
+            Column(Modifier.padding(bottom = 32.dp)) {
+                SheetTitle("Language")
+                listOf("system" to tr("System default"), "en" to "English", "ja" to "日本語").forEach { (m, label) ->
+                    SettingRow(Icons.Globe, label, null, active = I18n.mode == m, onClick = { I18n.choose(m); sheet = null }) {
+                        if (I18n.mode == m) androidx.compose.material3.Text("✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+                    }
+                }
             }
         }
         "servers" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
@@ -95,7 +107,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
 
 @Composable
 fun GroupLabel(text: String) = Text(
-    text.uppercase(), Modifier.padding(start = 20.dp, top = 20.dp, bottom = 4.dp),
+    tr(text).uppercase(), Modifier.padding(start = 20.dp, top = 20.dp, bottom = 4.dp),
     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
 )
 

@@ -36,7 +36,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -96,10 +95,10 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     // 外部の出力機器がないときの確認（スピーカーから急に音が出ないように）
     if (s.askSpeaker) androidx.compose.material3.AlertDialog(
         onDismissRequest = pvm::declineSpeaker,
-        title = { androidx.compose.material3.Text("Play on the phone speaker?") },
-        text = { androidx.compose.material3.Text("No USB DAC, headphones or Bluetooth device is connected. Sound will come from the phone speaker.") },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = pvm::allowSpeaker) { androidx.compose.material3.Text("Use speaker") } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = pvm::declineSpeaker) { androidx.compose.material3.Text("Cancel") } },
+        title = { Text("Play on the phone speaker?") },
+        text = { Text("No USB DAC, headphones or Bluetooth device is connected. Sound will come from the phone speaker.") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = pvm::allowSpeaker) { Text("Use speaker") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = pvm::declineSpeaker) { Text("Cancel") } },
     )
 
     // 「プレイリストに追加」の対象（null ならダイアログ非表示）
@@ -190,8 +189,8 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     addTarget?.let { targets ->
         AddToPlaylistDialog(
             lib.playlists, targets.size,
-            onPick = { id -> lvm.addToPlaylist(id, targets); addTarget = null; pvm.notify("Added ${countLabel(targets.size, "song")}") },
-            onCreate = { name -> lvm.createPlaylist(name, targets); addTarget = null; pvm.notify("Created “$name”") },
+            onPick = { id -> lvm.addToPlaylist(id, targets); addTarget = null; pvm.notify(if (I18n.lang == "ja") "${countLabel(targets.size, "song")}を追加しました" else "Added ${countLabel(targets.size, "song")}") },
+            onCreate = { name -> lvm.createPlaylist(name, targets); addTarget = null; pvm.notify(if (I18n.lang == "ja") "「$name」を作成しました" else "Created “$name”") },
             onDismiss = { addTarget = null },
         )
     }

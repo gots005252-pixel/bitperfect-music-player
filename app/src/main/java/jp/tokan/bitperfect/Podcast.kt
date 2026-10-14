@@ -19,7 +19,8 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-data class PodcastShow(val feedUrl: String, val title: String, val author: String = "", val artUrl: String? = null, val genre: String = "")
+/** feedUrl が空のものはランキング由来（開くときに appleId から照会する）。 */
+data class PodcastShow(val feedUrl: String, val title: String, val author: String = "", val artUrl: String? = null, val genre: String = "", val appleId: String = "")
 
 data class Episode(
     val id: String,              // guid（なければ音声 URL）
@@ -45,16 +46,21 @@ object Podcasts {
     /** エピソードの再生位置（ms）。-1 = 聴き終えた。 */
     val positions = mutableStateMapOf<String, Long>()
     private var file: File? = null
+    private var dir: File? = null
     private var posPrefs: android.content.SharedPreferences? = null
 
-    /** ランキング・検索の対象にできる国・地域（Apple Podcasts の提供国の主なもの）。 */
-    val regions = listOf(
-        "us", "gb", "ca", "au", "nz", "ie", "in", "za", "ng", "ke",
-        "de", "fr", "es", "it", "nl", "be", "ch", "at", "se", "no", "dk", "fi", "pl", "pt", "cz", "gr",
-        "br", "mx", "ar", "cl", "co", "pe",
-        "jp", "kr", "tw", "hk", "sg", "ph", "id", "th", "vn", "my",
-        "ae", "sa", "tr", "il", "eg",
+    /** ランキング・検索の対象にできる国・地域（Apple Podcasts の提供国の主なもの）を世界の地域ごとに。 */
+    val regionGroups: List<Pair<String, List<String>>> = listOf(
+        "North America" to listOf("us", "ca", "mx"),
+        "Latin America" to listOf("br", "ar", "cl", "co", "pe"),
+        "Western Europe" to listOf("gb", "ie", "fr", "de", "nl", "be", "ch", "at", "es", "pt", "it"),
+        "Northern & Eastern Europe" to listOf("se", "no", "dk", "fi", "pl", "cz", "gr"),
+        "Middle East & Africa" to listOf("ae", "sa", "tr", "il", "eg", "za", "ng", "ke"),
+        "East Asia" to listOf("jp", "kr", "tw", "hk"),
+        "South & Southeast Asia" to listOf("in", "sg", "ph", "id", "th", "vn", "my"),
+        "Oceania" to listOf("au", "nz"),
     )
+    val regions = regionGroups.flatMap { it.second }
 
     /** 選んでいる国・地域（既定は端末の地域。一覧になければ us）。 */
     var region by mutableStateOf("us")
@@ -66,11 +72,24 @@ object Podcasts {
     /** 国旗の絵文字（地域コード 2 文字から）。 */
     fun flag(cc: String): String = cc.uppercase().map { String(Character.toChars(0x1F1E6 + (it - 'A'))) }.joinToString("")
 
-    fun regionName(cc: String): String = Locale("", cc.uppercase()).getDisplayCountry(Locale.ENGLISH)
+    fun regionName(cc: String): String = Locale("", cc.uppercase()).getDisplayCountry(I18n.locale())
+
+    /** 表示言語を変えたとき：ポッドキャストの対象地域もその言語の地域に合わせる（後から手動で変更可）。 */
+    fun followLanguage(lang: String) {
+        chartCache.clear()
+        val dev = Locale.getDefault().country.lowercase()
+        chooseRegion(when (lang) {
+            "ja" -> "jp"
+            else -> dev.takeIf { it in listOf("us", "gb", "ca", "au", "nz", "ie", "in", "za", "sg", "ph") } ?: "us"
+        })
+    }
+
+    private fun searchLang() = if (I18n.lang == "ja") "ja_jp" else "en_us"
 
     fun init(ctx: Context) {
         if (file != null) return
         file = File(ctx.filesDir, "podcasts.json")
+        dir = ctx.filesDir
         posPrefs = ctx.getSharedPreferences("podcastPos", Context.MODE_PRIVATE)
         settings = ctx.getSharedPreferences("podcastSettings", Context.MODE_PRIVATE)
         region = settings?.getString("region", null)
@@ -78,7 +97,7 @@ object Podcasts {
         try {
             val a = JSONArray(file!!.readText())
             for (i in 0 until a.length()) a.getJSONObject(i).let {
-                subs += PodcastShow(it.getString("feed"), it.getString("title"), it.optString("author"), it.optString("art").ifEmpty { null })
+                subs += PodcastShow(it.getString("feed"), it.getString("title"), it.optString("author"), it.optString("art").ifEmpty { null }, appleId = it.optString("id"))
             }
         } catch (_: Exception) {}
         posPrefs!!.all.forEach { (k, v) -> if (v is Long) positions[k] = v }
@@ -86,11 +105,12 @@ object Podcasts {
 
     private fun saveSubs() {
         val a = JSONArray()
-        subs.forEach { a.put(JSONObject().put("feed", it.feedUrl).put("title", it.title).put("author", it.author).put("art", it.artUrl ?: "")) }
+        subs.forEach { a.put(JSONObject().put("feed", it.feedUrl).put("title", it.title).put("author", it.author).put("art", it.artUrl ?: "").put("id", it.appleId)) }
         try { file?.writeText(a.toString()) } catch (_: Exception) {}
     }
 
-    fun isSubscribed(feedUrl: String) = subs.any { it.feedUrl == feedUrl }
+    fun isSubscribed(feedUrl: String) = feedUrl.isNotEmpty() && subs.any { it.feedUrl == feedUrl }
+    fun isSubscribed(s: PodcastShow) = subs.any { (s.feedUrl.isNotEmpty() && it.feedUrl == s.feedUrl) || (s.appleId.isNotEmpty() && it.appleId == s.appleId) }
     fun subscribe(s: PodcastShow) { if (!isSubscribed(s.feedUrl)) { subs.add(0, s); saveSubs() } }
     fun unsubscribe(feedUrl: String) { subs.removeAll { it.feedUrl == feedUrl }; saveSubs() }
 
@@ -122,45 +142,95 @@ object Podcasts {
     private fun showOf(o: JSONObject): PodcastShow? {
         val feed = o.optString("feedUrl").ifEmpty { return null }
         return PodcastShow(feed, o.optString("collectionName"), o.optString("artistName"),
-            o.optString("artworkUrl600").ifEmpty { o.optString("artworkUrl100") }.ifEmpty { null }, o.optString("primaryGenreName"))
+            o.optString("artworkUrl600").ifEmpty { o.optString("artworkUrl100") }.ifEmpty { null },
+            genreName(o.optJSONArray("genreIds")?.optString(0) ?: "", o.optString("primaryGenreName")), o.optString("collectionId"))
     }
 
     /** 番組検索（iTunes Search API）。limit を小さくすれば入力中の候補に使える。通信スレッドから呼ぶ。 */
     fun search(term: String, limit: Int = 40): List<PodcastShow> {
         val q = URLEncoder.encode(term.trim(), "UTF-8")
-        val json = JSONObject(String(get("https://itunes.apple.com/search?media=podcast&entity=podcast&country=${country()}&lang=en_us&limit=$limit&term=$q"), Charsets.UTF_8))
+        val json = JSONObject(String(get("https://itunes.apple.com/search?media=podcast&entity=podcast&country=${country()}&lang=${searchLang()}&limit=$limit&term=$q"), Charsets.UTF_8))
         val r = json.optJSONArray("results") ?: return emptyList()
         return (0 until r.length()).mapNotNull { showOf(r.getJSONObject(it)) }
     }
 
     private val chartCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<PodcastShow>>>()
 
+    /** 前回取得したランキング（端末内）。画面を開いた瞬間に出すため。 */
+    fun cachedCharts(cc: String): List<PodcastShow>? = chartCache[cc]?.second ?: try {
+        val a = JSONArray(File(dir ?: return null, "charts_$cc.json").readText())
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { o ->
+            PodcastShow("", o.getString("t"), o.optString("a"), o.optString("art").ifEmpty { null }, genreName(o.optString("gid"), o.optString("g")), o.getString("id"))
+        } }
+    } catch (_: Exception) { null }
+
     /**
-     * 人気ランキング（Apple の公開ランキング → iTunes 照会でフィード URL とジャンルを補う）。30 分キャッシュ。
-     * 通信スレッドから呼ぶ。
+     * 人気ランキング。Apple の公開ランキングをそのまま使い（照会は番組を開くときまで後回し）、速く出す。
+     * 新しい形式で取れない国は件数を減らして再試行し、それでも駄目なら旧形式のランキングを使う。30 分キャッシュ。通信スレッドから呼ぶ。
      */
-    fun topCharts(cc0: String = region): List<PodcastShow> {
-        val cc = cc0
+    fun topCharts(cc: String = region): List<PodcastShow> {
         chartCache[cc]?.let { (t, v) -> if (System.currentTimeMillis() - t < 30 * 60_000) return v }
-        // 番組数の少ない国では 100 件指定だとサーバーエラーになるため、件数を減らして取り直す
         var lastErr: Exception? = null
-        val feed = listOf(100, 50, 25, 10).firstNotNullOfOrNull { n ->
+        val list = listOf(100, 50, 25).firstNotNullOfOrNull { n ->
             try {
-                JSONObject(String(get("https://rss.marketingtools.apple.com/api/v2/$cc/podcasts/top/$n/podcasts.json"), Charsets.UTF_8))
-                    .getJSONObject("feed").optJSONArray("results")?.takeIf { it.length() > 0 }
+                val r = JSONObject(String(get("https://rss.marketingtools.apple.com/api/v2/$cc/podcasts/top/$n/podcasts.json"), Charsets.UTF_8))
+                    .getJSONObject("feed").optJSONArray("results")?.takeIf { it.length() > 0 } ?: return@firstNotNullOfOrNull null
+                (0 until r.length()).map { i -> r.getJSONObject(i).let { o ->
+                    val g = o.optJSONArray("genres")?.optJSONObject(0)
+                    PodcastShow("", o.optString("name"), o.optString("artistName"),
+                        o.optString("artworkUrl100").replace("100x100bb", "300x300bb").ifEmpty { null },
+                        genreName(g?.optString("genreId") ?: "", g?.optString("name") ?: ""), o.getString("id"))
+                } }
             } catch (e: Exception) { lastErr = e; null }
-        } ?: throw IOException("Top charts aren’t available for ${regionName(cc)} right now. Search still works.", lastErr)
-        val ids = (0 until feed.length()).map { feed.getJSONObject(it).getString("id") }
-        val byId = HashMap<String, PodcastShow>()
-        ids.chunked(50).forEach { chunk ->
-            val r = JSONObject(String(get("https://itunes.apple.com/lookup?entity=podcast&country=$cc&lang=en_us&id=" + chunk.joinToString(",")), Charsets.UTF_8))
-                .optJSONArray("results") ?: return@forEach
-            for (i in 0 until r.length()) r.getJSONObject(i).let { o -> showOf(o)?.let { byId[o.optString("collectionId")] = it } }
+        } ?: try { legacyCharts(cc) } catch (e: Exception) {
+            throw IOException("Top charts aren’t available for ${regionName(cc)} right now. Search still works.", lastErr ?: e)
         }
-        val list = ids.mapNotNull { byId[it] }
         chartCache[cc] = System.currentTimeMillis() to list
+        try {
+            val a = JSONArray()
+            list.forEach { a.put(JSONObject().put("t", it.title).put("a", it.author).put("art", it.artUrl ?: "").put("g", it.genre).put("id", it.appleId)) }
+            dir?.let { File(it, "charts_$cc.json").writeText(a.toString()) }
+        } catch (_: Exception) {}
         return list
     }
+
+    /** 旧形式（iTunes RSS）のランキング。 */
+    private fun legacyCharts(cc: String): List<PodcastShow> {
+        val e = JSONObject(String(get("https://itunes.apple.com/$cc/rss/toppodcasts/limit=100/json"), Charsets.UTF_8))
+            .getJSONObject("feed").getJSONArray("entry")
+        return (0 until e.length()).map { i -> e.getJSONObject(i).let { o ->
+            val imgs = o.optJSONArray("im:image")
+            val cat = o.optJSONObject("category")?.optJSONObject("attributes")
+            PodcastShow("", o.getJSONObject("im:name").getString("label"), o.optJSONObject("im:artist")?.optString("label") ?: "",
+                imgs?.let { it.optJSONObject(it.length() - 1)?.optString("label") },
+                genreName(cat?.optString("im:id") ?: "", cat?.optString("label") ?: ""),
+                o.getJSONObject("id").getJSONObject("attributes").getString("im:id"))
+        } }.filter { it.appleId.isNotEmpty() }
+    }
+
+    /** ランキング由来の番組（フィード URL 未取得）を、Apple の照会で完全な番組情報にする。 */
+    fun resolve(show: PodcastShow): PodcastShow {
+        if (show.feedUrl.isNotEmpty()) return show
+        val r = JSONObject(String(get("https://itunes.apple.com/lookup?entity=podcast&country=${country()}&lang=${searchLang()}&id=${show.appleId}"), Charsets.UTF_8))
+            .optJSONArray("results")
+        val o = (0 until (r?.length() ?: 0)).map { r!!.getJSONObject(it) }.firstOrNull { it.optString("feedUrl").isNotEmpty() }
+            ?: throw IOException("This show doesn’t offer a public feed (it may be exclusive to Apple Podcasts).")
+        return showOf(o)!!
+    }
+
+    // Apple のジャンル ID → 表示名（選んだ言語で）。知らない ID は Apple の名前をそのまま使う
+    private val genres = mapOf(
+        "1301" to ("Arts" to "アート"), "1321" to ("Business" to "ビジネス"), "1303" to ("Comedy" to "コメディ"),
+        "1304" to ("Education" to "教育"), "1483" to ("Fiction" to "フィクション"), "1511" to ("Government" to "行政"),
+        "1512" to ("Health & Fitness" to "健康・フィットネス"), "1487" to ("History" to "歴史"), "1305" to ("Kids & Family" to "キッズ・ファミリー"),
+        "1502" to ("Leisure" to "レジャー"), "1310" to ("Music" to "音楽"), "1489" to ("News" to "ニュース"),
+        "1314" to ("Religion & Spirituality" to "宗教・スピリチュアル"), "1533" to ("Science" to "科学"), "1324" to ("Society & Culture" to "社会・文化"),
+        "1545" to ("Sports" to "スポーツ"), "1309" to ("TV & Film" to "テレビ・映画"), "1318" to ("Technology" to "テクノロジー"),
+        "1488" to ("True Crime" to "実録犯罪"),
+    )
+
+    private fun genreName(id: String, fallback: String): String =
+        genres[id]?.let { if (I18n.lang == "ja") it.second else it.first } ?: fallback
 
     /** RSS を読み込む。通信スレッドから呼ぶ。 */
     fun fetch(feedUrl: String): PodcastFeed {

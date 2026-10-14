@@ -38,7 +38,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -88,9 +87,12 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
         value = null
         if (submitted.isNotBlank()) value = withContext(Dispatchers.IO) { runCatching { Podcasts.search(submitted) } }
     }
-    val charts by produceState<Result<List<PodcastShow>>?>(null, region) {
-        value = null
-        value = withContext(Dispatchers.IO) { runCatching { Podcasts.topCharts(region) } }
+    var reload by remember { mutableStateOf(0) }
+    // 前回のランキングをすぐ出し、裏で新しいものに差し替える
+    val charts by produceState<Result<List<PodcastShow>>?>(Podcasts.cachedCharts(region)?.let { Result.success(it) }, region, reload) {
+        value = Podcasts.cachedCharts(region)?.let { Result.success(it) }
+        val fresh = withContext(Dispatchers.IO) { runCatching { Podcasts.topCharts(region) } }
+        if (fresh.isSuccess || value == null) value = fresh
     }
     LaunchedEffect(region) { genre = null }
     LaunchedEffect(searching) { if (searching) runCatching { focusReq.requestFocus() } }
@@ -139,11 +141,17 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
             }
         }
         // Top charts
-        item { GroupLabel("Top in ${Podcasts.regionName(region)}") }
+        item { GroupLabel(if (I18n.lang == "ja") "${Podcasts.regionName(region)}のランキング" else "Top in ${Podcasts.regionName(region)}") }
         val c = charts
         when {
             c == null -> item { Loading() }
-            c.isFailure -> item { Hint("⚠ ${c.exceptionOrNull()?.message}") }
+            c.isFailure -> item {
+                Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                    Text("⚠ " + tr("Couldn’t load the charts."), style = MaterialTheme.typography.bodyMedium)
+                    Text(c.exceptionOrNull()?.message ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { reload++ }) { Text("Retry") }
+                }
+            }
             else -> {
                 val all = c.getOrThrow()
                 val genres = all.map { it.genre }.filter { it.isNotEmpty() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
@@ -166,16 +174,30 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
 
     if (regionSheet) ModalBottomSheet(onDismissRequest = { regionSheet = false }) {
         SheetTitle("Region")
-        LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
-            items(Podcasts.regions.sortedBy { Podcasts.regionName(it) }, key = { it }) { cc ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { Podcasts.chooseRegion(cc); regionSheet = false }.padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(Podcasts.flag(cc), style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.width(16.dp))
-                    Text(Podcasts.regionName(cc), Modifier.weight(1f), color = if (cc == region) MaterialTheme.colorScheme.primary else Color.Unspecified)
-                    if (cc == region) Text("✓", color = MaterialTheme.colorScheme.primary)
+        // 世界の地域ごとに、国旗＋国名のタイルを 3 列の格子で並べる（一覧性重視）
+        LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 32.dp)) {
+            Podcasts.regionGroups.forEach { (group, codes) ->
+                item(key = "h$group") { GroupLabel(group) }
+                items(codes.chunked(3), key = { "r" + it.first() }) { row ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { cc ->
+                            val sel = cc == region
+                            Column(
+                                Modifier.weight(1f).clip(MaterialTheme.shapes.medium)
+                                    .background(if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                    .clickable { Podcasts.chooseRegion(cc); regionSheet = false }
+                                    .padding(vertical = 10.dp, horizontal = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                androidx.compose.material3.Text(Podcasts.flag(cc), style = MaterialTheme.typography.headlineSmall)
+                                androidx.compose.material3.Text(
+                                    Podcasts.regionName(cc), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
                 }
             }
         }
@@ -185,14 +207,14 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
 /** Square artwork tile with the title below; optional chart rank badge. */
 @Composable
 private fun ArtTile(show: PodcastShow, nav: LibNav, modifier: Modifier, rank: Int? = null) {
-    Column(modifier.clip(MaterialTheme.shapes.medium).clickable { nav.go(Route.PodcastR(show.feedUrl, show.title)) }) {
+    Column(modifier.clip(MaterialTheme.shapes.medium).clickable { nav.go(Route.PodcastR(show.feedUrl, show.title, show.appleId)) }) {
         Box {
             AlbumArt(0, Modifier.fillMaxWidth().aspectRatio(1f), 10.dp, artUrl = show.artUrl)
             if (rank != null) Text(
                 "$rank", Modifier.padding(6.dp).clip(MaterialTheme.shapes.small).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 6.dp, vertical = 1.dp),
                 color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
             )
-            if (Podcasts.isSubscribed(show.feedUrl) && rank != null) Text(
+            if (Podcasts.isSubscribed(show) && rank != null) Text(
                 "✓", Modifier.align(Alignment.TopEnd).padding(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).padding(horizontal = 6.dp),
                 color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium,
             )
@@ -219,7 +241,7 @@ private fun Loading() = Box(Modifier.fillMaxWidth().padding(24.dp), contentAlign
 @Composable
 private fun ShowRow(show: PodcastShow, nav: LibNav, compact: Boolean = false, rank: Int? = null) {
     Row(
-        Modifier.fillMaxWidth().clickable { nav.go(Route.PodcastR(show.feedUrl, show.title)) }.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 8.dp),
+        Modifier.fillMaxWidth().clickable { nav.go(Route.PodcastR(show.feedUrl, show.title, show.appleId)) }.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (rank != null) Text("$rank", Modifier.width(32.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -228,7 +250,7 @@ private fun ShowRow(show: PodcastShow, nav: LibNav, compact: Boolean = false, ra
         Column(Modifier.weight(1f)) {
             Text(show.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                listOf(show.author, show.genre.takeIf { !compact } ?: "", if (Podcasts.isSubscribed(show.feedUrl)) "Subscribed" else "")
+                listOf(show.author, show.genre.takeIf { !compact } ?: "", if (Podcasts.isSubscribed(show)) tr("Subscribed") else "")
                     .filter { it.isNotEmpty() }.joinToString(" · "),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -245,7 +267,13 @@ private fun Hint(msg: String) =
 fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
     var reload by remember { mutableStateOf(0) }
     val feed by produceState<Result<PodcastFeed>?>(null, route, reload) {
-        value = withContext(Dispatchers.IO) { runCatching { Podcasts.fetch(route.feedUrl) } }
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                // ランキング由来はフィード URL がまだ無いので、ここで照会する
+                val url = route.feedUrl.ifEmpty { Podcasts.resolve(PodcastShow("", route.title, appleId = route.appleId)).feedUrl }
+                Podcasts.fetch(url)
+            }
+        }
     }
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav, listOf("Reload" to { reload++ }))
@@ -270,11 +298,11 @@ fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
                                 Text(f.show.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                 if (f.show.author.isNotEmpty()) Text(f.show.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (subscribed) OutlinedButton(onClick = { Podcasts.unsubscribe(f.show.feedUrl) }) { Text("Subscribed") }
-                                else Button(onClick = { Podcasts.subscribe(f.show) }) { Text("Subscribe") }
+                                else Button(onClick = { Podcasts.subscribe(f.show.copy(appleId = route.appleId.ifEmpty { f.show.appleId })) }) { Text("Subscribe") }
                             }
                         }
                     }
-                    item { Text("${f.episodes.size} episodes", Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    item { Text(countLabel(f.episodes.size, "episode"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (f.episodes.isEmpty()) item { Hint("No episodes.") }
                     items(f.episodes.take(300), key = { it.id + it.audioUrl }) { e ->
                         val t = remember(e) { Podcasts.toTrack(f.show, e) }
@@ -295,7 +323,7 @@ private fun EpisodeRow(e: Episode, t: Track, highlighted: Boolean, onClick: () -
     val pos = Podcasts.position(key)
     val status = when {
         done -> "Played"
-        pos > 0 -> "Resume at ${fmtTime(pos)}"
+        pos > 0 -> if (I18n.lang == "ja") "${fmtTime(pos)} から再開" else "Resume at ${fmtTime(pos)}"
         else -> null
     }
     Column(

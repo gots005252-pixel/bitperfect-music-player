@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import kotlin.math.roundToInt
 
 enum class PlayState { IDLE, LOADING, PLAYING, PAUSED }
@@ -79,6 +80,8 @@ data class UiState(
     val enhance: Boolean = false,
     val normalize: Boolean = true,
     val normDb: Float? = null,
+    val wholeTrack: Boolean = false,
+    val loudInfo: String? = null,
     val seekMark: Long = 0,
     val fxInfo: String? = null,
 ) {
@@ -159,6 +162,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 strictMode = prefs.getBoolean("strict", true),
                 enhance = prefs.getBoolean("enhance", false),
                 normalize = prefs.getBoolean("normalize", true),
+                wholeTrack = prefs.getBoolean("wholeTrack", false),
             )
         }
         audioManager.addOnPreferredMixerAttributesChangedListener(app.mainExecutor, mixerListener)
@@ -414,17 +418,34 @@ class PlayerEngine private constructor(private val app: Application) {
                 enhancer = null
                 normDb = null
                 val st = _state.value
+                val dur = p.source.durationMs
+                _state.update { it.copy(loudInfo = null) }
                 if (st.enhance || st.normalize) {
                     _state.update { it.copy(badge = "分析中", badgeLevel = BadgeLevel.FX) }
-                    val cached = loudCache[track.uri]
-                    if (st.enhance || cached == null) {
-                        val (fx, peak) = withContext(Dispatchers.Default) { prescan(track, p.output, p.source.durationMs) }
-                        // 音量そろえ：目標ラウドネスとの差。ただし曲のピークが割れない範囲まで（-0.5 dBFS の余裕）
-                        val headroom = if (peak > 0) (-20 * kotlin.math.log10(peak) - 0.5).toFloat() else 0f
-                        loudCache[track.uri] = minOf(fx.gainDb, headroom)
-                        if (st.enhance) enhancer = fx
+                    var fixed: Float? = null
+                    if (st.wholeTrack) {
+                        // 曲全体で評価して、1曲を通して一定の補正量にする
+                        val r = Loudness.cached(ctx, track.uri, dur) ?: measureWhole(track, p.output, dur)
+                        if (r != null) {
+                            fixed = Loudness.gainDb(r, limiter = st.enhance)
+                            _state.update { it.copy(loudInfo = loudLabel(r, fixed)) }
+                        }
                     }
-                    normDb = loudCache[track.uri]
+                    if (st.enhance) {
+                        val (fx, _) = withContext(Dispatchers.Default) { prescan(track, p.output, dur) }
+                        fixed?.let(fx::fixGain)
+                        enhancer = fx
+                    } else if (fixed != null) {
+                        normDb = fixed
+                    } else {
+                        // 概算：3 か所の下見で推定（ピークが割れない範囲）
+                        if (loudCache[track.uri] == null) {
+                            val (fx, peak) = withContext(Dispatchers.Default) { prescan(track, p.output, dur) }
+                            val headroom = if (peak > 0) (-20 * kotlin.math.log10(peak) - 0.5).toFloat() else 0f
+                            loudCache[track.uri] = minOf(fx.gainDb, headroom)
+                        }
+                        normDb = loudCache[track.uri]
+                    }
                 }
                 applyGain()
                 startOutput(startMs, resumePaused = false)
@@ -518,6 +539,7 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         if (resumePaused) player.pause() else requestFocus()
         PlaybackService.start(app) // 通知・ロック画面の操作とバックグラウンド再生
+        preAnalyzeNext()
         _state.update {
             it.copy(
                 playState = if (resumePaused) PlayState.PAUSED else PlayState.PLAYING,
@@ -577,6 +599,56 @@ class PlayerEngine private constructor(private val app: Application) {
         prefs.edit().putBoolean("enhance", on).apply()
         val s = _state.value
         if (s.playState == PlayState.PLAYING || s.playState == PlayState.PAUSED) playIndex(s.index, s.positionMs)
+    }
+
+    /** 曲全体のラウドネスを測る（進み具合をバッジに表示）。結果は保存して次回から即時。 */
+    private suspend fun measureWhole(track: Track, fmt: PcmFormat, dur: Long): LoudResult? = try {
+        withContext(Dispatchers.Default) {
+            var last = -1
+            Loudness.measure(ctx, track, fmt, dur) { pr ->
+                ensureActive() // 曲を飛ばしたら分析も止める
+                val pct = (pr * 100).toInt()
+                if (pct != last && pct % 5 == 0) { last = pct; _state.update { it.copy(badge = "音量分析 $pct%") } }
+            }
+        }.also { Loudness.save(ctx, track.uri, dur, it) }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        addMessage("曲全体の音量分析に失敗（概算に切り替え）: ${e.message}")
+        null
+    }
+
+    /** 再生中に、キューの次の曲を先に分析しておく（曲間で待たないように）。 */
+    private var preJob: Job? = null
+    private fun preAnalyzeNext() {
+        val s = _state.value
+        if (!s.wholeTrack || !(s.normalize || s.enhance)) return
+        val next = s.queue.getOrNull(s.index + 1) ?: return
+        if (next.isRemote) return // ネットワークの曲は通信量が増えるので先読みしない
+        preJob?.cancel()
+        preJob = scope.launch(Dispatchers.Default) {
+            try {
+                val probe = PcmSources.open(ctx, next.uri).use { Probe(it) }
+                val dur = probe.source.durationMs
+                if (Loudness.cached(ctx, next.uri, dur) == null) {
+                    Loudness.save(ctx, next.uri, dur, Loudness.measure(ctx, next, probe.output, dur) { ensureActive() })
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun loudLabel(r: LoudResult, g: Float): String {
+        val pk = if (r.peak > 0) "%.1f".format(20 * kotlin.math.log10(r.peak)) else "-∞"
+        return "曲全体 ${"%.1f".format(r.lufs)} LUFS・ピーク $pk dBFS → 補正 ${"%+.1f".format(g)} dB（曲中は一定）"
+    }
+
+    fun setWholeTrack(on: Boolean) {
+        if (on == _state.value.wholeTrack) return
+        _state.update { it.copy(wholeTrack = on) }
+        prefs.edit().putBoolean("wholeTrack", on).apply()
+        val s = _state.value
+        if ((s.normalize || s.enhance) && isActive()) playIndex(s.index, s.positionMs)
     }
 
     /** 曲の 20% / 50% / 80% 付近から各 4 秒を先に解析して、帯域・ラウドネス・ピークの概算を出す。 */

@@ -75,8 +75,15 @@ class Enhancer(private val fs: Int, private val ch: Int) {
 
     /** 下見の終わり。推定値をそのまま現在値にして、再生開始時から効かせる。 */
     fun finishPrime() {
-        if (blocks > 0) { cLo = tLo; cHi = tHi; cGainDb = tGainDb }
+        if (blocks > 0) { cLo = tLo; cHi = tHi; cGainDb = fixedGainDb ?: tGainDb }
         primed = true
+        publish()
+    }
+
+    /** 曲全体で測った補正量に固定する（以後、音量は連続追従しない。帯域だけ追従）。 */
+    @Volatile private var fixedGainDb: Double? = null
+    fun fixGain(db: Float) {
+        fixedGainDb = db.toDouble(); tGainDb = db.toDouble(); cGainDb = db.toDouble()
         publish()
     }
 
@@ -179,7 +186,7 @@ class Enhancer(private val fs: Int, private val ch: Int) {
         // ラウドネス（K 特性に近い重み付き平均二乗）
         var loud = 0.0
         for (j in 1 until N / 2) loud += spec[j] * kWeight[j]
-        tGainDb = (TARGET_DB - db(loud)).coerceIn(-12.0, 9.0)
+        tGainDb = fixedGainDb ?: (TARGET_DB - db(loud)).coerceIn(-12.0, 9.0)
     }
 
     /** SUB フレームごとに現在値を目標へ寄せ、変化があれば係数を作り直す（ジッパーノイズ防止）。 */
@@ -231,6 +238,7 @@ class Biquad {
     }
 
     fun bypass() { b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0 }
+    fun set(nb0: Double, nb1: Double, nb2: Double, na1: Double, na2: Double) { b0 = nb0; b1 = nb1; b2 = nb2; a1 = na1; a2 = na2 }
     fun reset() { z1 = 0.0; z2 = 0.0 }
 
     fun process(x: Double): Double {

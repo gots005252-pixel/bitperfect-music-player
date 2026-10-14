@@ -225,7 +225,16 @@ private fun SoundModeRow(s: UiState, vm: PlayerEngine) {
         FilterChip(selected = s.enhance, onClick = { vm.setEnhance(true) }, label = { Text("自動最適化") })
         if (!s.enhance) FilterChip(selected = s.normalize, onClick = { vm.setNormalize(!s.normalize) }, label = { Text("音量をそろえる") })
     }
+    if (s.enhance || s.normalize) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("音量補正", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text(if (s.enhance) "連続可変" else "概算") })
+            FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("曲全体で一定") })
+        }
+    }
     val text = when {
+        s.wholeTrack && s.loudInfo != null && s.enhance -> (s.fxInfo?.substringBefore(" · 音量補正") ?: "帯域 分析中") + "\n" + s.loudInfo
+        s.wholeTrack && s.loudInfo != null -> s.loudInfo
         s.enhance -> s.fxInfo ?: "曲を分析して、音が入っていない帯域を除去・音量をそろえます。"
         s.normalize -> s.normDb?.let { "曲間の音量そろえ：${"%+.1f".format(it)} dB（概算。0 dB 以外はビットパーフェクトではありません）" } ?: "曲間の音量そろえ：分析中"
         else -> "音源のデータをそのまま DAC へ（音量 0 dB ならビットパーフェクト）。"
@@ -317,6 +326,7 @@ private fun DetailsSheet(s: UiState, onStrict: (Boolean) -> Unit) {
                 Item("デコーダー", s.decoder ?: "—")
                 Item("デコーダー出力のPCM形式", s.decodedFormat ?: "—")
                 Item("アプリ内の形式変換", s.conversion ?: "なし")
+                Item("音量補正の方式", if (s.wholeTrack) "曲全体で一定（BS.1770 統合ラウドネス、目標 −18 LUFS）" + (s.loudInfo?.let { "\n$it" } ?: "") else if (s.enhance) "連続可変" else "概算（3 か所の下見）")
                 Item("サウンド処理", if (s.enhance) "自動最適化：${s.fxInfo ?: "分析中"}（4次バターワースで帯域外を除去、ラウドネス −18 dB 目標、リミッター −0.5 dBFS）" else if (s.normalize) "原音＋音量そろえ（${s.normDb?.let { "%+.1f dB".format(it) } ?: "分析中"}）" else "原音（無加工）")
                 Item("アプリ内音量", if (s.volumeDb >= 0f) "0 dB（無加工）" else "${s.volumeDb.roundToInt()} dB（PCM を加工）")
             }

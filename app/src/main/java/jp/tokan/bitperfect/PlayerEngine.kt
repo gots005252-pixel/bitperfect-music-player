@@ -6,86 +6,66 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import android.content.Intent as AIntent
-import android.media.AudioFocusRequest
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.ensureActive
+import kotlin.math.log10
 import kotlin.math.roundToInt
 
 enum class PlayState { IDLE, LOADING, PLAYING, PAUSED }
-
-/** 仕様5の3段階。C はアプリ単体では到達できない（外部測定が必要）。 */
-enum class Verification(val label: String, val detail: String) {
-    A("A. 未検証", "出力設定を確認しただけ、または要求が通っていません。"),
-    B("B. 条件付き", "API 上はビットパーフェクト出力を要求でき、読み戻しも一致。ただし DAC に届いた実データの一致は未確認です。"),
-}
-
 enum class Repeat { OFF, ALL, ONE }
-
-/** 再生画面の「信号経路バッジ」の色分け。 */
-enum class BadgeLevel { NONE, OK, WARN, FX }
 
 data class UiState(
     val deviceInfo: String = "",
-    // キュー
+    // キュー・再生
     val queue: List<Track> = emptyList(),
     val index: Int = -1,
-    // 再生
     val playState: PlayState = PlayState.IDLE,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
-    // 信号経路バッジ
-    val sourceShort: String? = null,
-    val badge: String = "",
-    val badgeLevel: BadgeLevel = BadgeLevel.NONE,
-    // USB
+    val seekMark: Long = 0,
+    val shuffle: Boolean = false,
+    val repeat: Repeat = Repeat.OFF,
+    // 設定
+    val volumeDb: Float = 0f,
+    val bandOpt: Boolean = false,        // 帯域最適化（音の入っていない帯域を除去）
+    val normalize: Boolean = true,       // 曲間の音量をそろえる
+    val wholeTrack: Boolean = true,      // 曲全体の解析が終わったら、その値で一定に（それまでは連続可変）
+    // 表示
+    val sourceShort: String? = null,     // 例「FLAC · 24bit · 96kHz」
+    val route: String = "",              // 例「DAC 直結 24bit / 96kHz」「OS ミキサー経由」
+    val routeOk: Boolean? = null,        // true = OS が変換しない経路、false = OS 経由、null = 未再生
+    val fxInfo: String? = null,          // 処理の状態（帯域・音量補正）
+    // 詳細
     val usbName: String? = null,
     val usbDevice: String? = null,
-    val supportedMixer: List<String> = emptyList(),
-    // 詳細（技術情報）
+    val dacFormats: List<String> = emptyList(),
     val sourceFormat: String? = null,
     val decoder: String? = null,
     val decodedFormat: String? = null,
-    val conversion: String? = null,
-    val requestedFormat: String? = null,
-    val requestResult: String? = null,
-    val apiReadback: String? = null,
-    val trackFormat: String? = null,
+    val outputFormat: String? = null,
     val routedDevice: String? = null,
-    val outputMode: String = "未再生",
-    val verification: Verification = Verification.A,
-    val verificationReasons: List<String> = emptyList(),
-    val strictMode: Boolean = true,
     val messages: List<String> = emptyList(),
     val banner: String? = null,
     val toast: String? = null,
-    val shuffle: Boolean = false,
-    val repeat: Repeat = Repeat.OFF,
-    val volumeDb: Float = 0f,
-    val enhance: Boolean = false,
-    val normalize: Boolean = true,
-    val normDb: Float? = null,
-    val wholeTrack: Boolean = false,
-    val loudInfo: String? = null,
-    val seekMark: Long = 0,
-    val fxInfo: String? = null,
 ) {
     val current: Track? get() = queue.getOrNull(index)
+    val processing: Boolean get() = bandOpt || normalize
 }
 
 /**
@@ -105,39 +85,31 @@ class PlayerEngine private constructor(private val app: Application) {
     val state: StateFlow<UiState> = _state
     private val _artwork = MutableStateFlow<Bitmap?>(null)
     val artwork: StateFlow<Bitmap?> = _artwork
-
-    private var pcm: PcmFormat? = null          // 現在の曲のデコーダー出力形式
-    private var usb: AudioDeviceInfo? = null
-    private var requestedMixer: AudioMixerAttributes? = null
-    private var positionBaseMs = 0L             // シーク開始位置（AudioTrack の再生位置に足す）
-    private var positionJob: Job? = null
-    private var loadJob: Job? = null
-    private var originalQueue: List<Track>? = null
-    private var enhancer: Enhancer? = null       // 自動最適化モードのとき、曲ごとに作る
-    private var normDb: Float? = null             // 今の曲の音量そろえ量（dB）
-    private val loudCache = HashMap<android.net.Uri, Float>() // 曲ごとの音量そろえ量（分析結果の再利用）
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ許可
+    private var pcm: PcmFormat? = null           // 今の曲のデコーダー出力形式
+    private var usb: AudioDeviceInfo? = null
+    private var requestedMixer: AudioMixerAttributes? = null
+    private var enhancer: Enhancer? = null        // 処理（帯域・音量）を使うとき、曲ごとに作る
+    private var positionBaseMs = 0L
+    private var positionJob: Job? = null
+    private var loadJob: Job? = null
+    private var measureJob: Job? = null
+    private var preJob: Job? = null
+    private var originalQueue: List<Track>? = null
+    private var loudText: String? = null          // 曲全体の解析結果（表示用）
+
+    // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ BIT_PERFECT 経路を設定できる
     private val mediaAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
 
-    private val mixerListener = AudioManager.OnPreferredMixerAttributesChangedListener { _, device, mixer ->
-        if (device.id == usb?.id) {
-            _state.update { it.copy(apiReadback = mixer?.let(::describeMixer) ?: "設定なし（解除された）") }
-            if (isActive()) evaluate()
-        }
-    }
-
     private val player = PcmPlayer(object : PcmPlayer.Listener {
         override fun onRouted(device: AudioDeviceInfo?) {
-            _state.update { it.copy(routedDevice = device?.let { d -> "${d.productName}（type=${d.type}, id=${d.id}）" } ?: "不明") }
-            evaluate()
+            _state.update { it.copy(routedDevice = device?.let { d -> "${d.productName}（type=${d.type}）" } ?: "不明") }
         }
         override fun onFinished(inexactSamples: Long) {
-            if (inexactSamples > 0) addMessage("注意: $inexactSamples サンプルが 24bit 整数で表せず丸められました（音源が 24bit を超える精度）。")
             val s = _state.value
             when {
                 s.repeat == Repeat.ONE -> playIndex(s.index)
@@ -155,17 +127,16 @@ class PlayerEngine private constructor(private val app: Application) {
     private val monitor = UsbAudioMonitor(audioManager, ::onUsbChanged)
 
     init {
-        // 初回は耳を守るため -20 dB から
-        setVolumeDb(prefs.getFloat("volumeDb", -20f))
         _state.update {
             it.copy(
-                strictMode = prefs.getBoolean("strict", true),
-                enhance = prefs.getBoolean("enhance", false),
+                // 初回は耳を守るため -20 dB から
+                volumeDb = prefs.getFloat("volumeDb", -20f),
+                bandOpt = prefs.getBoolean("enhance", false),
                 normalize = prefs.getBoolean("normalize", true),
-                wholeTrack = prefs.getBoolean("wholeTrack", false),
+                wholeTrack = prefs.getBoolean("wholeTrack", true),
             )
         }
-        audioManager.addOnPreferredMixerAttributesChangedListener(app.mainExecutor, mixerListener)
+        applyVolume()
         monitor.start()
     }
 
@@ -177,20 +148,18 @@ class PlayerEngine private constructor(private val app: Application) {
         val previous = usb
         usb = device
         if (previous != null && device == null && isActive()) {
-            addMessage("USB DAC が切断されたため停止しました。再接続後に再生してください。", banner = true)
+            addMessage("USB DAC が外れたため停止しました。つなぎ直して再生してください。", banner = true)
             stop(clearFor = previous)
         }
-        val supported = device?.let { d ->
-            try { audioManager.getSupportedMixerAttributes(d).map(::describeMixer) }
-            catch (e: Exception) { listOf("取得失敗: ${e.message}") }
+        // OS を通さずに出せる形式（BIT_PERFECT 経路）の一覧
+        val formats = device?.let { d ->
+            try {
+                audioManager.getSupportedMixerAttributes(d)
+                    .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+                    .map { describeAudioFormat(it.format) }.distinct()
+            } catch (_: Exception) { emptyList() }
         } ?: emptyList()
-        _state.update {
-            it.copy(
-                usbName = device?.productName?.toString(),
-                usbDevice = device?.let(UsbAudioMonitor::describe),
-                supportedMixer = supported,
-            )
-        }
+        _state.update { it.copy(usbName = device?.productName?.toString(), usbDevice = device?.let(UsbAudioMonitor::describe), dacFormats = formats) }
     }
 
     // ---------- キュー ----------
@@ -198,14 +167,9 @@ class PlayerEngine private constructor(private val app: Application) {
     /** 一覧（アルバム・プレイリスト等）をキューにして start 番目から再生。shuffle=true なら順番を混ぜる。 */
     fun playList(tracks: List<Track>, start: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
-        var q = tracks
-        var i = start.coerceIn(0, tracks.lastIndex)
-        if (shuffle) {
-            q = tracks.shuffled()
-            i = 0
-        }
+        val q = if (shuffle) tracks.shuffled() else tracks
         _state.update { it.copy(queue = q, index = -1, shuffle = shuffle) }
-        playIndex(i)
+        playIndex(if (shuffle) 0 else start.coerceIn(0, tracks.lastIndex))
     }
 
     /** キューの最後に追加。何も再生していなければ再生を始める。 */
@@ -213,8 +177,8 @@ class PlayerEngine private constructor(private val app: Application) {
         if (tracks.isEmpty()) return
         val start = _state.value.queue.size
         _state.update { it.copy(queue = it.queue + tracks) }
-        if (_state.value.current == null) playIndex(start)
-        else toast("${tracks.size} 曲をキューに追加しました")
+        if (_state.value.current == null) playIndex(start) else notify("${tracks.size} 曲をキューに追加しました")
+        preAnalyzeNext()
     }
 
     /** 今の曲の次に割り込ませる。 */
@@ -222,7 +186,8 @@ class PlayerEngine private constructor(private val app: Application) {
         val s = _state.value
         if (s.current == null) return enqueue(tracks)
         _state.update { it.copy(queue = it.queue.toMutableList().apply { addAll(s.index + 1, tracks) }) }
-        toast("次に再生します")
+        notify("次に再生します")
+        preAnalyzeNext()
     }
 
     fun removeFromQueue(i: Int) {
@@ -240,7 +205,7 @@ class PlayerEngine private constructor(private val app: Application) {
     fun clearQueue() {
         stop()
         _artwork.value = null
-        _state.update { it.copy(queue = emptyList(), index = -1, sourceShort = null, badge = "", durationMs = 0, positionMs = 0) }
+        _state.update { it.copy(queue = emptyList(), index = -1, sourceShort = null, durationMs = 0, positionMs = 0, routeOk = null, route = "") }
     }
 
     /** ライブラリ外のファイルを直接開く（ファイル選択）。 */
@@ -256,7 +221,7 @@ class PlayerEngine private constructor(private val app: Application) {
         }
     }
 
-    // ---------- シャッフル・リピート・音量 ----------
+    // ---------- シャッフル・リピート ----------
 
     fun toggleShuffle() {
         val s = _state.value
@@ -272,35 +237,39 @@ class PlayerEngine private constructor(private val app: Application) {
             _state.update { it.copy(queue = orig, index = orig.indexOf(cur).coerceAtLeast(0), shuffle = false) }
             originalQueue = null
         }
+        preAnalyzeNext()
     }
 
     fun cycleRepeat() = _state.update { it.copy(repeat = Repeat.entries[(it.repeat.ordinal + 1) % Repeat.entries.size]) }
 
-    /** アプリ内音量（dB）。0 dB のときだけビットパーフェクト。 */
+    // ---------- 設定（音量・処理）----------
+
     fun setVolumeDb(db: Float) {
         val v = db.coerceIn(Gain.MIN_DB, 0f)
         _state.update { it.copy(volumeDb = v) }
         prefs.edit().putFloat("volumeDb", v).apply()
-        applyGain()
+        applyVolume()
     }
 
-    /** 曲間の音量をそろえる（概算のラウドネスで曲ごとに一定のゲインを掛ける）。 */
-    fun setNormalize(on: Boolean) {
-        _state.update { it.copy(normalize = on) }
-        prefs.edit().putBoolean("normalize", on).apply()
-        if (on && normDb == null && isActive()) {
-            val s = _state.value
-            playIndex(s.index, s.positionMs) // 未分析なら分析し直して再開
-        } else applyGain()
+    private fun applyVolume() {
+        val v = _state.value.volumeDb
+        player.gain = if (v <= Gain.MIN_DB) 0f else Gain.dbToLinear(v)
     }
 
-    /** アプリ内音量と音量そろえを合成して再生スレッドへ渡す。 */
-    private fun applyGain() {
-        val s = _state.value
-        val norm = if (s.normalize && !s.enhance) normDb ?: 0f else 0f
-        player.gain = if (s.volumeDb <= Gain.MIN_DB) 0f else Gain.dbToLinear(s.volumeDb + norm)
-        _state.update { it.copy(normDb = if (s.normalize && !s.enhance) normDb else null) }
-        if (isActive()) evaluate()
+    /** 帯域最適化の ON/OFF。再生中なら今の位置から切り替える。 */
+    fun setBandOpt(on: Boolean) = changeSetting("enhance", on) { it.copy(bandOpt = on) }
+
+    /** 曲間の音量をそろえる ON/OFF。 */
+    fun setNormalize(on: Boolean) = changeSetting("normalize", on) { it.copy(normalize = on) }
+
+    /** 音量補正の方式：false = ずっと連続可変、true = 曲全体の解析後は一定（それまでは連続可変で、解析完了時に滑らかに移行）。 */
+    fun setWholeTrack(on: Boolean) = changeSetting("wholeTrack", on) { it.copy(wholeTrack = on) }
+
+    private fun changeSetting(key: String, value: Boolean, f: (UiState) -> UiState) {
+        val before = _state.value
+        _state.update(f)
+        prefs.edit().putBoolean(key, value).apply()
+        if (before != _state.value && isActive()) playIndex(before.index, before.positionMs)
     }
 
     // ---------- 再生制御 ----------
@@ -310,10 +279,7 @@ class PlayerEngine private constructor(private val app: Application) {
             PlayState.PLAYING -> pause()
             PlayState.PAUSED -> resume()
             PlayState.LOADING -> Unit
-            PlayState.IDLE -> {
-                val s = _state.value
-                if (s.queue.isNotEmpty()) playIndex(s.index.coerceAtLeast(0), s.positionMs)
-            }
+            PlayState.IDLE -> _state.value.let { s -> if (s.queue.isNotEmpty()) playIndex(s.index.coerceAtLeast(0), s.positionMs) }
         }
     }
 
@@ -339,25 +305,6 @@ class PlayerEngine private constructor(private val app: Application) {
         _state.update { it.copy(playState = PlayState.PLAYING) }
     }
 
-    // ---------- オーディオフォーカス（他のアプリが鳴らし始めたら一時停止）----------
-
-    private var pausedByFocus = false
-    private val focusRequest by lazy {
-        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(mediaAttributes)
-            .setOnAudioFocusChangeListener({ change ->
-                when (change) {
-                    AudioManager.AUDIOFOCUS_LOSS -> { pausedByFocus = false; pause() }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
-                        if (_state.value.playState == PlayState.PLAYING) { pausedByFocus = true; pause() }
-                    AudioManager.AUDIOFOCUS_GAIN -> if (pausedByFocus) { pausedByFocus = false; resume() }
-                }
-            }, android.os.Handler(android.os.Looper.getMainLooper()))
-            .build()
-    }
-
-    private fun requestFocus() { audioManager.requestAudioFocus(focusRequest) }
-
     fun next() {
         val s = _state.value
         if (s.index < s.queue.lastIndex) playIndex(s.index + 1)
@@ -375,7 +322,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val target = ms.coerceIn(0, maxOf(0, s.durationMs - 500))
         when (s.playState) {
             PlayState.PLAYING, PlayState.PAUSED -> {
-                player.stop() // ミキサー属性は維持したまま、新しい位置から開き直す
+                player.stop() // 出力経路の設定は維持したまま、新しい位置から開き直す
                 startOutput(target, resumePaused = s.playState == PlayState.PAUSED)
             }
             else -> _state.update { it.copy(positionMs = target) }
@@ -386,150 +333,162 @@ class PlayerEngine private constructor(private val app: Application) {
         val track = _state.value.queue.getOrNull(i) ?: return
         stop()
         loadJob?.cancel()
+        measureJob?.cancel()
         pcm = null
+        enhancer = null
+        loudText = null
         _artwork.value = null
         _state.update {
-            it.copy(
-                index = i, playState = PlayState.LOADING, positionMs = startMs, durationMs = maxOf(0, track.durationMs),
-                banner = null, sourceShort = null, badge = "読み込み中", badgeLevel = BadgeLevel.NONE,
-            )
+            it.copy(index = i, playState = PlayState.LOADING, positionMs = startMs, durationMs = maxOf(0, track.durationMs),
+                banner = null, sourceShort = null, fxInfo = null, route = "読み込み中", routeOk = null)
         }
         loadJob = scope.launch {
             launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
-            // ヘッダー解析とデコーダー起動は重いので UI スレッド外で行う
-            val probe = withContext(Dispatchers.IO) {
-                runCatching { PcmSources.open(ctx, track.uri).use { Probe(it) } }
-            }
-            probe.onSuccess { p ->
-                pcm = p.output
-                _state.update {
-                    it.copy(
-                        durationMs = if (p.source.durationMs > 0) p.source.durationMs else it.durationMs,
-                        sourceShort = shortLabel(p.source),
-                        sourceFormat = p.source.describe(),
-                        decoder = p.decoder,
-                        decodedFormat = p.output.describe(),
-                        conversion = p.conversion,
-                    )
-                }
-                if (!p.source.lossless) {
-                    addMessage("非可逆圧縮のため、ビットパーフェクトの比較対象はファイルではなく「デコード後の PCM」です（デコーダー: ${p.decoder}）。")
-                }
-                enhancer = null
-                normDb = null
-                val st = _state.value
-                val dur = p.source.durationMs
-                _state.update { it.copy(loudInfo = null) }
-                if (st.enhance || st.normalize) {
-                    _state.update { it.copy(badge = "分析中", badgeLevel = BadgeLevel.FX) }
-                    var fixed: Float? = null
-                    if (st.wholeTrack) {
-                        // 曲全体で評価して、1曲を通して一定の補正量にする
-                        val r = Loudness.cached(ctx, track.uri, dur) ?: measureWhole(track, p.output, dur)
-                        if (r != null) {
-                            fixed = Loudness.gainDb(r, limiter = st.enhance)
-                            _state.update { it.copy(loudInfo = loudLabel(r, fixed)) }
-                        }
-                    }
-                    if (st.enhance) {
-                        val (fx, _) = withContext(Dispatchers.Default) { prescan(track, p.output, dur) }
-                        fixed?.let(fx::fixGain)
-                        enhancer = fx
-                    } else if (fixed != null) {
-                        normDb = fixed
-                    } else {
-                        // 概算：3 か所の下見で推定（ピークが割れない範囲）
-                        if (loudCache[track.uri] == null) {
-                            val (fx, peak) = withContext(Dispatchers.Default) { prescan(track, p.output, dur) }
-                            val headroom = if (peak > 0) (-20 * kotlin.math.log10(peak) - 0.5).toFloat() else 0f
-                            loudCache[track.uri] = minOf(fx.gainDb, headroom)
-                        }
-                        normDb = loudCache[track.uri]
-                    }
-                }
-                applyGain()
-                startOutput(startMs, resumePaused = false)
-            }.onFailure { e ->
-                _state.update { it.copy(playState = PlayState.IDLE, badge = "再生できません", badgeLevel = BadgeLevel.WARN) }
+            // ヘッダー解析とデコーダー起動は UI スレッド外で
+            val probe = withContext(Dispatchers.IO) { runCatching { PcmSources.open(ctx, track.uri).use { Probe(it) } } }
+            val p = probe.getOrElse { e ->
+                _state.update { it.copy(playState = PlayState.IDLE, route = "再生できません", routeOk = false) }
                 addMessage("読み込めません: ${e.message}（この端末のデコーダーが対応していない形式の可能性）", banner = true)
+                return@launch
+            }
+            pcm = p.output
+            val dur = if (p.source.durationMs > 0) p.source.durationMs else track.durationMs
+            _state.update {
+                it.copy(durationMs = dur, sourceShort = shortLabel(p.source), sourceFormat = p.source.describe(),
+                    decoder = p.decoder, decodedFormat = p.output.describe() + (p.conversion?.let { c -> "\n$c" } ?: ""))
+            }
+
+            val st = _state.value
+            var needWhole = false
+            if (st.processing) {
+                val fx = Enhancer(p.output.sampleRate, p.output.channels, bandLimit = st.bandOpt, autoGain = st.normalize)
+                // 待ち時間を作らないよう、下見は 1 か所 4 秒だけ（ローカルの曲のみ）。あとは再生中の分析で追従
+                if (!track.isRemote) withContext(Dispatchers.Default) { quickPrime(fx, track, p.output, dur) }
+                fx.finishPrime()
+                if (st.normalize && st.wholeTrack) {
+                    val cached = Loudness.cached(ctx, track.uri, dur)
+                    if (cached != null) applyWhole(fx, cached, smooth = false) else needWhole = true
+                }
+                enhancer = fx
+            }
+            startOutput(startMs, resumePaused = false)
+            if (needWhole) measureInBackground(track, p.output, dur)
+        }
+    }
+
+    /** 曲全体を裏で解析し、終わったら補正量を「一定」へ滑らかに移す（それまでは連続可変）。 */
+    private fun measureInBackground(track: Track, fmt: PcmFormat, dur: Long) {
+        measureJob?.cancel()
+        measureJob = scope.launch {
+            val r = try {
+                withContext(Dispatchers.Default) { Loudness.measure(ctx, track, fmt, dur) { ensureActive() } }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                addMessage("曲全体の音量解析に失敗（連続可変のまま再生）: ${e.message}")
+                return@launch
+            }
+            Loudness.save(ctx, track.uri, dur, r)
+            val fx = enhancer
+            if (_state.value.current?.uri == track.uri && fx != null) applyWhole(fx, r, smooth = true)
+        }
+    }
+
+    private fun applyWhole(fx: Enhancer, r: LoudResult, smooth: Boolean) {
+        val g = Loudness.gainDb(r, limiter = true)
+        fx.fixGain(g, smooth)
+        val pk = if (r.peak > 0) "%.1f".format(20 * log10(r.peak)) else "-∞"
+        loudText = "曲全体 ${"%.1f".format(r.lufs)} LUFS（ピーク $pk dBFS）→ ${"%+.1f".format(g)} dB で一定"
+    }
+
+    /** 再生中に、キューの次の曲を先に解析しておく（曲の頭から一定値で始められる）。 */
+    private fun preAnalyzeNext() {
+        val s = _state.value
+        if (!(s.normalize && s.wholeTrack)) return
+        val next = s.queue.getOrNull(s.index + 1) ?: return
+        if (next.isRemote) return // ネットワークの曲は通信量が増えるので先読みしない
+        preJob?.cancel()
+        preJob = scope.launch(Dispatchers.Default) {
+            try {
+                val probe = PcmSources.open(ctx, next.uri).use { Probe(it) }
+                val dur = probe.source.durationMs
+                if (Loudness.cached(ctx, next.uri, dur) == null) {
+                    Loudness.save(ctx, next.uri, dur, Loudness.measure(ctx, next, probe.output, dur) { ensureActive() })
+                }
+            } catch (_: Exception) {
             }
         }
     }
 
-    /** 出力経路を決めて（BIT_PERFECT 要求含む）、startMs から再生を始める。 */
+    /** 曲の 35% 付近から 4 秒だけ先に聴いて、帯域と音量の初期値を決める。 */
+    private fun quickPrime(fx: Enhancer, track: Track, fmt: PcmFormat, durationMs: Long) {
+        try {
+            PcmSources.open(ctx, track.uri, if (durationMs > 20_000) (durationMs * 0.35).toLong() else 0).use { src ->
+                val frames = 4096
+                val buf = ByteArray(frames * fmt.frameBytes)
+                val f = FloatArray(frames * fmt.channels)
+                var left = fmt.sampleRate.toLong() * 4
+                while (left > 0) {
+                    val n = src.read(buf)
+                    if (n <= 0) break
+                    val count = PcmCodec.toFloat(buf, n, fmt, f)
+                    fx.prime(f, count / fmt.channels)
+                    left -= count / fmt.channels
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * 出力経路を決めて startMs から再生する。
+     * OS のミキサー（リサンプル・音量処理・他アプリとの混合）を通さない BIT_PERFECT 経路を優先し、
+     * 使えない場合だけ OS 経由にする。
+     */
     private fun startOutput(startMs: Long, resumePaused: Boolean) {
         val track = _state.value.current ?: return
         val fmt = pcm ?: return
-        val idle = { badge: String -> _state.update { it.copy(playState = PlayState.IDLE, positionMs = startMs, badge = badge, badgeLevel = BadgeLevel.WARN) } }
+        val idle = { why: String -> _state.update { it.copy(playState = PlayState.IDLE, positionMs = startMs, route = why, routeOk = false) } }
 
         val device = usb ?: monitor.currentUsbOutput()
         if (device == null) {
-            addMessage("USB DAC が接続されていないため再生しません（内蔵スピーカー等へ誤って出力しないための安全停止）。", banner = true)
+            addMessage("USB DAC がつながっていないため再生しません（スマホのスピーカーから急に音が出るのを防ぐため）。", banner = true)
             return idle("DAC 未接続")
         }
         usb = device
-        val wanted = fmt.toAudioFormat()
-            ?: return idle("非対応の形式").also { addMessage("この出力形式（${fmt.describe()}）は再生対象外です。", banner = true) }
-        val fx = if (_state.value.enhance) enhancer else null
+        val wanted = fmt.toAudioFormat() ?: return idle("非対応の形式").also { addMessage("この形式（${fmt.describe()}）は再生できません。", banner = true) }
+        val fx = enhancer
 
-        val supported = try { audioManager.getSupportedMixerAttributes(device) } catch (e: Exception) {
-            addMessage("getSupportedMixerAttributes 失敗: ${e.message}")
-            emptyList()
-        }
-        val bitPerfect = supported.filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
-        val match = if (fx == null) {
-            // 無加工：デコーダー出力と完全一致する BIT_PERFECT を探す（変換はしない）
-            bitPerfect.firstOrNull { sameFormat(it.format, wanted) }
-        } else {
-            // 自動最適化：同じレート・チャンネルで、なるべく高精度（24bit > 32bit > float > 16bit）の経路を選ぶ
-            val pref = listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_16BIT)
-            bitPerfect.filter { it.format.sampleRate == wanted.sampleRate && it.format.channelMask == wanted.channelMask && it.format.encoding in pref }
-                .minByOrNull { pref.indexOf(it.format.encoding) }
+        val bitPerfect = try {
+            audioManager.getSupportedMixerAttributes(device).filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+        } catch (_: Exception) { emptyList() }
+        // 処理なし：デコーダー出力と同じ形式。処理あり：同じレート・ch で一番精度の高い形式（24bit > 32bit > float > 16bit）
+        val pref = listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_16BIT)
+        val match = if (fx == null) bitPerfect.firstOrNull { sameFormat(it.format, wanted) }
+        else bitPerfect.filter { it.format.sampleRate == wanted.sampleRate && it.format.channelMask == wanted.channelMask && it.format.encoding in pref }
+            .minByOrNull { pref.indexOf(it.format.encoding) }
+
+        var direct = false
+        if (match != null) {
+            direct = requestedMixer == match || try {
+                audioManager.setPreferredMixerAttributes(mediaAttributes, device, match)
+            } catch (e: Exception) {
+                addMessage("DAC 直結の設定に失敗: ${e.javaClass.simpleName}: ${e.message}")
+                false
+            }
+            requestedMixer = if (direct) match else null
         }
         val outFmt = when {
             fx == null -> fmt
-            match != null -> PcmFormat(match.format.encoding, fmt.sampleRate, fmt.channels)
+            direct -> PcmFormat(match!!.format.encoding, fmt.sampleRate, fmt.channels)
             else -> PcmFormat(AudioFormat.ENCODING_PCM_FLOAT, fmt.sampleRate, fmt.channels)
         }
-        _state.update { it.copy(requestedFormat = outFmt.describe() + if (fx == null) "（ビットパーフェクト）" else "（自動最適化の出力）") }
-
-        val trackFormat: AudioFormat
-        if (match != null) {
-            var failure: String? = null
-            val ok = requestedMixer == match || try {
-                audioManager.setPreferredMixerAttributes(mediaAttributes, device, match).also {
-                    if (!it) failure = "OS が false を返しました（他のアプリが同じ DAC に出力設定をしている、または端末側の制限）"
-                }
-            } catch (e: Exception) {
-                failure = "${e.javaClass.simpleName}: ${e.message}"
-                false
-            }
-            failure?.let { addMessage("setPreferredMixerAttributes 失敗 — $it") }
-            requestedMixer = if (ok) match else null
-            _state.update {
-                it.copy(
-                    requestResult = if (ok) "受理（true）" else "拒否（false）",
-                    apiReadback = readback(device),
-                    outputMode = if (ok) "ビットパーフェクト要求（MIXER_BEHAVIOR_BIT_PERFECT）" else "通常ミキサー（要求が拒否された）",
-                )
-            }
-            if (!ok && _state.value.strictMode) {
-                addMessage("厳密モードのため再生しません: ビットパーフェクト設定が拒否されました。\n理由: $failure", banner = true)
-                return idle("BIT-PERFECT 拒否")
-            }
-            trackFormat = match.format // 公式サンプル同様、受理された属性の format をそのまま使う
-        } else {
-            val reason = if (supported.none { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT })
-                "この端末＋DAC はビットパーフェクトのミキサー属性を1つも報告していません。"
-            else
-                "この音源（${fmt.describe()}）と完全一致するビットパーフェクト属性がありません。"
-            _state.update { it.copy(requestResult = "要求せず（一致する属性なし）", apiReadback = readback(device), outputMode = "通常ミキサー経由") }
-            if (_state.value.strictMode) {
-                addMessage("厳密モードのため再生しません: $reason 厳密モードは詳細画面で切り替えられます。", banner = true)
-                return idle("BIT-PERFECT 不可")
-            }
-            addMessage("$reason 通常ミキサー経由で再生します（OS がリサンプル・音量処理をする可能性があります）。")
-            trackFormat = outFmt.toAudioFormat() ?: wanted
+        val trackFormat = if (direct) match!!.format else outFmt.toAudioFormat() ?: wanted
+        if (!direct) {
+            addMessage(
+                if (bitPerfect.isEmpty()) "この DAC は OS を通さない出力に対応していないため、OS のミキサー経由で再生します（48kHz 等への変換が入る可能性）。"
+                else "この曲の形式（${fmt.describe()}）に合う直結経路がないため、OS のミキサー経由で再生します。"
+            )
         }
 
         positionBaseMs = startMs
@@ -545,7 +504,9 @@ class PlayerEngine private constructor(private val app: Application) {
                 playState = if (resumePaused) PlayState.PAUSED else PlayState.PLAYING,
                 positionMs = startMs,
                 seekMark = SystemClock.elapsedRealtime(),
-                trackFormat = player.trackFormat()?.let(::describeAudioFormat),
+                outputFormat = describeAudioFormat(trackFormat),
+                route = if (direct) "DAC 直結 ${bitsLabel(trackFormat.encoding)} / ${khz(trackFormat.sampleRate)}" else "OS ミキサー経由",
+                routeOk = direct,
             )
         }
         positionJob?.cancel()
@@ -555,7 +516,18 @@ class PlayerEngine private constructor(private val app: Application) {
                 delay(250)
             }
         }
-        evaluate()
+    }
+
+    private fun fxLabel(fx: Enhancer): String {
+        val parts = mutableListOf<String>()
+        if (fx.bandLimit) {
+            fun hz(v: Float) = if (v >= 1000) "${"%.1f".format(v / 1000)}kHz" else "${v.roundToInt()}Hz"
+            parts += "帯域 ${hz(fx.loHz)}–${if (fx.hiHz > 0) hz(fx.hiHz) else "上限まで"}"
+        }
+        if (fx.autoGain) {
+            parts += loudText ?: ("音量 ${"%+.1f".format(fx.gainDb)} dB（連続可変" + (if (_state.value.wholeTrack) "・曲全体を解析中）" else "）"))
+        }
+        return parts.joinToString(" · ")
     }
 
     /** close 前に必要な情報だけ写しておく。 */
@@ -579,200 +551,58 @@ class PlayerEngine private constructor(private val app: Application) {
             try { audioManager.clearPreferredMixerAttributes(mediaAttributes, clearFor) } catch (_: Exception) {}
         }
         requestedMixer = null
-        _state.update {
-            it.copy(
-                playState = PlayState.IDLE, outputMode = "未再生", routedDevice = null,
-                badge = if (it.badgeLevel == BadgeLevel.WARN) it.badge else "停止中",
-                badgeLevel = if (it.badgeLevel == BadgeLevel.WARN) BadgeLevel.WARN else BadgeLevel.NONE,
-            )
-        }
+        _state.update { it.copy(playState = PlayState.IDLE, routedDevice = null) }
     }
 
-    fun setStrictMode(v: Boolean) {
-        _state.update { it.copy(strictMode = v) }
-        prefs.edit().putBoolean("strict", v).apply()
-    }
-    /** 無加工 ⇔ 自動最適化。再生中なら今の位置から切り替えて再開する。 */
-    fun setEnhance(on: Boolean) {
-        if (on == _state.value.enhance) return
-        _state.update { it.copy(enhance = on, fxInfo = null) }
-        prefs.edit().putBoolean("enhance", on).apply()
-        val s = _state.value
-        if (s.playState == PlayState.PLAYING || s.playState == PlayState.PAUSED) playIndex(s.index, s.positionMs)
-    }
+    // ---------- オーディオフォーカス（他のアプリが鳴らし始めたら一時停止）----------
 
-    /** 曲全体のラウドネスを測る（進み具合をバッジに表示）。結果は保存して次回から即時。 */
-    private suspend fun measureWhole(track: Track, fmt: PcmFormat, dur: Long): LoudResult? = try {
-        withContext(Dispatchers.Default) {
-            var last = -1
-            Loudness.measure(ctx, track, fmt, dur) { pr ->
-                ensureActive() // 曲を飛ばしたら分析も止める
-                val pct = (pr * 100).toInt()
-                if (pct != last && pct % 5 == 0) { last = pct; _state.update { it.copy(badge = "音量分析 $pct%") } }
-            }
-        }.also { Loudness.save(ctx, track.uri, dur, it) }
-    } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        addMessage("曲全体の音量分析に失敗（概算に切り替え）: ${e.message}")
-        null
-    }
-
-    /** 再生中に、キューの次の曲を先に分析しておく（曲間で待たないように）。 */
-    private var preJob: Job? = null
-    private fun preAnalyzeNext() {
-        val s = _state.value
-        if (!s.wholeTrack || !(s.normalize || s.enhance)) return
-        val next = s.queue.getOrNull(s.index + 1) ?: return
-        if (next.isRemote) return // ネットワークの曲は通信量が増えるので先読みしない
-        preJob?.cancel()
-        preJob = scope.launch(Dispatchers.Default) {
-            try {
-                val probe = PcmSources.open(ctx, next.uri).use { Probe(it) }
-                val dur = probe.source.durationMs
-                if (Loudness.cached(ctx, next.uri, dur) == null) {
-                    Loudness.save(ctx, next.uri, dur, Loudness.measure(ctx, next, probe.output, dur) { ensureActive() })
+    private var pausedByFocus = false
+    private val focusRequest by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(mediaAttributes)
+            .setOnAudioFocusChangeListener({ change ->
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS -> { pausedByFocus = false; pause() }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                        if (_state.value.playState == PlayState.PLAYING) { pausedByFocus = true; pause() }
+                    AudioManager.AUDIOFOCUS_GAIN -> if (pausedByFocus) { pausedByFocus = false; resume() }
                 }
-            } catch (_: Exception) {
-            }
-        }
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            .build()
     }
 
-    private fun loudLabel(r: LoudResult, g: Float): String {
-        val pk = if (r.peak > 0) "%.1f".format(20 * kotlin.math.log10(r.peak)) else "-∞"
-        return "曲全体 ${"%.1f".format(r.lufs)} LUFS・ピーク $pk dBFS → 補正 ${"%+.1f".format(g)} dB（曲中は一定）"
-    }
-
-    fun setWholeTrack(on: Boolean) {
-        if (on == _state.value.wholeTrack) return
-        _state.update { it.copy(wholeTrack = on) }
-        prefs.edit().putBoolean("wholeTrack", on).apply()
-        val s = _state.value
-        if ((s.normalize || s.enhance) && isActive()) playIndex(s.index, s.positionMs)
-    }
-
-    /** 曲の 20% / 50% / 80% 付近から各 4 秒を先に解析して、帯域・ラウドネス・ピークの概算を出す。 */
-    private fun prescan(track: Track, fmt: PcmFormat, durationMs: Long): Pair<Enhancer, Double> {
-        val fx = Enhancer(fmt.sampleRate, fmt.channels)
-        var peak = 0.0
-        val points = if (durationMs > 20_000) listOf(0.2, 0.5, 0.8) else listOf(0.0)
-        for (pt in points) {
-            try {
-                PcmSources.open(ctx, track.uri, (durationMs * pt).toLong()).use { src ->
-                    val frames = 4096
-                    val buf = ByteArray(frames * fmt.frameBytes)
-                    val f = FloatArray(frames * fmt.channels)
-                    var left = fmt.sampleRate.toLong() * (if (points.size == 1) 12 else 4)
-                    while (left > 0) {
-                        val n = src.read(buf)
-                        if (n <= 0) break
-                        val count = PcmCodec.toFloat(buf, n, fmt, f)
-                        for (i in 0 until count) { val a = kotlin.math.abs(f[i]).toDouble(); if (a > peak) peak = a }
-                        fx.prime(f, count / fmt.channels)
-                        left -= count / fmt.channels
-                    }
-                }
-            } catch (_: Exception) {
-                // 下見に失敗しても再生は続ける（自動最適化は再生中の分析で追従）
-            }
-        }
-        fx.finishPrime()
-        return fx to peak
-    }
-
-    private fun fxLabel(fx: Enhancer): String {
-        fun hz(v: Float) = if (v >= 1000) "${"%.1f".format(v / 1000)}kHz" else "${v.roundToInt()}Hz"
-        val hi = if (fx.hiHz > 0) hz(fx.hiHz) else "上限なし"
-        val g = fx.gainDb.let { (if (it >= 0) "+" else "") + "%.1f".format(it) }
-        return "帯域 ${hz(fx.loHz)} – $hi · 音量補正 $g dB"
-    }
-
-    fun consumeToast() = _state.update { it.copy(toast = null) }
-    fun notify(m: String) = _state.update { it.copy(toast = m) }
-    private fun toast(m: String) = notify(m)
-    fun dismissBanner() = _state.update { it.copy(banner = null) }
-
-    // ---------- 検証状態の判定 ----------
-
-    private fun evaluate() {
-        val reasons = mutableListOf<String>()
-        val device = usb
-        val requested = requestedMixer
-        var b = true
-        if (requested == null) { b = false; reasons += "ビットパーフェクトのミキサー属性が設定されていません。" }
-        else {
-            val rb = device?.let { audioManager.getPreferredMixerAttributes(mediaAttributes, it) }
-            when {
-                rb == null -> { b = false; reasons += "getPreferredMixerAttributes の読み戻しが空です。" }
-                rb.mixerBehavior != AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT -> { b = false; reasons += "読み戻しの動作が BIT_PERFECT ではありません。" }
-                !sameFormat(rb.format, requested.format) -> { b = false; reasons += "読み戻しの形式が要求と異なります。" }
-            }
-        }
-        val routed = player.routedDevice()
-        if (routed == null) { b = false; reasons += "AudioTrack の実際の出力先がまだ確定していません。" }
-        else if (routed.id != device?.id) { b = false; reasons += "AudioTrack の出力先が USB DAC ではありません（id=${routed.id}）。" }
-        val fxOn = _state.value.enhance && enhancer != null
-        if (fxOn) { b = false; reasons += "自動最適化（帯域制限・音量調整）で PCM を加工中。無加工に切り替えるとビットパーフェクトになります。" }
-        val st = _state.value
-        val norm = st.normDb ?: 0f
-        val totalDb = st.volumeDb + norm
-        val attenuated = !fxOn && kotlin.math.abs(totalDb) >= 0.05f
-        if (attenuated) {
-            b = false
-            reasons += "アプリ内音量 ${"%.0f".format(st.volumeDb)} dB" + (if (norm != 0f) "・音量そろえ ${"%+.1f".format(norm)} dB" else "") +
-                " で PCM を加工中。合計 0 dB（音量そろえ OFF・音量 0 dB）でビットパーフェクトになります。"
-        }
-        if (b) reasons += "アプリ・API から確認できる範囲では一致。DAC に届いたデータの一致は外部測定が必要です（C は未到達）。"
-        _state.update {
-            it.copy(
-                verification = if (b) Verification.B else Verification.A,
-                verificationReasons = reasons,
-                badge = when {
-                    fxOn -> "自動最適化"
-                    b -> "BIT-PERFECT"
-                    attenuated && requested != null -> "音量調整 ${"%+.1f".format(totalDb)} dB"
-                    requested == null -> "ミキサー経由"
-                    else -> "未検証"
-                },
-                badgeLevel = when {
-                    fxOn -> BadgeLevel.FX
-                    b -> BadgeLevel.OK
-                    attenuated && requested != null -> BadgeLevel.FX // 意図した加工（経路は BIT_PERFECT）
-                    else -> BadgeLevel.WARN
-                },
-            )
-        }
-    }
+    private fun requestFocus() { audioManager.requestAudioFocus(focusRequest) }
 
     // ---------- 補助 ----------
 
-    private fun shortLabel(s: SourceInfo): String {
-        val khz = s.sampleRate / 1000.0
-        val rate = if (khz % 1.0 == 0.0) "${khz.toInt()}kHz" else "${"%.1f".format(khz)}kHz"
-        return listOfNotNull(s.codec.substringBefore(" /").substringBefore("（"), s.bits?.let { "${it}bit" }, rate).joinToString(" · ")
-    }
-
-    private fun sameFormat(a: AudioFormat, b: AudioFormat) =
-        a.encoding == b.encoding && a.sampleRate == b.sampleRate && a.channelMask == b.channelMask
-
-    private fun readback(device: AudioDeviceInfo) =
-        audioManager.getPreferredMixerAttributes(mediaAttributes, device)?.let(::describeMixer) ?: "設定なし"
-
-    private fun describeMixer(m: AudioMixerAttributes): String {
-        val behavior = when (m.mixerBehavior) {
-            AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT -> "BIT_PERFECT"
-            AudioMixerAttributes.MIXER_BEHAVIOR_DEFAULT -> "DEFAULT"
-            else -> "behavior=${m.mixerBehavior}"
-        }
-        return "${describeAudioFormat(m.format)} [$behavior]"
-    }
+    fun consumeToast() = _state.update { it.copy(toast = null) }
+    fun notify(m: String) = _state.update { it.copy(toast = m) }
+    fun dismissBanner() = _state.update { it.copy(banner = null) }
 
     private fun addMessage(m: String, banner: Boolean = false) =
         _state.update { it.copy(messages = (it.messages + m).takeLast(30), banner = if (banner) m else it.banner) }
 
+    private fun khz(rate: Int): String {
+        val k = rate / 1000.0
+        return if (k % 1.0 == 0.0) "${k.toInt()}kHz" else "${"%.1f".format(k)}kHz"
+    }
+
+    private fun bitsLabel(enc: Int) = when (enc) {
+        AudioFormat.ENCODING_PCM_16BIT -> "16bit"
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> "24bit"
+        AudioFormat.ENCODING_PCM_32BIT -> "32bit"
+        AudioFormat.ENCODING_PCM_FLOAT -> "32bit float"
+        else -> encodingName(enc)
+    }
+
+    private fun shortLabel(s: SourceInfo): String =
+        listOfNotNull(s.codec.substringBefore(" /").substringBefore("（"), s.bits?.let { "${it}bit" }, khz(s.sampleRate)).joinToString(" · ")
+
+    private fun sameFormat(a: AudioFormat, b: AudioFormat) =
+        a.encoding == b.encoding && a.sampleRate == b.sampleRate && a.channelMask == b.channelMask
+
     private fun deviceInfoText() =
         "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）"
-
 }
 
 fun describeAudioFormat(f: AudioFormat): String {

@@ -22,12 +22,17 @@ import kotlin.math.sin
  * 4. 音量：K 特性に近い重み付けのラウドネスを目標値へ寄せ、ピークはリミッターで −0.5 dBFS に抑える。
  * 5. 連続可変：再生中も分析を続け、カット周波数と音量を数秒の時定数で滑らかに追従させる。
  */
-class Enhancer(private val fs: Int, private val ch: Int) {
+class Enhancer(
+    private val fs: Int,
+    private val ch: Int,
+    val bandLimit: Boolean = true,   // false なら帯域フィルターは素通し
+    val autoGain: Boolean = true,    // false なら音量補正は 0 dB 固定
+) {
     companion object {
         const val N = 8192
         private const val HOP = N / 2
         private const val SUB = 256                 // フィルター係数を更新する単位（フレーム）
-        const val TARGET_DB = -18.0                 // 目標ラウドネス（重み付き RMS, dBFS）
+        const val TARGET_LUFS = -18.0               // 目標ラウドネス（曲全体の解析と同じ基準）
         private const val CEIL = 0.944              // リミッターの上限（−0.5 dBFS）
     }
 
@@ -82,8 +87,11 @@ class Enhancer(private val fs: Int, private val ch: Int) {
 
     /** 曲全体で測った補正量に固定する（以後、音量は連続追従しない。帯域だけ追従）。 */
     @Volatile private var fixedGainDb: Double? = null
-    fun fixGain(db: Float) {
-        fixedGainDb = db.toDouble(); tGainDb = db.toDouble(); cGainDb = db.toDouble()
+    /** smooth = true なら現在値から数秒かけて滑らかに移る（再生中に解析が終わったとき）。 */
+    fun fixGain(db: Float, smooth: Boolean = false) {
+        if (!autoGain) return
+        fixedGainDb = db.toDouble(); tGainDb = db.toDouble()
+        if (!smooth) cGainDb = db.toDouble()
         publish()
     }
 
@@ -186,22 +194,27 @@ class Enhancer(private val fs: Int, private val ch: Int) {
         // ラウドネス（K 特性に近い重み付き平均二乗）
         var loud = 0.0
         for (j in 1 until N / 2) loud += spec[j] * kWeight[j]
-        tGainDb = fixedGainDb ?: (TARGET_DB - db(loud)).coerceIn(-12.0, 9.0)
+        // 再生中の概算ラウドネス（BS.1770 と同じ基準に寄せる：チャンネル合計のエネルギー）
+        val estLufs = -0.691 + db(loud * ch)
+        tGainDb = when {
+            !autoGain -> 0.0
+            else -> fixedGainDb ?: (TARGET_LUFS - estLufs).coerceIn(-15.0, 12.0)
+        }
     }
 
     /** SUB フレームごとに現在値を目標へ寄せ、変化があれば係数を作り直す（ジッパーノイズ防止）。 */
     private fun updateFilters() {
         val kf = 1 - exp(-SUB / (fs * 1.5))   // 帯域：時定数 1.5 秒（対数軸で補間）
-        val kg = 1 - exp(-SUB / (fs * 3.0))   // 音量：時定数 3 秒
+        val kg = 1 - exp(-SUB / (fs * 2.5))   // 音量：時定数 2.5 秒（解析完了時の移行もこの速さで滑らかに）
         cLo = exp(ln(cLo) + (ln(tLo) - ln(cLo)) * kf)
         cHi = exp(ln(cHi) + (ln(tHi) - ln(cHi)) * kf)
         cGainDb += (tGainDb - cGainDb) * kg
         if (appliedLo < 0 || kotlin.math.abs(cLo / appliedLo - 1) > 0.002) {
-            for (c in 0 until ch) for (s in 0..1) hp[c][s].highPass(cLo, fs.toDouble(), q4[s])
+            for (c in 0 until ch) for (s in 0..1) if (bandLimit) hp[c][s].highPass(cLo, fs.toDouble(), q4[s]) else hp[c][s].bypass()
             appliedLo = cLo
         }
         if (appliedHi < 0 || kotlin.math.abs(cHi / appliedHi - 1) > 0.002) {
-            val bypass = cHi >= nyq * 0.94
+            val bypass = !bandLimit || cHi >= nyq * 0.94
             for (c in 0 until ch) for (s in 0..1) if (bypass) lp[c][s].bypass() else lp[c][s].lowPass(cHi, fs.toDouble(), q4[s])
             appliedHi = cHi
         }

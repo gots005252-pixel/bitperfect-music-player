@@ -74,7 +74,7 @@ fun MiniPlayer(s: UiState, art: Bitmap?, vm: PlayerEngine, onOpen: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text(t.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(badgeColors(s.badgeLevel).first))
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(routeColors(s.routeOk).first))
                         Spacer(Modifier.width(6.dp))
                         Text(t.displayArtist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -86,12 +86,12 @@ fun MiniPlayer(s: UiState, art: Bitmap?, vm: PlayerEngine, onOpen: () -> Unit) {
     }
 }
 
+/** 出力経路の色：緑 = OS が変換しない（DAC 直結）、黄 = OS ミキサー経由、灰 = 未再生。 */
 @Composable
-private fun badgeColors(level: BadgeLevel): Pair<Color, Color> = when (level) {
-    BadgeLevel.OK -> Color(0xFF2E7D32) to Color(0xFFC8E6C9)
-    BadgeLevel.WARN -> Color(0xFF8D6200) to Color(0xFFFFE0A3)
-    BadgeLevel.FX -> Color(0xFF1E5AA8) to Color(0xFFD6E4FF)
-    BadgeLevel.NONE -> MaterialTheme.colorScheme.outline to MaterialTheme.colorScheme.onSurfaceVariant
+private fun routeColors(ok: Boolean?): Pair<Color, Color> = when (ok) {
+    true -> Color(0xFF2E7D32) to Color(0xFFC8E6C9)
+    false -> Color(0xFF8D6200) to Color(0xFFFFE0A3)
+    null -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 // ---------------------------------------------------------------- 再生画面（全画面）
@@ -151,7 +151,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
         Spacer(Modifier.height(16.dp))
     }
 
-    if (showDetails) ModalBottomSheet(onDismissRequest = { showDetails = false }) { DetailsSheet(s, vm::setStrictMode) }
+    if (showDetails) ModalBottomSheet(onDismissRequest = { showDetails = false }) { DetailsSheet(s) }
     if (showQueue) ModalBottomSheet(onDismissRequest = { showQueue = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         QueueSheet(s, vm)
     }
@@ -180,11 +180,11 @@ private fun ToggleIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, de
     }
 }
 
-/** 「FLAC · 24bit · 96kHz → BIT-PERFECT」の信号経路表示。タップで詳細。 */
+/** 「FLAC · 24bit · 96kHz → DAC 直結 24bit / 96kHz」の出力経路表示。タップで詳細。 */
 @Composable
 private fun SignalBadge(s: UiState, onClick: () -> Unit) {
-    if (s.current == null || s.badge.isEmpty()) return
-    val (bg, fg) = badgeColors(s.badgeLevel).let { (c, f) -> if (s.badgeLevel == BadgeLevel.NONE) MaterialTheme.colorScheme.surfaceVariant to f else c.copy(alpha = 0.85f) to f }
+    if (s.current == null || s.route.isEmpty()) return
+    val (bg, fg) = routeColors(s.routeOk).let { (c, f) -> if (s.routeOk == null) c to f else c.copy(alpha = 0.85f) to f }
     Box(Modifier.fillMaxWidth().padding(horizontal = 28.dp)) {
         Surface(shape = RoundedCornerShape(50), color = bg, modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick)) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -192,7 +192,7 @@ private fun SignalBadge(s: UiState, onClick: () -> Unit) {
                     Text(it, color = fg, style = MaterialTheme.typography.labelLarge)
                     Text("  →  ", color = fg.copy(alpha = 0.7f), style = MaterialTheme.typography.labelLarge)
                 }
-                Text(s.badge, color = fg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(s.route, color = fg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -217,31 +217,28 @@ private fun SeekBar(s: UiState, onSeek: (Long) -> Unit) {
     }
 }
 
-/** 「原音」⇔「自動最適化」の切替、曲間の音量そろえ、推定結果の表示。 */
+/** 音の処理の切替（帯域最適化・音量そろえ・補正方式）と、いまの処理状態。 */
 @Composable
 private fun SoundModeRow(s: UiState, vm: PlayerEngine) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(selected = !s.enhance, onClick = { vm.setEnhance(false) }, label = { Text("原音") })
-        FilterChip(selected = s.enhance, onClick = { vm.setEnhance(true) }, label = { Text("自動最適化") })
-        if (!s.enhance) FilterChip(selected = s.normalize, onClick = { vm.setNormalize(!s.normalize) }, label = { Text("音量をそろえる") })
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(selected = s.bandOpt, onClick = { vm.setBandOpt(!s.bandOpt) }, label = { Text("帯域最適化") })
+        FilterChip(selected = s.normalize, onClick = { vm.setNormalize(!s.normalize) }, label = { Text("音量をそろえる") })
     }
-    if (s.enhance || s.normalize) {
+    if (s.normalize) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("音量補正", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text(if (s.enhance) "連続可変" else "概算") })
-            FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("曲全体で一定") })
+            FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text("連続可変") })
+            FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("解析後は一定") })
         }
     }
-    val text = when {
-        s.wholeTrack && s.loudInfo != null && s.enhance -> (s.fxInfo?.substringBefore(" · 音量補正") ?: "帯域 分析中") + "\n" + s.loudInfo
-        s.wholeTrack && s.loudInfo != null -> s.loudInfo
-        s.enhance -> s.fxInfo ?: "曲を分析して、音が入っていない帯域を除去・音量をそろえます。"
-        s.normalize -> s.normDb?.let { "曲間の音量そろえ：${"%+.1f".format(it)} dB（概算。0 dB 以外はビットパーフェクトではありません）" } ?: "曲間の音量そろえ：分析中"
-        else -> "音源のデータをそのまま DAC へ（音量 0 dB ならビットパーフェクト）。"
-    }
     Text(
-        text, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall,
-        color = if (s.enhance || s.normalize) Color(0xFF6EA8FE) else MaterialTheme.colorScheme.onSurfaceVariant,
+        when {
+            !s.processing -> "処理なし（音源のデータをそのまま出力）"
+            s.fxInfo != null -> s.fxInfo
+            else -> "解析中…"
+        },
+        Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall,
+        color = if (s.processing) Color(0xFF6EA8FE) else MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
@@ -265,8 +262,8 @@ private fun VolumeRow(db: Float, onChange: (Float) -> Unit) {
         )
     }
     Text(
-        if (db >= 0f) "0 dB：アプリでは音量を変えません。音量は DAC 側で調整します。"
-        else "アプリで音量を下げています（この間はビットパーフェクトではありません）。",
+        if (db >= 0f) "0 dB：アプリでは音量を下げません（DAC 側の音量で調整）。"
+        else "アプリ内で音量を下げています。DAC の最小音量でも大きい場合に使います。",
         Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
@@ -297,48 +294,32 @@ private fun QueueSheet(s: UiState, vm: PlayerEngine) {
 // ---------------------------------------------------------------- 詳細シート（検証用の技術情報）
 
 @Composable
-private fun DetailsSheet(s: UiState, onStrict: (Boolean) -> Unit) {
+private fun DetailsSheet(s: UiState) {
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
-            Text("出力の詳細", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("再生の詳細", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(s.deviceInfo, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
-            Section("ビットパーフェクト検証", "B でも「OS が加工しないと約束した」段階。本当の一致は C（外部測定）で確認します。") {
-                Text(s.verification.label, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text(s.verification.detail, style = MaterialTheme.typography.bodySmall)
-                s.verificationReasons.forEach { Text("・$it", style = MaterialTheme.typography.bodySmall) }
-                Text("C. 実測確認：アプリ単体では判定できません（DAC の S/PDIF 出力等を PC で録って比較）", style = MaterialTheme.typography.bodySmall)
+            Section("出力経路", "DAC 直結：OS のミキサー（リサンプル・音量処理・他アプリとの混合）を通さずに DAC へ送る経路。") {
+                Item("経路", if (s.routeOk == true) "${s.route}（OS による変換なし）" else s.route.ifEmpty { "—" })
+                Item("DAC へ送る形式", s.outputFormat ?: "—")
+                Item("実際の出力先", s.routedDevice ?: "—")
             }
         }
         item {
-            Section("設定", null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("厳密モード", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                    Switch(checked = s.strictMode, onCheckedChange = onStrict)
-                }
-                Text("ON：ビットパーフェクトを要求できない曲は再生しない。OFF：OS のミキサー経由で再生（リサンプル・音量処理が入りうる）。", style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        item {
-            Section("音源", "デコーダー：圧縮音声を PCM（非圧縮の数値列）に戻す部品。") {
+            Section("音源", null) {
                 Item("ファイルの形式", s.sourceFormat ?: "—")
                 Item("デコーダー", s.decoder ?: "—")
-                Item("デコーダー出力のPCM形式", s.decodedFormat ?: "—")
-                Item("アプリ内の形式変換", s.conversion ?: "なし")
-                Item("音量補正の方式", if (s.wholeTrack) "曲全体で一定（BS.1770 統合ラウドネス、目標 −18 LUFS）" + (s.loudInfo?.let { "\n$it" } ?: "") else if (s.enhance) "連続可変" else "概算（3 か所の下見）")
-                Item("サウンド処理", if (s.enhance) "自動最適化：${s.fxInfo ?: "分析中"}（4次バターワースで帯域外を除去、ラウドネス −18 dB 目標、リミッター −0.5 dBFS）" else if (s.normalize) "原音＋音量そろえ（${s.normDb?.let { "%+.1f dB".format(it) } ?: "分析中"}）" else "原音（無加工）")
-                Item("アプリ内音量", if (s.volumeDb >= 0f) "0 dB（無加工）" else "${s.volumeDb.roundToInt()} dB（PCM を加工）")
+                Item("デコード後の形式", s.decodedFormat ?: "—")
             }
         }
         item {
-            Section("出力", "ミキサー：複数アプリの音を混ぜる OS の仕組み。混ぜる時に変換や音量処理が入りうる。") {
-                Item("出力モード", s.outputMode)
-                Item("アプリが要求した形式", s.requestedFormat ?: "—")
-                Item("設定要求の結果", s.requestResult ?: "—")
-                Item("API の読み戻し", s.apiReadback ?: "—")
-                Item("AudioTrack の形式", s.trackFormat ?: "—")
-                Item("実際の出力先", s.routedDevice ?: "—")
+            Section("アプリ内の処理", "処理は 64bit 浮動小数点で行い、DAC へは 24bit 以上で送ります（16bit 経路のみの場合はディザ付き）。") {
+                Item("帯域最適化", if (s.bandOpt) "ON：音の入っていない超低域・高域を 4 次フィルターで除去" else "OFF")
+                Item("音量そろえ", if (!s.normalize) "OFF" else if (s.wholeTrack) "ON：再生開始は連続可変 → 曲全体の解析（ITU-R BS.1770、目標 −18 LUFS）が終わると滑らかに一定へ" else "ON：連続可変（数秒単位で追従）")
+                Item("状態", s.fxInfo ?: if (s.processing) "—" else "処理なし")
+                Item("アプリ内音量", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")
             }
         }
         item {
@@ -346,9 +327,9 @@ private fun DetailsSheet(s: UiState, onStrict: (Boolean) -> Unit) {
                 Text(s.usbDevice ?: "未接続", style = MaterialTheme.typography.bodyMedium)
                 if (s.usbDevice != null) {
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Text("端末が報告するミキサー属性", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    if (s.supportedMixer.isEmpty()) Text("なし", style = MaterialTheme.typography.bodySmall)
-                    s.supportedMixer.forEach { Text("・$it", style = MaterialTheme.typography.bodySmall) }
+                    Text("OS を通さずに出せる形式", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    if (s.dacFormats.isEmpty()) Text("なし（OS ミキサー経由のみ）", style = MaterialTheme.typography.bodySmall)
+                    s.dacFormats.forEach { Text("・$it", style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }

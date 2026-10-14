@@ -21,7 +21,7 @@ import kotlin.concurrent.thread
  * ・ファイルは加工せずそのまま送る（Range 指定に対応＝アンプ側でシーク可能）
  */
 object LocalServer {
-    private class Entry(val uri: Uri, val mime: String, val features: String, val pcm: Boolean = false, val startMs: Long = 0, val durationMs: Long = 0)
+    private class Entry(val uri: Uri, val mime: String, val features: String, val pcm: Boolean = false, val startMs: Long = 0, val durationMs: Long = 0, val remote: Boolean = false)
 
     /** 動作記録（アンプからの要求と応答）。再生画面の Log に出す。 */
     @Volatile var log: (String) -> Unit = {}
@@ -59,6 +59,64 @@ object LocalServer {
         return "http://$ip:${s.localPort}/m/$token.wav"
     }
 
+    /**
+     * インターネット上の音声（ポッドキャスト等）をアンプへ中継する URL。
+     * 古いアンプは https や配信元の多段リダイレクトに対応しないことが多いため、アプリが取りに行って LAN 内の http で渡す。
+     */
+    @Synchronized
+    fun urlForRemote(ctx: Context, url: String, f: CastFormat, ext: String): String {
+        appCtx = ctx.applicationContext
+        val ip = wifiAddress() ?: throw IOException("Not connected to Wi-Fi")
+        val s = socket ?: ServerSocket(0).also { socket = it; acceptLoop(it) }
+        if (files.size > 50) files.clear()
+        val token = ByteArray(12).also(rnd::nextBytes).joinToString("") { "%02x".format(it) }
+        files[token] = Entry(Uri.parse(url), f.mime, f.dlnaFeatures, remote = true)
+        return "http://$ip:${s.localPort}/m/$token.${ext.lowercase().ifEmpty { "mp3" }}"
+    }
+
+    /** 配信元へ接続（リダイレクトは http⇔https をまたいでも 6 回までたどる）。range は "bytes=…"。 */
+    fun openRemote(url0: String, range: String?): java.net.HttpURLConnection {
+        var url = url0
+        repeat(7) {
+            Lan.require(url)
+            val c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 8000; readTimeout = 20000; instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "TokanPlayer/1.0 (Android; podcast)")
+                if (range != null) setRequestProperty("Range", range)
+            }
+            when (c.responseCode) {
+                301, 302, 303, 307, 308 -> {
+                    val next = java.net.URL(java.net.URL(url), c.getHeaderField("Location") ?: throw IOException("Redirect without location")).toString()
+                    if (url.startsWith("http://") || url0.startsWith("http://")) Lan.allowPublicHttp(next)
+                    c.disconnect(); url = next
+                }
+                else -> return c
+            }
+        }
+        throw IOException("Too many redirects")
+    }
+
+    private fun serveRemote(out: OutputStream, method: String, e: Entry, range: String?) {
+        val c = openRemote(e.uri.toString(), range)
+        try {
+            val code = c.responseCode
+            if (code !in 200..299) { log("→ source returned HTTP $code"); return status(out, "502 Bad Gateway") }
+            val len = c.getHeaderField("Content-Length")
+            val cr = c.getHeaderField("Content-Range")
+            val head = StringBuilder(if (code == 206) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+            head.append("Content-Type: ${e.mime}\r\n")
+            if (len != null) head.append("Content-Length: $len\r\n")
+            if (cr != null) head.append("Content-Range: $cr\r\n")
+            if (c.getHeaderField("Accept-Ranges") == "bytes" || code == 206) head.append("Accept-Ranges: bytes\r\n")
+            head.append("transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: ${e.features}\r\nConnection: close\r\n\r\n")
+            out.write(head.toString().toByteArray())
+            log("→ $code relayed from ${c.url.host}${len?.let { ", $it bytes" } ?: ""}")
+            if (method == "HEAD") return out.flush()
+            c.inputStream.use { it.copyTo(out, 64 * 1024) }
+            out.flush()
+        } finally { c.disconnect() }
+    }
+
     private fun wifiAddress(): String? = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         .filter { it.isUp && !it.isLoopback }
         .sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
@@ -94,6 +152,7 @@ object LocalServer {
         log("Amp requested $method ${path.substringAfterLast('.')}${rangeHdr?.let { " ($it)" } ?: ""} from ${c.inetAddress.hostAddress}")
         if ((method != "GET" && method != "HEAD") || e == null) { log("→ 404 (unknown file)"); return status(out, "404 Not Found") }
         if (e.pcm) return servePcm(out, method, e)
+        if (e.remote) return serveRemote(out, method, e, rangeHdr?.let { if (it.startsWith("bytes", true)) it else null })
         val afd = try { appCtx.contentResolver.openAssetFileDescriptor(e.uri, "r") } catch (x: Exception) { log("→ cannot open file: ${x.message}"); null }
             ?: return status(out, "404 Not Found")
         afd.use {

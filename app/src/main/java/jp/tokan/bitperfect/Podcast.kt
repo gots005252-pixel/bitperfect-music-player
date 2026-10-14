@@ -5,6 +5,9 @@ import android.net.Uri
 import android.util.Xml
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
@@ -44,10 +47,34 @@ object Podcasts {
     private var file: File? = null
     private var posPrefs: android.content.SharedPreferences? = null
 
+    /** ランキング・検索の対象にできる国・地域（Apple Podcasts の提供国の主なもの）。 */
+    val regions = listOf(
+        "us", "gb", "ca", "au", "nz", "ie", "in", "za", "ng", "ke",
+        "de", "fr", "es", "it", "nl", "be", "ch", "at", "se", "no", "dk", "fi", "pl", "pt", "cz", "gr",
+        "br", "mx", "ar", "cl", "co", "pe",
+        "jp", "kr", "tw", "hk", "sg", "ph", "id", "th", "vn", "my",
+        "ae", "sa", "tr", "il", "eg",
+    )
+
+    /** 選んでいる国・地域（既定は端末の地域。一覧になければ us）。 */
+    var region by mutableStateOf("us")
+        private set
+    private var settings: android.content.SharedPreferences? = null
+
+    fun setRegion(cc: String) { region = cc; settings?.edit()?.putString("region", cc)?.apply() }
+
+    /** 国旗の絵文字（地域コード 2 文字から）。 */
+    fun flag(cc: String): String = cc.uppercase().map { String(Character.toChars(0x1F1E6 + (it - 'A'))) }.joinToString("")
+
+    fun regionName(cc: String): String = Locale("", cc.uppercase()).getDisplayCountry(Locale.ENGLISH)
+
     fun init(ctx: Context) {
         if (file != null) return
         file = File(ctx.filesDir, "podcasts.json")
         posPrefs = ctx.getSharedPreferences("podcastPos", Context.MODE_PRIVATE)
+        settings = ctx.getSharedPreferences("podcastSettings", Context.MODE_PRIVATE)
+        region = settings?.getString("region", null)
+            ?: Locale.getDefault().country.lowercase().takeIf { it in regions } ?: "us"
         try {
             val a = JSONArray(file!!.readText())
             for (i in 0 until a.length()) a.getJSONObject(i).let {
@@ -89,7 +116,7 @@ object Podcasts {
     // ---- 検索・フィード ----
 
     /** 端末の地域（例 jp / us）。番組検索・ランキングの対象国。 */
-    fun country(): String = Locale.getDefault().country.lowercase().takeIf { it.length == 2 } ?: "us"
+    fun country(): String = region
 
     /** iTunes の検索・照会結果 1 件 → 番組（フィード URL が無いものは除く）。 */
     private fun showOf(o: JSONObject): PodcastShow? {
@@ -106,15 +133,15 @@ object Podcasts {
         return (0 until r.length()).mapNotNull { showOf(r.getJSONObject(it)) }
     }
 
-    @Volatile private var chartCache: Pair<Long, List<PodcastShow>>? = null
+    private val chartCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<PodcastShow>>>()
 
     /**
      * 人気ランキング（Apple の公開ランキング → iTunes 照会でフィード URL とジャンルを補う）。30 分キャッシュ。
      * 通信スレッドから呼ぶ。
      */
-    fun topCharts(): List<PodcastShow> {
-        chartCache?.let { (t, v) -> if (System.currentTimeMillis() - t < 30 * 60_000) return v }
-        val cc = country()
+    fun topCharts(cc0: String = region): List<PodcastShow> {
+        val cc = cc0
+        chartCache[cc]?.let { (t, v) -> if (System.currentTimeMillis() - t < 30 * 60_000) return v }
         val feed = JSONObject(String(get("https://rss.marketingtools.apple.com/api/v2/$cc/podcasts/top/100/podcasts.json"), Charsets.UTF_8))
             .getJSONObject("feed").optJSONArray("results") ?: JSONArray()
         val ids = (0 until feed.length()).map { feed.getJSONObject(it).getString("id") }
@@ -125,7 +152,7 @@ object Podcasts {
             for (i in 0 until r.length()) r.getJSONObject(i).let { o -> showOf(o)?.let { byId[o.optString("collectionId")] = it } }
         }
         val list = ids.mapNotNull { byId[it] }
-        chartCache = System.currentTimeMillis() to list
+        chartCache[cc] = System.currentTimeMillis() to list
         return list
     }
 

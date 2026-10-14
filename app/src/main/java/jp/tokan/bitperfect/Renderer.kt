@@ -25,9 +25,13 @@ object Renderers {
     private const val RC = "urn:schemas-upnp-org:service:RenderingControl:1"
     private const val CM = "urn:schemas-upnp-org:service:ConnectionManager:1"
 
-    /** SSDP で MediaRenderer を探す。 */
-    fun discover(timeoutMs: Int = 3000): List<DlnaRenderer> {
+    /**
+     * SSDP で MediaRenderer を探す。応答が来たものから並行して機器情報を読み、見つかった順に onFound で知らせる。
+     */
+    fun discover(timeoutMs: Int = 2500, onFound: (DlnaRenderer) -> Unit = {}): List<DlnaRenderer> {
         val locations = LinkedHashSet<String>()
+        val found = java.util.Collections.synchronizedList(ArrayList<DlnaRenderer>())
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
         DatagramSocket().use { sock ->
             sock.soTimeout = 400
             val group = InetAddress.getByName("239.255.255.250")
@@ -40,15 +44,23 @@ object Renderers {
             while (System.currentTimeMillis() < end) {
                 val pkt = DatagramPacket(buf, buf.size)
                 try { sock.receive(pkt) } catch (_: SocketTimeoutException) { continue }
-                String(pkt.data, 0, pkt.length).lineSequence()
+                val loc = String(pkt.data, 0, pkt.length).lineSequence()
                     .firstOrNull { it.startsWith("LOCATION:", true) }
-                    ?.substringAfter(':')?.trim()?.let { locations += it }
+                    ?.substringAfter(':')?.trim() ?: continue
+                if (locations.add(loc)) pool.execute {
+                    runCatching { describe(loc) }.getOrNull()?.let { r ->
+                        synchronized(found) { if (found.none { it.avTransport == r.avTransport }) { found += r; onFound(r) } }
+                    }
+                }
             }
         }
-        return locations.mapNotNull { runCatching { describe(it) }.getOrNull() }.distinctBy { it.avTransport }
+        pool.shutdown()
+        pool.awaitTermination(4, java.util.concurrent.TimeUnit.SECONDS)
+        return found.toList()
     }
 
-    private fun describe(location: String): DlnaRenderer? {
+    /** 機器説明 XML の URL から直接読む（前回使ったアンプをすぐ一覧に出すため）。 */
+    fun describe(location: String): DlnaRenderer? {
         var name: String? = null; var urlBase: String? = null
         var avt: String? = null; var rc: String? = null; var cm: String? = null
         var svcType: String? = null; var svcControl: String? = null
@@ -93,10 +105,15 @@ object Renderers {
     }
 
     /** アンプが受け付ける形式の一覧（GetProtocolInfo の Sink）。取れなければ空。 */
+    private val sinkCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
     fun sinkProtocols(r: DlnaRenderer): List<String> {
+        sinkCache[r.avTransport]?.let { return it }
         val c = r.connMgr ?: return emptyList()
         val x = soap(c, CM, "GetProtocolInfo", "")
-        return (value(x, "Sink") ?: "").replace("&amp;", "&").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val l = (value(x, "Sink") ?: "").replace("&amp;", "&").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (l.isNotEmpty()) sinkCache[r.avTransport] = l
+        return l
     }
 
     // 同じ形式の別表記（古い DLNA 機器は特定の表記しか受け付けないことがある）

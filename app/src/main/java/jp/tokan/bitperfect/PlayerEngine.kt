@@ -166,6 +166,7 @@ class PlayerEngine private constructor(private val app: Application) {
         applyVolume()
         Loudness.deleteOldStore(ctx)
         Podcasts.init(ctx)
+        discoverRenderers() // 再生機器（AV アンプ等）を起動時に裏で探しておく
         monitor.start()
     }
 
@@ -656,12 +657,20 @@ class PlayerEngine private constructor(private val app: Application) {
 
     // ---------- AV アンプ等（DLNA レンダラー）への送出 ----------
 
+    /** 再生機器を探す。見つかったものから順に一覧へ足す（前回のアンプはすぐ出る）。 */
     fun discoverRenderers() {
         if (_state.value.castSearching) return
         _state.update { it.copy(castSearching = true) }
+        val add = { r: DlnaRenderer ->
+            scope.launch { _state.update { s -> if (s.renderers.any { it.avTransport == r.avTransport }) s else s.copy(renderers = s.renderers + r) } }
+            Unit
+        }
+        scope.launch(Dispatchers.IO) {
+            prefs.getString("castLocation", null)?.let { loc -> runCatching { Renderers.describe(loc) }.getOrNull()?.let(add) }
+        }
         scope.launch {
-            val found = withContext(Dispatchers.IO) { runCatching { Renderers.discover() }.getOrDefault(emptyList()) }
-            _state.update { it.copy(renderers = found, castSearching = false, castSearched = true) }
+            withContext(Dispatchers.IO) { runCatching { Renderers.discover(onFound = add) } }
+            _state.update { it.copy(castSearching = false, castSearched = true) }
         }
     }
 
@@ -672,6 +681,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val wasActive = isActive()
         stop()
         renderer = r
+        r?.let { prefs.edit().putString("castLocation", it.location).apply() }
         _state.update { it.copy(castName = r?.name) }
         if (wasActive && s.current != null) playIndex(s.index, s.positionMs)
     }
@@ -682,8 +692,10 @@ class PlayerEngine private constructor(private val app: Application) {
         val mime = withContext(castIo) {
             runCatching {
                 // 形式はファイルの中身で判定（Android の登録情報や拡張子は誤っていることがある）
-                val head = if (track.isRemote) null else runCatching {
-                    ctx.contentResolver.openInputStream(track.uri)?.use { inp -> ByteArray(64).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } }
+                val head = runCatching {
+                    if (track.isRemote) LocalServer.openRemote(track.uri.toString(), "bytes=0-63").let { c ->
+                        try { c.inputStream.use { inp -> ByteArray(64).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } } } finally { c.disconnect() }
+                    } else ctx.contentResolver.openInputStream(track.uri)?.use { inp -> ByteArray(64).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } }
                 }.getOrNull()
                 val m = head?.let(Renderers::sniffMime) ?: Renderers.mimeOf(track, if (track.isRemote) null else ctx.contentResolver.getType(track.uri))
                 // アンプが受け付ける形式の表記に合わせる（古い機器は表記違いを拒否する）
@@ -709,14 +721,20 @@ class PlayerEngine private constructor(private val app: Application) {
                         val dur = track.durationMs.takeIf { it > 0 } ?: PcmSources.open(ctx, track.uri).use { it.source.durationMs }
                         LocalServer.urlForPcm(ctx, track.uri, ff, startMs, dur)
                     }
+                    // ポッドキャスト等（https・配信元の多段リダイレクト）はアプリが中継して LAN 内の http で渡す。
+                    // 家庭内の DLNA サーバーの曲はアンプに直接取りに行ってもらう
+                    track.isRemote && (track.podcast || track.uri.scheme == "https") ->
+                        LocalServer.urlForRemote(ctx, track.uri.toString(), ff, track.uri.lastPathSegment?.substringAfterLast('.', "")?.take(4) ?: "")
                     track.isRemote -> track.uri.toString()
                     else -> LocalServer.urlFor(ctx, track.uri, ff, track.ext)
                 }
-                runCatching { Renderers.stop(r) }
+                if (runCatching { Renderers.state(r) }.getOrNull().let { it == "PLAYING" || it == "PAUSED_PLAYBACK" }) runCatching { Renderers.stop(r) }
                 Renderers.setUri(r, url, track, ff)
-                // 受け付けて準備が終わる（TRANSITIONING が抜ける）のを待ってから再生
-                for (i in 0 until 12) { if (runCatching { Renderers.state(r) }.getOrNull() != "TRANSITIONING") break; Thread.sleep(250) }
-                Renderers.play(r)
+                // すぐ再生を指示（多くの機器はこのまま読み込みを始める）。準備中で断られたときだけ待って再指示
+                if (runCatching { Renderers.play(r) }.isFailure) {
+                    for (i in 0 until 16) { if (runCatching { Renderers.state(r) }.getOrNull() != "TRANSITIONING") break; Thread.sleep(250) }
+                    Renderers.play(r)
+                }
                 ff.mime
             }
         }.getOrElse { e ->

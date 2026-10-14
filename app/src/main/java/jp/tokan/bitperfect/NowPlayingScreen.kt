@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -240,40 +241,39 @@ private fun SoundSheet(s: UiState, vm: PlayerEngine) {
     }
 }
 
-/** Sound processing switches (shared by the Sound sheet and Settings). */
+/** Sound processing switches (shared by the Sound sheet and Settings). Long explanations live behind ⓘ. */
 @Composable
 fun SoundSettings(s: UiState, vm: PlayerEngine) {
     Column(Modifier.fillMaxWidth()) {
-        SettingSwitch("Volume leveling", "Evens out loudness between tracks (−14 LUFS, same as major streaming services)", s.normalize, vm::setNormalize)
-        if (s.normalize) {
-            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("Per track (recommended)") })
-                FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text("Adaptive") })
-            }
+        SwitchRow(
+            Icons.Level, "Volume leveling", if (!s.normalize) "Off" else if (s.wholeTrack) "Per track" else "Adaptive", s.normalize,
+            info = "Volume leveling" to "Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).\n\n" +
+                "Per track: starts adaptive, then glides to one fixed gain for the whole track once it has been analyzed (ITU-R BS.1770).\n" +
+                "Adaptive: keeps following the loudness over a few seconds.",
+            onChange = vm::setNormalize,
+        )
+        if (s.normalize) Row(Modifier.fillMaxWidth().padding(start = 70.dp, end = 16.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("Per track") })
+            FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text("Adaptive") })
         }
-        SettingSwitch("Band optimization", "Removes empty sub-bass and ultrasonic bands from each track", s.bandOpt, vm::setBandOpt)
-        SettingSwitch("Crossfeed", "Softens extreme stereo separation on headphones for a more speaker-like image", s.crossfeed, vm::setCrossfeed)
-        HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-        Text(
-            "Loudness compensation is always on: when you lower the in-app volume, it restores the bass your ears lose at low levels.",
-            Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        SwitchRow(
+            Icons.Band, "Band optimization", null, s.bandOpt,
+            info = "Band optimization" to "Analyzes each track and removes the empty sub-bass and ultrasonic ranges with 4th-order filters, so the amplifier and headphones spend nothing on bands that carry no music.",
+            onChange = vm::setBandOpt,
+        )
+        SwitchRow(
+            Icons.Headphones, "Crossfeed", null, s.crossfeed,
+            info = "Crossfeed" to "For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.",
+            onChange = vm::setCrossfeed,
+        )
+        SettingRow(
+            Icons.Loud, "Loudness compensation", "Always on", active = s.volumeDb < 0f,
+            info = "Loudness compensation" to "Our ears lose bass at low volume. When you lower the in-app volume, bass (below 180 Hz) and a little treble are raised to about 70% of the ISO 226 equal-loudness correction. Inactive at max volume.",
         )
         if (!s.fxInfo.isNullOrEmpty()) Text(
-            "Now: ${s.fxInfo}", Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+            s.fxInfo, Modifier.padding(start = 70.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
         )
-    }
-}
-
-@Composable
-private fun SettingSwitch(title: String, desc: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { onChange(!on) }.padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = on, onCheckedChange = onChange)
     }
 }
 
@@ -373,38 +373,27 @@ private fun DetailsSheet(s: UiState) {
 
 // ---------------------------------------------------------------- 出力先の選択（このスマホ / AV アンプ等）
 
-/** Output picker: this phone (USB DAC / Bluetooth / speaker) or a network renderer such as an AV amplifier. */
+/** Output picker: this phone (USB DAC / Bluetooth / speaker) or a network player such as an AV amplifier. */
 @Composable
 fun OutputPicker(s: UiState, vm: PlayerEngine, onPicked: () -> Unit = {}) {
-    LaunchedEffect(Unit) { if (!s.castSearched) vm.discoverRenderers() }
+    LaunchedEffect(Unit) { if (!s.castSearched && !s.castSearching) vm.discoverRenderers() }
     Column(Modifier.fillMaxWidth()) {
-        OutputRow("This phone", s.usbName ?: "Phone speaker / no device connected", selected = s.castName == null) { vm.selectRenderer(null); onPicked() }
+        SettingRow(Icons.Phone, "This phone", s.usbName ?: "Speaker", active = s.castName == null, onClick = { vm.selectRenderer(null); onPicked() }) {
+            if (s.castName == null) Check()
+        }
         s.renderers.forEach { r ->
-            OutputRow(r.name, "Network player (DLNA) · receives the original file", selected = s.castName == r.name) { vm.selectRenderer(r); onPicked() }
+            SettingRow(Icons.Speaker, r.name, "Network player", active = s.castName == r.name, onClick = { vm.selectRenderer(r); onPicked() }) {
+                if (s.castName == r.name) Check()
+            }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                when {
-                    s.castSearching -> "Looking for AV amps and network players on this Wi-Fi…"
-                    s.castSearched && s.renderers.isEmpty() -> "No network players found. Turn the amp on (or enable network standby) and check it’s on the same Wi-Fi."
-                    else -> "AV amps and network players on the same Wi-Fi"
-                },
-                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (!s.castSearching) TextButton(onClick = vm::discoverRenderers) { Text("Scan") }
-        }
+        SettingRow(
+            Icons.Wifi, if (s.castSearching) "Searching…" else "Find network players", null, active = false,
+            info = "Network players" to "AV amplifiers and network players (DLNA / UPnP) on the same Wi-Fi. The amp receives the original file and decodes it itself. " +
+                "If yours doesn’t appear, turn it on or enable “network standby”, and check it is on the same Wi-Fi.",
+            onClick = { if (!s.castSearching) vm.discoverRenderers() },
+        ) { if (s.castSearching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
     }
 }
 
 @Composable
-private fun OutputRow(title: String, sub: String, selected: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Speaker, null, tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = if (selected) MaterialTheme.colorScheme.primary else Color.Unspecified, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
-    }
-}
+private fun Check() = Text("✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)

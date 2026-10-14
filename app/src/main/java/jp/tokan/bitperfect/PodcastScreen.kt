@@ -15,6 +15,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -56,89 +64,140 @@ import java.text.DateFormat
 import java.util.Date
 
 /**
- * Podcasts home: search (with suggestions while typing), subscribed shows, and top charts by genre.
+ * Podcasts home: your shows and top charts as artwork tiles, a region picker (flags), and search behind the 🔍 icon.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PodcastHome(nav: LibNav, state: LazyListState) {
+    var searching by rememberSaveable { mutableStateOf(false) }
     var q by rememberSaveable { mutableStateOf("") }
     var submitted by rememberSaveable { mutableStateOf("") }          // query of the full result list ("" = none)
     var suggestions by remember { mutableStateOf<List<PodcastShow>>(emptyList()) }
     var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    var regionSheet by remember { mutableStateOf(false) }
+    val region = Podcasts.region
     val focus = LocalFocusManager.current
+    val focusReq = remember { FocusRequester() }
 
-    // Suggestions while typing (debounced)
-    LaunchedEffect(q) {
+    LaunchedEffect(q, region) {
         if (q.trim().length < 2 || q.trim() == submitted) { suggestions = emptyList(); return@LaunchedEffect }
         delay(350)
         suggestions = withContext(Dispatchers.IO) { runCatching { Podcasts.search(q, 8) }.getOrDefault(emptyList()) }
     }
-    val results by produceState<Result<List<PodcastShow>>?>(null, submitted) {
-        value = if (submitted.isBlank()) null else withContext(Dispatchers.IO) { runCatching { Podcasts.search(submitted) } }
+    val results by produceState<Result<List<PodcastShow>>?>(null, submitted, region) {
+        value = null
+        if (submitted.isNotBlank()) value = withContext(Dispatchers.IO) { runCatching { Podcasts.search(submitted) } }
     }
-    val charts by produceState<Result<List<PodcastShow>>?>(null) {
-        value = withContext(Dispatchers.IO) { runCatching { Podcasts.topCharts() } }
+    val charts by produceState<Result<List<PodcastShow>>?>(null, region) {
+        value = null
+        value = withContext(Dispatchers.IO) { runCatching { Podcasts.topCharts(region) } }
     }
+    LaunchedEffect(region) { genre = null }
+    LaunchedEffect(searching) { if (searching) runCatching { focusReq.requestFocus() } }
     val submit = { if (q.isNotBlank()) { submitted = q.trim(); suggestions = emptyList(); focus.clearFocus() } }
+    val closeSearch = { searching = false; q = ""; submitted = ""; suggestions = emptyList(); focus.clearFocus() }
 
     LazyColumn(state = state, contentPadding = PaddingValues(bottom = 16.dp)) {
-        item { ScreenTitle("Podcasts") }
         item {
-            OutlinedTextField(
-                q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                placeholder = { Text("Search shows") }, singleLine = true,
-                leadingIcon = { Icon(Icons.Search, null) },
-                trailingIcon = {
-                    if (q.isNotEmpty()) IconButton(onClick = { q = ""; submitted = ""; suggestions = emptyList() }) { Icon(Icons.Close, "Clear") }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submit() }),
-                shape = MaterialTheme.shapes.extraLarge,
-            )
-        }
-        // Suggestions dropdown
-        if (suggestions.isNotEmpty()) {
-            items(suggestions, key = { "g" + it.feedUrl }) { show -> ShowRow(show, nav, compact = true) }
-            item {
-                TextButton(onClick = { submit() }, Modifier.padding(start = 8.dp)) { Text("See all results for “${q.trim()}”") }
+            if (!searching) ScreenTitle("Podcasts") {
+                TextButton(onClick = { regionSheet = true }) { Text("${Podcasts.flag(region)}  ${region.uppercase()}") }
+                IconButton(onClick = { searching = true }) { Icon(Icons.Search, "Search") }
+            } else Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = closeSearch) { Icon(Icons.Back, "Close search") }
+                OutlinedTextField(
+                    q, { q = it }, Modifier.weight(1f).focusRequester(focusReq),
+                    placeholder = { Text("Search podcasts") }, singleLine = true,
+                    trailingIcon = { if (q.isNotEmpty()) IconButton(onClick = { q = ""; submitted = "" }) { Icon(Icons.Close, "Clear") } },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submit() }),
+                    shape = MaterialTheme.shapes.extraLarge,
+                )
             }
-            return@LazyColumn
         }
-        // Full search results
-        if (submitted.isNotBlank()) {
-            item { SectionLabel("Results for “$submitted”") }
-            val r = results
-            when {
-                r == null -> item { Loading() }
-                r.isFailure -> item { Hint("Search failed: ${r.exceptionOrNull()?.message}. Check your connection.") }
-                r.getOrThrow().isEmpty() -> item { Hint("No shows found.") }
-                else -> items(r.getOrThrow(), key = { "r" + it.feedUrl }) { show -> ShowRow(show, nav) }
+        if (searching) {
+            if (suggestions.isNotEmpty()) {
+                items(suggestions, key = { "g" + it.feedUrl }) { show -> ShowRow(show, nav, compact = true) }
+                item { TextButton(onClick = { submit() }, Modifier.padding(start = 8.dp)) { Text("All results") } }
+            } else if (submitted.isNotBlank()) {
+                val r = results
+                when {
+                    r == null -> item { Loading() }
+                    r.isFailure -> item { Hint("⚠ ${r.exceptionOrNull()?.message}") }
+                    r.getOrThrow().isEmpty() -> item { Hint("No results") }
+                    else -> items(r.getOrThrow(), key = { "r" + it.feedUrl }) { show -> ShowRow(show, nav) }
+                }
             }
             return@LazyColumn
         }
         // Your shows
         if (Podcasts.subs.isNotEmpty()) {
-            item { SectionLabel("Your shows") }
-            items(Podcasts.subs.toList(), key = { "p" + it.feedUrl }) { show -> ShowRow(show, nav) }
+            item { GroupLabel("Your shows") }
+            item {
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(Podcasts.subs.toList(), key = { "p" + it.feedUrl }) { show -> ArtTile(show, nav, Modifier.width(112.dp)) }
+                }
+            }
         }
         // Top charts
-        item { SectionLabel("Top charts") }
+        item { GroupLabel("Top in ${Podcasts.regionName(region)}") }
         val c = charts
         when {
             c == null -> item { Loading() }
-            c.isFailure -> item { Hint("Couldn't load charts: ${c.exceptionOrNull()?.message}") }
+            c.isFailure -> item { Hint("⚠ ${c.exceptionOrNull()?.message}") }
             else -> {
                 val all = c.getOrThrow()
                 val genres = all.map { it.genre }.filter { it.isNotEmpty() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
                 item {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = genre == null, onClick = { genre = null }, label = { Text("All") })
                         genres.forEach { g -> FilterChip(selected = genre == g, onClick = { genre = if (genre == g) null else g }, label = { Text(g) }) }
                     }
                 }
-                val shown = if (genre == null) all else all.filter { it.genre == genre }
-                itemsIndexed(shown, key = { _, s -> "c" + s.feedUrl }) { i, show -> ShowRow(show, nav, rank = i + 1) }
+                val shown = (if (genre == null) all else all.filter { it.genre == genre }).withIndex().toList()
+                items(shown.chunked(3), key = { row -> "c" + row.first().value.feedUrl }) { row ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach { (i, show) -> ArtTile(show, nav, Modifier.weight(1f), rank = i + 1) }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
             }
         }
+    }
+
+    if (regionSheet) ModalBottomSheet(onDismissRequest = { regionSheet = false }) {
+        SheetTitle("Region")
+        LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+            items(Podcasts.regions.sortedBy { Podcasts.regionName(it) }, key = { it }) { cc ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { Podcasts.setRegion(cc); regionSheet = false }.padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(Podcasts.flag(cc), style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.width(16.dp))
+                    Text(Podcasts.regionName(cc), Modifier.weight(1f), color = if (cc == region) MaterialTheme.colorScheme.primary else Color.Unspecified)
+                    if (cc == region) Text("✓", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+/** Square artwork tile with the title below; optional chart rank badge. */
+@Composable
+private fun ArtTile(show: PodcastShow, nav: LibNav, modifier: Modifier, rank: Int? = null) {
+    Column(modifier.clip(MaterialTheme.shapes.medium).clickable { nav.go(Route.PodcastR(show.feedUrl, show.title)) }) {
+        Box {
+            AlbumArt(0, Modifier.fillMaxWidth().aspectRatio(1f), 10.dp, artUrl = show.artUrl)
+            if (rank != null) Text(
+                "$rank", Modifier.padding(6.dp).clip(MaterialTheme.shapes.small).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 6.dp, vertical = 1.dp),
+                color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+            )
+            if (Podcasts.isSubscribed(show.feedUrl) && rank != null) Text(
+                "✓", Modifier.align(Alignment.TopEnd).padding(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).padding(horizontal = 6.dp),
+                color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        Text(show.title, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

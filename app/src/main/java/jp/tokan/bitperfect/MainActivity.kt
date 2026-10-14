@@ -108,6 +108,10 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
             if (!shuffle && list.getOrNull(i)?.uri == pvm.state.value.current?.uri && pvm.state.value.playState != PlayState.IDLE) go(Route.NowPlaying)
             else pvm.playList(list, i, shuffle)
         },
+        playEpisode = { t ->
+            if (t.uri == pvm.state.value.current?.uri && pvm.state.value.playState != PlayState.IDLE) go(Route.NowPlaying)
+            else pvm.playEpisode(t)
+        },
         actions = actions,
         addAllToPlaylist = { addTarget = it },
         openFiles = { pickFiles.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) },
@@ -122,7 +126,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             NowPlayingScreen(
                 s, art, pvm, actions, onClose = back,
-                onArtist = { pop(); go(Route.ArtistR(it)) },
+                onArtist = { if (s.current?.isRemote != true) { pop(); go(Route.ArtistR(it)) } },
                 onAlbum = { t -> if (!t.isRemote) { pop(); go(Route.AlbumR(t.albumId, t.displayAlbum)) } },
             )
             SnackbarHost(snackbar, Modifier.padding(16.dp).align(Alignment.BottomCenter))
@@ -147,6 +151,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                         if (p == null) LaunchedEffect(r) { back() } else PlaylistDetail(p, lvm, nav, onRename = { renaming = p }, onDeleted = back)
                     }
                     is Route.DlnaR -> DlnaBrowse(r, lvm, nav)
+                    is Route.PodcastR -> PodcastDetail(r, nav)
                     Route.NowPlaying -> Unit
                 } }
             }

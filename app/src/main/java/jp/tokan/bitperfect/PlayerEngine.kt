@@ -102,6 +102,7 @@ class PlayerEngine private constructor(private val app: Application) {
     private var preJob: Job? = null
     private var originalQueue: List<Track>? = null
     private var loudText: String? = null          // 曲全体の解析結果（表示用）
+    private var finishedUri: Uri? = null          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
 
     // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ BIT_PERFECT 経路を設定できる
     private val mediaAttributes: AudioAttributes = AudioAttributes.Builder()
@@ -122,6 +123,7 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         override fun onFinished(inexactSamples: Long) {
             val s = _state.value
+            s.current?.takeIf { it.podcast }?.let { finishedUri = it.uri; Podcasts.markDone(it.uri.toString()) }
             when {
                 s.repeat == Repeat.ONE -> playIndex(s.index)
                 s.index < s.queue.lastIndex -> playIndex(s.index + 1)
@@ -150,6 +152,7 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         applyVolume()
         Loudness.deleteOldStore(ctx)
+        Podcasts.init(ctx)
         monitor.start()
     }
 
@@ -187,12 +190,15 @@ class PlayerEngine private constructor(private val app: Application) {
     // ---------- キュー ----------
 
     /** 一覧（アルバム・プレイリスト等）をキューにして start 番目から再生。shuffle=true なら順番を混ぜる。 */
-    fun playList(tracks: List<Track>, start: Int = 0, shuffle: Boolean = false) {
+    fun playList(tracks: List<Track>, start: Int = 0, shuffle: Boolean = false, startMs: Long = 0) {
         if (tracks.isEmpty()) return
         val q = if (shuffle) tracks.shuffled() else tracks
         _state.update { it.copy(queue = q, index = -1, shuffle = shuffle) }
-        playIndex(if (shuffle) 0 else start.coerceIn(0, tracks.lastIndex))
+        playIndex(if (shuffle) 0 else start.coerceIn(0, tracks.lastIndex), startMs)
     }
+
+    /** ポッドキャストのエピソードを、前回の続きから再生する。 */
+    fun playEpisode(t: Track) = playList(listOf(t), startMs = Podcasts.resumeAt(t))
 
     /** キューの最後に追加。何も再生していなければ再生を始める。 */
     fun enqueue(tracks: List<Track>) {
@@ -324,6 +330,7 @@ class PlayerEngine private constructor(private val app: Application) {
     fun pause() {
         if (_state.value.playState != PlayState.PLAYING) return
         player.pause()
+        _state.value.let { s -> s.current?.takeIf { it.podcast }?.let { Podcasts.savePosition(it.uri.toString(), s.positionMs) } }
         _state.update { it.copy(playState = PlayState.PAUSED) }
     }
 
@@ -397,7 +404,8 @@ class PlayerEngine private constructor(private val app: Application) {
                 // 待ち時間を作らないよう、下見は 1 か所 4 秒だけ（ローカルの曲のみ）。あとは再生中の分析で追従
                 if ((st.bandOpt || st.normalize) && !track.isRemote) withContext(Dispatchers.Default) { quickPrime(fx, track, p.output, dur) }
                 fx.finishPrime()
-                if (st.normalize && st.wholeTrack) {
+                // ポッドキャストは曲全体の解析をしない（もう一度まるごと通信することになるため）。連続可変で整える
+                if (st.normalize && st.wholeTrack && !track.podcast) {
                     val cached = Loudness.cached(ctx, track.uri, dur)
                     if (cached != null) applyWhole(fx, cached, smooth = false) else needWhole = true
                 }
@@ -554,8 +562,13 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         positionJob?.cancel()
         positionJob = scope.launch {
+            var tick = 0
             while (true) {
                 _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), fxInfo = fx?.let(::fxLabel)) }
+                // ポッドキャストは 5 秒ごとに再生位置を記録（途中でやめても続きから聴ける）
+                if (track.podcast && ++tick % 20 == 0 && _state.value.playState == PlayState.PLAYING) {
+                    Podcasts.savePosition(track.uri.toString(), _state.value.positionMs)
+                }
                 delay(250)
             }
         }
@@ -570,7 +583,8 @@ class PlayerEngine private constructor(private val app: Application) {
         if (fx.loudCompDb > 0.05f) parts += "ラウドネス補償 低域 +${"%.1f".format(fx.loudCompDb)} dB"
         if (fx.crossfeed) parts += "クロスフィード"
         if (fx.autoGain) {
-            parts += loudText ?: ("音量 ${"%+.1f".format(fx.gainDb)} dB（連続可変" + (if (_state.value.wholeTrack) "・曲全体を解析中）" else "）"))
+            val whole = _state.value.wholeTrack && _state.value.current?.podcast != true
+            parts += loudText ?: ("音量 ${"%+.1f".format(fx.gainDb)} dB（連続可変" + (if (whole) "・曲全体を解析中）" else "）"))
         }
         return parts.joinToString(" · ")
     }
@@ -589,6 +603,14 @@ class PlayerEngine private constructor(private val app: Application) {
     }
 
     private fun stop(clearFor: AudioDeviceInfo?) {
+        // ポッドキャストを途中でやめたら位置を記録（曲送り・停止・別の曲の再生）
+        _state.value.let { s ->
+            val t = s.current
+            if (t != null && t.podcast && t.uri != finishedUri && (s.playState == PlayState.PLAYING || s.playState == PlayState.PAUSED)) {
+                Podcasts.savePosition(t.uri.toString(), s.positionMs)
+            }
+        }
+        finishedUri = null
         onSpeaker = false
         positionJob?.cancel()
         player.stop()

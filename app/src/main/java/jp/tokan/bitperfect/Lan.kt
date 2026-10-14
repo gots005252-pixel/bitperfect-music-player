@@ -4,24 +4,36 @@ import java.io.IOException
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 通信先を家庭内 LAN に限る（DLNA は暗号化なしの http なので、インターネット側へは一切つながない）。
- * 許可：プライベート IPv4（10/8・172.16/12・192.168/16）、リンクローカル（169.254/16・fe80::/10）、
- * IPv6 のユニークローカル（fc00::/7）、ループバック。名前で指定された場合は解決した全アドレスがこの範囲であること。
+ * 通信先の制限。
+ * ・https（暗号化あり）：どこへでも可（ポッドキャストの配信など）
+ * ・http（暗号化なし）：家庭内 LAN（DLNA）だけ。例外は、利用者が開いたポッドキャストの配信元ホスト
+ *   （古い番組は http で配信していることがあるため。公開されている音声を受け取るだけで、こちらから個人情報は送らない）
+ * 家庭内 LAN＝プライベート IPv4（10/8・172.16/12・192.168/16）、リンクローカル、IPv6 ユニークローカル、ループバック。
  * ※ 呼び出しは通信スレッドから（名前解決が起こりうるため）。
  */
 object Lan {
+    private val publicHttpHosts = ConcurrentHashMap.newKeySet<String>()
+
     fun isLocal(a: InetAddress): Boolean =
         a.isSiteLocalAddress || a.isLinkLocalAddress || a.isLoopbackAddress ||
             (a is Inet6Address && (a.address[0].toInt() and 0xFE) == 0xFC)
 
-    /** LAN 外なら IOException。 */
+    /** ポッドキャストの配信元として http を許すホストを登録する。 */
+    fun allowPublicHttp(url: String?) {
+        val host = try { URI(url ?: return).host } catch (_: Exception) { null } ?: return
+        publicHttpHosts += host.lowercase()
+    }
+
+    /** 許可されない通信先なら IOException。 */
     fun require(url: String) {
         val u = try { URI(url) } catch (e: Exception) { throw IOException("URL が不正です: $url") }
-        if (u.scheme != "http" && u.scheme != "https") return // content:// などの端末内は対象外
+        if (u.scheme != "http") return // https は暗号化あり、content:// などは端末内
         val host = u.host ?: throw IOException("URL にホストがありません")
+        if (host.lowercase() in publicHttpHosts) return
         val addrs = InetAddress.getAllByName(host)
-        if (addrs.isEmpty() || !addrs.all(::isLocal)) throw IOException("家庭内 LAN 以外（$host）へは接続しません")
+        if (addrs.isEmpty() || !addrs.all(::isLocal)) throw IOException("暗号化なしの通信は家庭内 LAN 以外（$host）へは行いません")
     }
 }

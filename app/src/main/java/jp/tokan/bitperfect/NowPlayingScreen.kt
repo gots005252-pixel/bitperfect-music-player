@@ -116,8 +116,8 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.More, "その他") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (t != null) DropdownMenuItem(text = { Text("プレイリストに追加") }, onClick = { menu = false; actions.addToPlaylist(t) })
-                    if (t != null) DropdownMenuItem(text = { Text("アルバムへ移動") }, onClick = { menu = false; onAlbum(t) })
+                    if (t != null && !t.podcast) DropdownMenuItem(text = { Text("プレイリストに追加") }, onClick = { menu = false; actions.addToPlaylist(t) })
+                    if (t != null && !t.isRemote) DropdownMenuItem(text = { Text("アルバムへ移動") }, onClick = { menu = false; onAlbum(t) })
                     DropdownMenuItem(text = { Text("再生の詳細") }, onClick = { menu = false; showDetails = true })
                 }
             }

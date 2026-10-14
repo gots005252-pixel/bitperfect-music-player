@@ -69,6 +69,7 @@ sealed interface Route {
     data class FolderR(val path: String) : Route
     data class PlaylistR(val id: Long) : Route
     data class DlnaR(val location: String, val id: String, val title: String) : Route
+    data class PodcastR(val feedUrl: String, val title: String) : Route
 }
 
 /** ライブラリ側の画面が使う操作をまとめたもの。 */
@@ -76,6 +77,7 @@ class LibNav(
     val go: (Route) -> Unit,
     val back: () -> Unit,
     val play: (List<Track>, Int, Boolean) -> Unit, // (一覧, 開始位置, シャッフル)
+    val playEpisode: (Track) -> Unit,              // ポッドキャスト（続きから）
     val actions: TrackActions,
     val addAllToPlaylist: (List<Track>) -> Unit,
     val openFiles: () -> Unit,
@@ -83,7 +85,7 @@ class LibNav(
     val currentUri: android.net.Uri?,
 )
 
-private val TABS = listOf("曲", "アルバム", "アーティスト", "フォルダ", "プレイリスト", "ネットワーク")
+private val TABS = listOf("曲", "アルバム", "アーティスト", "フォルダ", "プレイリスト", "ネットワーク", "ポッドキャスト")
 
 @Composable
 fun LibraryHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
@@ -95,6 +97,7 @@ fun LibraryHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     val foldersState = rememberLazyListState()
     val playlistsState = rememberLazyListState()
     val netState = rememberLazyListState()
+    val podState = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
     var newPlaylist by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
@@ -114,6 +117,10 @@ fun LibraryHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
         }
         if (tab == 5) {
             NetworkTab(lib, vm, nav, netState)
+            return@Column
+        }
+        if (tab == 6) {
+            PodcastTab(nav, podState)
             return@Column
         }
         if (!lib.hasPermission && tab != 4) {
@@ -237,7 +244,7 @@ private fun PlayShuffleRow(label: String, tracks: List<Track>, nav: LibNav) {
 // ---------------------------------------------------------------- 詳細画面（アルバム・アーティスト・フォルダ・プレイリスト）
 
 @Composable
-private fun DetailTop(nav: LibNav, menu: List<Pair<String, () -> Unit>> = emptyList()) {
+fun DetailTop(nav: LibNav, menu: List<Pair<String, () -> Unit>> = emptyList()) {
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = nav.back) { Icon(Icons.Back, "戻る") }

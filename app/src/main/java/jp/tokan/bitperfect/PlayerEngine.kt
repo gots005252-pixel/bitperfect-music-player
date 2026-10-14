@@ -111,7 +111,8 @@ class PlayerEngine private constructor(private val app: Application) {
     private var renderer: DlnaRenderer? = null      // 送り先のアンプ（null = このスマホ）
     private val castIo = Dispatchers.IO.limitedParallelism(1) // アンプへの命令は順番どおりに
     private var castPcm = false                    // アンプ非対応の形式をデコードして WAV で送っている（シークは送り直し）
-    private var castBaseMs = 0L                    // WAV で途中から送ったときの開始位置          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
+    private var castBaseMs = 0L                    // WAV で途中から送ったときの開始位置
+    private var castNoSeek: DlnaRenderer? = null    // シークを受け付けないアンプ（途中からの再生は WAV で送る）          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
 
     // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ BIT_PERFECT 経路を設定できる
     private val mediaAttributes: AudioAttributes = AudioAttributes.Builder()
@@ -372,8 +373,16 @@ class PlayerEngine private constructor(private val app: Application) {
         renderer?.let { r ->
             if (castPcm) { playIndex(s.index, target); return } // WAV 送出中は、その位置から送り直す
             if (s.playState == PlayState.PLAYING || s.playState == PlayState.PAUSED) {
-                scope.launch(castIo) { runCatching { Renderers.seek(r, target) } }
                 _state.update { it.copy(positionMs = target, seekMark = SystemClock.elapsedRealtime()) }
+                scope.launch {
+                    val err = withContext(castIo) { runCatching { Renderers.seek(r, target) }.exceptionOrNull() }
+                    if (err != null && _state.value.current == s.current) {
+                        // アンプがシークを受け付けない：その位置からスマホでデコードして送り直す
+                        addMessage("${r.name} refused to seek (${err.message}). Resending from ${fmtTime(target)} as decoded WAV.")
+                        castNoSeek = r
+                        playIndex(s.index, target)
+                    }
+                }
             }
             return
         }
@@ -679,7 +688,9 @@ class PlayerEngine private constructor(private val app: Application) {
                 val m = head?.let(Renderers::sniffMime) ?: Renderers.mimeOf(track, if (track.isRemote) null else ctx.contentResolver.getType(track.uri))
                 // アンプが受け付ける形式の表記に合わせる（古い機器は表記違いを拒否する）
                 val sinks = runCatching { Renderers.sinkProtocols(r) }.getOrDefault(emptyList())
-                var f = Renderers.chooseFormat(sinks, m)
+                // シーク非対応のアンプで途中から始めるときは、その位置からデコードした WAV で送る
+                val forcePcm = startMs > 0 && castNoSeek?.avTransport == r.avTransport
+                var f = if (forcePcm) null else Renderers.chooseFormat(sinks, m)
                 var pcm = false
                 if (f == null) {
                     // アンプが非対応の形式：スマホでデコードして WAV で送る
@@ -690,7 +701,7 @@ class PlayerEngine private constructor(private val app: Application) {
                     pcm = true
                 }
                 val ff: CastFormat = f!!
-                scope.launch { addMessage("File is $m. Sending to ${r.name} as ${ff.protocolInfo}" + (if (pcm) " (decoded on the phone, amp doesn’t support $m)" else "") + if (sinks.isEmpty()) " (amp did not report formats)" else "") }
+                scope.launch { addMessage("File is $m. Sending to ${r.name} as ${ff.protocolInfo}" + (if (forcePcm) " (decoded on the phone to start mid-track)" else if (pcm) " (decoded on the phone, amp doesn’t support $m)" else "") + if (sinks.isEmpty()) " (amp did not report formats)" else "") }
                 castPcm = pcm; castBaseMs = if (pcm) startMs else 0
                 // 端末内の曲はこのアプリが LAN 内で配信し、アンプに取りに来てもらう。ネットワーク上の曲は元の URL をそのまま渡す
                 val url = when {

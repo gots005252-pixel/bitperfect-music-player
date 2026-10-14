@@ -135,8 +135,17 @@ object Renderers {
     fun play(r: DlnaRenderer) = soap(r.avTransport, AVT, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
     fun pause(r: DlnaRenderer) = soap(r.avTransport, AVT, "Pause", "<InstanceID>0</InstanceID>")
     fun stop(r: DlnaRenderer) = soap(r.avTransport, AVT, "Stop", "<InstanceID>0</InstanceID>")
-    fun seek(r: DlnaRenderer, ms: Long) =
-        soap(r.avTransport, AVT, "Seek", "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>${hms(ms)}</Target>")
+    /** シーク。機器により受け付ける時刻の書き方が違うため、順に試す。全部駄目なら最後のエラーを投げる。 */
+    fun seek(r: DlnaRenderer, ms: Long) {
+        val t = ms / 1000
+        val h = t / 3600; val m = (t / 60) % 60; val sec = t % 60
+        var last: Exception? = null
+        for (target in listOf("%d:%02d:%02d".format(h, m, sec), "%02d:%02d:%02d".format(h, m, sec), "%d:%02d:%02d.000".format(h, m, sec))) {
+            try { soap(r.avTransport, AVT, "Seek", "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>$target</Target>"); return }
+            catch (e: Exception) { last = e }
+        }
+        throw last ?: IOException("Seek failed")
+    }
 
     /** 再生位置と曲の長さ（ms）。 */
     fun position(r: DlnaRenderer): Pair<Long, Long> {

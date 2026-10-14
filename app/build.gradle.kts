@@ -15,7 +15,6 @@ android {
         targetSdk = 37
         versionCode = 28
         versionName = "1.0"
-        // Pixel 9a は arm64。他 CPU 向けのネイティブライブラリは同梱しない
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") } // 古い 32bit 機・Chromebook にも入るように
     }
 

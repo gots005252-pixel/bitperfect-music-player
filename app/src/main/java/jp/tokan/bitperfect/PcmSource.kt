@@ -71,17 +71,20 @@ interface PcmSource : Closeable {
 }
 
 object PcmSources {
-    /** WAV（PCM/float）は自前で無加工読み出し、それ以外は MediaExtractor + MediaCodec でデコード。 */
-    fun open(context: Context, uri: Uri): PcmSource {
+    /**
+     * WAV（PCM/float）は自前で無加工読み出し、それ以外は MediaExtractor + MediaCodec でデコード。
+     * startMs > 0 なら、その位置から読み出す（シーク）。
+     */
+    fun open(context: Context, uri: Uri, startMs: Long = 0): PcmSource {
         val wav = try { WavReader.parse(context, uri) } catch (_: IOException) { null }
-        if (wav != null && wav.pcmFormat().toAudioFormat() != null) return WavSource(context, uri, wav)
-        return CodecSource(context, uri)
+        if (wav != null && wav.pcmFormat().toAudioFormat() != null) return WavSource(context, uri, wav, startMs)
+        return CodecSource(context, uri, startMs)
     }
 }
 
 // ---------------------------------------------------------------- WAV
 
-private class WavSource(context: Context, uri: Uri, private val wav: WavInfo) : PcmSource {
+private class WavSource(context: Context, uri: Uri, private val wav: WavInfo, startMs: Long) : PcmSource {
     private val input: InputStream = context.contentResolver.openInputStream(uri)
         ?: throw IOException("ファイルを開けません")
     private var remaining = wav.dataSize - wav.dataSize % wav.blockAlign
@@ -100,7 +103,9 @@ private class WavSource(context: Context, uri: Uri, private val wav: WavInfo) : 
     override val inexactSamples = 0L
 
     init {
-        try { skipFully(input, wav.dataOffset) } catch (e: IOException) { input.close(); throw e }
+        val skipBytes = (startMs * wav.sampleRate / 1000 * wav.blockAlign).coerceIn(0, remaining)
+        try { skipFully(input, wav.dataOffset + skipBytes) } catch (e: IOException) { input.close(); throw e }
+        remaining -= skipBytes
     }
 
     override fun read(buf: ByteArray): Int {
@@ -122,7 +127,7 @@ private class WavSource(context: Context, uri: Uri, private val wav: WavInfo) : 
 
 // ---------------------------------------------------------------- MediaCodec
 
-private class CodecSource(context: Context, uri: Uri) : PcmSource {
+private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource {
     private val extractor = MediaExtractor()
     private lateinit var codec: MediaCodec
     private val bufInfo = MediaCodec.BufferInfo()
@@ -148,6 +153,7 @@ private class CodecSource(context: Context, uri: Uri) : PcmSource {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: throw IOException("音声トラックが見つかりません")
             extractor.selectTrack(track)
+            if (startMs > 0) extractor.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val fmt = extractor.getTrackFormat(track)
             val mime = fmt.getString(MediaFormat.KEY_MIME)!!
             val lossless = mime in LOSSLESS_MIMES

@@ -168,7 +168,7 @@ private fun DacChip(s: UiState, onClick: () -> Unit) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(if (connected) Color(0xFF34C759) else MaterialTheme.colorScheme.outline))
             Spacer(Modifier.width(6.dp))
-            Text(s.usbName ?: "DAC 未接続", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+            Text(s.usbName ?: "出力機器 未接続", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
         }
     }
 }
@@ -263,7 +263,7 @@ private fun VolumeRow(db: Float, onChange: (Float) -> Unit) {
         )
     }
     Text(
-        if (db >= 0f) "0 dB：アプリでは音量を下げません（DAC 側の音量で調整）。"
+        if (db >= 0f) "0 dB：アプリでは音量を下げません（DAC・イヤホン側の音量で調整）。"
         else "アプリ内で音量を下げています。DAC の最小音量でも大きい場合に使います。",
         Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -326,7 +326,7 @@ private fun DetailsSheet(s: UiState) {
             }
         }
         item {
-            Section("USB DAC", null) {
+            Section("出力機器（USB DAC / Bluetooth）", null) {
                 Text(s.usbDevice ?: "未接続", style = MaterialTheme.typography.bodyMedium)
                 if (s.usbDevice != null) {
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))

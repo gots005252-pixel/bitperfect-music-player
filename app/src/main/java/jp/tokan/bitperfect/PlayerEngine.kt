@@ -106,6 +106,13 @@ class PlayerEngine private constructor(private val app: Application) {
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
 
+    // Bluetooth 用：OS の空間オーディオ（頭の向きに追従する立体化処理）をかけさせない
+    private val btAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .setSpatializationBehavior(AudioAttributes.SPATIALIZATION_BEHAVIOR_NEVER)
+        .build()
+
     private val player = PcmPlayer(object : PcmPlayer.Listener {
         override fun onRouted(device: AudioDeviceInfo?) {
             _state.update { it.copy(routedDevice = device?.let { d -> "${d.productName}（type=${d.type}）" } ?: "不明") }
@@ -149,8 +156,10 @@ class PlayerEngine private constructor(private val app: Application) {
     private fun onUsbChanged(device: AudioDeviceInfo?) {
         val previous = usb
         usb = device
-        if (previous != null && device == null && isActive()) {
-            addMessage("USB DAC が外れたため停止しました。つなぎ直して再生してください。", banner = true)
+        // 再生中の機器が外れたら止める（別の機器やスピーカーから急に音が出ないように）
+        if (previous != null && previous.id != device?.id && isActive()) {
+            val what = if (UsbAudioMonitor.isBluetooth(previous)) "Bluetooth 機器" else "USB DAC"
+            addMessage("$what が外れたため停止しました。つなぎ直して再生してください。", banner = true)
             stop(clearFor = previous)
         }
         // OS を通さずに出せる形式（BIT_PERFECT 経路）の一覧
@@ -161,7 +170,8 @@ class PlayerEngine private constructor(private val app: Application) {
                     .map { describeAudioFormat(it.format) }.distinct()
             } catch (_: Exception) { emptyList() }
         } ?: emptyList()
-        _state.update { it.copy(usbName = device?.productName?.toString(), usbDevice = device?.let(UsbAudioMonitor::describe), dacFormats = formats) }
+        val name = device?.let { d -> (if (UsbAudioMonitor.isBluetooth(d)) "BT: " else "") + d.productName }
+        _state.update { it.copy(usbName = name,usbDevice = device?.let(UsbAudioMonitor::describe), dacFormats = formats) }
     }
 
     // ---------- キュー ----------
@@ -462,12 +472,13 @@ class PlayerEngine private constructor(private val app: Application) {
         val fmt = pcm ?: return
         val idle = { why: String -> _state.update { it.copy(playState = PlayState.IDLE, positionMs = startMs, route = why, routeOk = false) } }
 
-        val device = usb ?: monitor.currentUsbOutput()
+        val device = usb ?: monitor.currentOutput()
         if (device == null) {
-            addMessage("USB DAC がつながっていないため再生しません（スマホのスピーカーから急に音が出るのを防ぐため）。", banner = true)
-            return idle("DAC 未接続")
+            addMessage("USB DAC も Bluetooth 機器もつながっていないため再生しません（スマホのスピーカーから急に音が出るのを防ぐため）。", banner = true)
+            return idle("出力機器 未接続")
         }
         usb = device
+        val bt = UsbAudioMonitor.isBluetooth(device)
         val wanted = fmt.toAudioFormat() ?: return idle("非対応の形式").also { addMessage("この形式（${fmt.describe()}）は再生できません。", banner = true) }
         val fx = enhancer
 
@@ -496,7 +507,10 @@ class PlayerEngine private constructor(private val app: Application) {
             else -> PcmFormat(AudioFormat.ENCODING_PCM_FLOAT, fmt.sampleRate, fmt.channels)
         }
         val trackFormat = if (direct) match!!.format else outFmt.toAudioFormat() ?: wanted
-        if (!direct) {
+        if (!direct && bt) {
+            addMessage("Bluetooth は仕組み上、OS のミキサーと無線用の圧縮（SBC / AAC / LDAC など）を必ず通ります。" +
+                "アプリ側では OS の空間オーディオを止め、32bit float で劣化なく渡しています。")
+        } else if (!direct) {
             addMessage(
                 if (bitPerfect.isEmpty()) "この DAC は OS を通さない出力に対応していないため、OS のミキサー経由で再生します（48kHz 等への変換が入る可能性）。"
                 else "この曲の形式（${fmt.describe()}）に合う直結経路がないため、OS のミキサー経由で再生します。"
@@ -505,7 +519,8 @@ class PlayerEngine private constructor(private val app: Application) {
 
         positionBaseMs = startMs
         fx?.resetState()
-        if (!player.start({ PcmSources.open(ctx, track.uri, startMs) }, fmt, mediaAttributes, trackFormat, device, fx, outFmt)) {
+        val attrs = if (bt && !direct) btAttributes else mediaAttributes
+        if (!player.start({ PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt)) {
             return stop(clearFor = device)
         }
         if (resumePaused) player.pause() else requestFocus()
@@ -517,7 +532,8 @@ class PlayerEngine private constructor(private val app: Application) {
                 positionMs = startMs,
                 seekMark = SystemClock.elapsedRealtime(),
                 outputFormat = describeAudioFormat(trackFormat),
-                route = if (direct) "DAC 直結 ${bitsLabel(trackFormat.encoding)} / ${khz(trackFormat.sampleRate)}" else "OS ミキサー経由",
+                route = if (direct) "${if (bt) "BT" else "DAC"} 直結 ${bitsLabel(trackFormat.encoding)} / ${khz(trackFormat.sampleRate)}"
+                    else if (bt) "Bluetooth（OS 経由）" else "OS ミキサー経由",
                 routeOk = direct,
             )
         }

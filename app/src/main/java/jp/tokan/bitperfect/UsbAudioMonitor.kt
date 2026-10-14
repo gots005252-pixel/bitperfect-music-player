@@ -26,18 +26,28 @@ class UsbAudioMonitor(
 
     fun stop() = audioManager.unregisterAudioDeviceCallback(callback)
 
-    fun currentUsbOutput(): AudioDeviceInfo? =
-        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
-            it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-        }
+    /** 再生に使う出力機器。USB DAC を最優先し、なければ Bluetooth（音楽用の A2DP / LE Audio）。スマホのスピーカーは選ばない。 */
+    fun currentOutput(): AudioDeviceInfo? {
+        val outs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return outs.firstOrNull { isUsb(it) } ?: outs.firstOrNull { isBluetooth(it) }
+    }
 
-    private fun notifyCurrent() = onChanged(currentUsbOutput())
+    private fun notifyCurrent() = onChanged(currentOutput())
 
     companion object {
+        fun isUsb(d: AudioDeviceInfo) = d.type == AudioDeviceInfo.TYPE_USB_DEVICE || d.type == AudioDeviceInfo.TYPE_USB_HEADSET
+
+        // SCO（通話用・低音質）は除く
+        fun isBluetooth(d: AudioDeviceInfo) = d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            d.type == AudioDeviceInfo.TYPE_BLE_HEADSET || d.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+
         fun describe(d: AudioDeviceInfo): String {
             val type = when (d.type) {
                 AudioDeviceInfo.TYPE_USB_DEVICE -> "USB_DEVICE"
                 AudioDeviceInfo.TYPE_USB_HEADSET -> "USB_HEADSET"
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
+                AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth LE Audio（ヘッドセット）"
+                AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE Audio（スピーカー）"
                 else -> "type=${d.type}"
             }
             val rates = d.sampleRates.takeIf { it.isNotEmpty() }?.joinToString() ?: "任意(報告なし)"

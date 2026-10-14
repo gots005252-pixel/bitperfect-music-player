@@ -118,7 +118,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
         }
         if (searching) {
             if (suggestions.isNotEmpty()) {
-                items(suggestions, key = { "g" + it.feedUrl }) { show -> ShowRow(show, nav, compact = true) }
+                itemsIndexed(suggestions, key = { i, it -> "g$i/" + it.appleId + it.feedUrl }) { _, show -> ShowRow(show, nav, compact = true) }
                 item { TextButton(onClick = { submit() }, Modifier.padding(start = 8.dp)) { Text("All results") } }
             } else if (submitted.isNotBlank()) {
                 val r = results
@@ -126,7 +126,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                     r == null -> item { Loading() }
                     r.isFailure -> item { Hint("⚠ ${r.exceptionOrNull()?.message}") }
                     r.getOrThrow().isEmpty() -> item { Hint("No results") }
-                    else -> items(r.getOrThrow(), key = { "r" + it.feedUrl }) { show -> ShowRow(show, nav) }
+                    else -> itemsIndexed(r.getOrThrow(), key = { i, it -> "r$i/" + it.appleId + it.feedUrl }) { _, show -> ShowRow(show, nav) }
                 }
             }
             return@LazyColumn
@@ -136,12 +136,12 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
             item { GroupLabel("Your shows") }
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(Podcasts.subs.toList(), key = { "p" + it.feedUrl }) { show -> ArtTile(show, nav, Modifier.width(112.dp)) }
+                    itemsIndexed(Podcasts.subs.toList(), key = { i, it -> "p$i/" + it.feedUrl }) { _, show -> ArtTile(show, nav, Modifier.width(112.dp)) }
                 }
             }
         }
         // Top charts
-        item { GroupLabel(if (I18n.lang == "ja") "${Podcasts.regionName(region)}のランキング" else "Top in ${Podcasts.regionName(region)}") }
+        item { GroupLabel(I18n.f("Top in {0}", Podcasts.regionName(region))) }
         val c = charts
         when {
             c == null -> item { Loading() }
@@ -162,7 +162,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                     }
                 }
                 val shown = (if (genre == null) all else all.filter { it.genre == genre }).withIndex().toList()
-                items(shown.chunked(3), key = { row -> "c" + row.first().value.feedUrl }) { row ->
+                items(shown.chunked(3), key = { row -> "c${row.first().index}/" + row.first().value.appleId }) { row ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { (i, show) -> ArtTile(show, nav, Modifier.weight(1f), rank = i + 1) }
                         repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -304,7 +304,7 @@ fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
                     }
                     item { Text(countLabel(f.episodes.size, "episode"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (f.episodes.isEmpty()) item { Hint("No episodes.") }
-                    items(f.episodes.take(300), key = { it.id + it.audioUrl }) { e ->
+                    itemsIndexed(f.episodes.take(300), key = { i, it -> "$i/" + it.id }) { _, e ->
                         val t = remember(e) { Podcasts.toTrack(f.show, e) }
                         EpisodeRow(e, t, highlighted = t.uri == nav.currentUri) { nav.playEpisode(t) }
                     }
@@ -323,7 +323,7 @@ private fun EpisodeRow(e: Episode, t: Track, highlighted: Boolean, onClick: () -
     val pos = Podcasts.position(key)
     val status = when {
         done -> "Played"
-        pos > 0 -> if (I18n.lang == "ja") "${fmtTime(pos)} から再開" else "Resume at ${fmtTime(pos)}"
+        pos > 0 -> I18n.f("Resume at {0}", fmtTime(pos))
         else -> null
     }
     Column(

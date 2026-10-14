@@ -78,10 +78,19 @@ object Podcasts {
     fun followLanguage(lang: String) {
         chartCache.clear()
         val dev = Locale.getDefault().country.lowercase()
-        chooseRegion(when (lang) {
-            "ja" -> "jp"
-            else -> dev.takeIf { it in listOf("us", "gb", "ca", "au", "nz", "ie", "in", "za", "sg", "ph") } ?: "us"
-        })
+        // その言語が話される地域のうち、端末の地域を優先（例：スペイン語＋端末がアルゼンチン → アルゼンチン）
+        val (home, spoken) = when (lang) {
+            "ja" -> "jp" to listOf("jp")
+            "es" -> "es" to listOf("es", "mx", "ar", "cl", "co", "pe")
+            "fr" -> "fr" to listOf("fr", "be", "ch", "ca")
+            "de" -> "de" to listOf("de", "at", "ch")
+            "pt" -> "br" to listOf("br", "pt")
+            "it" -> "it" to listOf("it", "ch")
+            "zh" -> "tw" to listOf("tw", "hk", "sg", "my")
+            "ko" -> "kr" to listOf("kr")
+            else -> "us" to listOf("us", "gb", "ca", "au", "nz", "ie", "in", "za", "sg", "ph")
+        }
+        chooseRegion(dev.takeIf { it in spoken } ?: home)
     }
 
     private fun searchLang() = if (I18n.lang == "ja") "ja_jp" else "en_us"
@@ -230,7 +239,7 @@ object Podcasts {
     )
 
     private fun genreName(id: String, fallback: String): String =
-        genres[id]?.let { if (I18n.lang == "ja") it.second else it.first } ?: fallback
+        when (I18n.lang) { "ja" -> genres[id]?.second; "en" -> genres[id]?.first; else -> null } ?: fallback.ifEmpty { genres[id]?.first ?: "" }
 
     /** RSS を読み込む。通信スレッドから呼ぶ。 */
     fun fetch(feedUrl: String): PodcastFeed {

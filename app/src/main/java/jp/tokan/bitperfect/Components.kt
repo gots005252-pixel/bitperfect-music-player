@@ -131,7 +131,7 @@ fun AddToPlaylistDialog(
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (count > 1) (if (I18n.lang == "ja") "${count} 曲をプレイリストに追加" else "Add $count songs to playlist") else "Add to playlist") },
+        title = { Text(if (count > 1) I18n.f("Add {0} songs to playlist", count) else "Add to playlist") },
         text = {
             if (creating) {
                 OutlinedTextField(name, { name = it }, label = { Text("New playlist name") }, singleLine = true)
@@ -199,5 +199,5 @@ fun fmtTime(ms: Long): String {
 
 fun totalTime(tracks: List<Track>): String {
     val min = tracks.sumOf { maxOf(0, it.durationMs) } / 60000
-    return if (min >= 60) (if (I18n.lang == "ja") "${min / 60}時間${min % 60}分" else "${min / 60} h ${min % 60} min") else if (I18n.lang == "ja") "${min}分" else "$min min"
+    return if (min >= 60) I18n.f("{0} h {1} min", min / 60, min % 60) else I18n.f("{0} min", min)
 }

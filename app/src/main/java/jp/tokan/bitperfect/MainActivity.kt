@@ -189,8 +189,8 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     addTarget?.let { targets ->
         AddToPlaylistDialog(
             lib.playlists, targets.size,
-            onPick = { id -> lvm.addToPlaylist(id, targets); addTarget = null; pvm.notify(if (I18n.lang == "ja") "${countLabel(targets.size, "song")}を追加しました" else "Added ${countLabel(targets.size, "song")}") },
-            onCreate = { name -> lvm.createPlaylist(name, targets); addTarget = null; pvm.notify(if (I18n.lang == "ja") "「$name」を作成しました" else "Created “$name”") },
+            onPick = { id -> lvm.addToPlaylist(id, targets); addTarget = null; pvm.notify(I18n.f("Added {0}", countLabel(targets.size, "song"))) },
+            onCreate = { name -> lvm.createPlaylist(name, targets); addTarget = null; pvm.notify(I18n.f("Created “{0}”", name)) },
             onDismiss = { addTarget = null },
         )
     }

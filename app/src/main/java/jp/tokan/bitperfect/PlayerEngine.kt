@@ -187,7 +187,7 @@ class PlayerEngine private constructor(private val app: Application) {
         // 再生中の機器が外れたら止める（別の機器やスピーカーから急に音が出ないように）
         if (previous != null && previous.id != device?.id && isActive() && renderer == null) {
             val what = when { UsbAudioMonitor.isBluetooth(previous) -> "Bluetooth device"; UsbAudioMonitor.isWired(previous) -> "Headphones"; else -> "USB DAC" }
-            addMessage(if (I18n.lang == "ja") "${tr(what)}が外れたため停止しました。つなぎ直して再生してください。" else "$what disconnected, so playback stopped. Reconnect and press play.", banner = true)
+            addMessage(I18n.f("{0} disconnected, so playback stopped. Reconnect and press play.", tr(what)), banner = true)
             stop(clearFor = previous)
         }
         // OS を通さずに出せる形式（BIT_PERFECT 経路）の一覧
@@ -220,7 +220,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (tracks.isEmpty()) return
         val start = _state.value.queue.size
         _state.update { it.copy(queue = it.queue + tracks) }
-        if (_state.value.current == null) playIndex(start) else notify(if (I18n.lang == "ja") "${tracks.size} 曲をキューに追加しました" else "Added ${tracks.size} to queue")
+        if (_state.value.current == null) playIndex(start) else notify(I18n.f("Added {0} to queue", countLabel(tracks.size, "song")))
         preAnalyzeNext()
     }
 

@@ -67,7 +67,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
 
         item { GroupLabel("About") }
         item {
-            SettingRow(Icons.Globe, "Language", when (I18n.mode) { "en" -> "English"; "ja" -> "日本語"; else -> tr("System default") }, onClick = { sheet = "language" }) { Chevron() }
+            SettingRow(Icons.Globe, "Language", I18n.languages.firstOrNull { it.first == I18n.mode }?.second ?: tr("System default"), onClick = { sheet = "language" }) { Chevron() }
         }
         item { SettingRow(Icons.Info2, "Tokan Player", "$version · ${s.deviceInfo}", active = false) }
     }
@@ -82,7 +82,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
         "language" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
             Column(Modifier.padding(bottom = 32.dp)) {
                 SheetTitle("Language")
-                listOf("system" to tr("System default"), "en" to "English", "ja" to "日本語").forEach { (m, label) ->
+                (listOf("system" to tr("System default")) + I18n.languages).forEach { (m, label) ->
                     SettingRow(Icons.Globe, label, null, active = I18n.mode == m, onClick = { I18n.choose(m); sheet = null }) {
                         if (I18n.mode == m) androidx.compose.material3.Text("✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
                     }

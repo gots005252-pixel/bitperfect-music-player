@@ -148,7 +148,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
 
         if (s.castName == null) VolumeRow(s.volumeDb, vm::setVolumeDb)
         else Text(
-            if (I18n.lang == "ja") "${s.castName} で再生中。音量はアンプ側で調整してください。" else "Playing on ${s.castName}. Use the amp’s volume control.",
+            I18n.f("Playing on {0}. Use the amp’s volume control.", s.castName ?: ""),
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
         )
         StatusRow(s, onRoute = { showDetails = true }, onSound = { showSound = true })

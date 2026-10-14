@@ -98,7 +98,10 @@ class PcmPlayer(private val listener: Listener) {
                 applied = target
                 var off = 0
                 while (off < n && running) {
-                    val w = t.write(obuf, off, n - off, AudioTrack.WRITE_BLOCKING)
+                    // byte[] 版の write は PCM float の AudioTrack では必ず ERROR_INVALID_OPERATION(-3) になるため、
+                    // どの形式でも使える ByteBuffer 版で書く（OS ミキサー経由・Bluetooth は float 出力）
+                    val bb = java.nio.ByteBuffer.wrap(obuf, off, n - off).order(java.nio.ByteOrder.nativeOrder())
+                    val w = t.write(bb, n - off, AudioTrack.WRITE_BLOCKING)
                     // ERROR_DEAD_OBJECT などは USB DAC 切断時に起こりうる
                     if (w < 0) throw IllegalStateException("AudioTrack.write エラー $w（出力デバイスが失われた可能性）")
                     off += w

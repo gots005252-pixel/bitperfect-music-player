@@ -31,7 +31,8 @@ data class Episode(
     val artUrl: String?,
 )
 
-class PodcastFeed(val show: PodcastShow, val episodes: List<Episode>)
+/** serial = 連続もの（古い回から順に聴く番組）。 */
+class PodcastFeed(val show: PodcastShow, val episodes: List<Episode>, val serial: Boolean = false)
 
 /**
  * ポッドキャスト。番組は公開 RSS フィード、検索は Apple の iTunes Search API（無料・登録不要）を使う。
@@ -54,10 +55,10 @@ object Podcasts {
         "North America" to listOf("us", "ca", "mx"),
         "Latin America" to listOf("br", "ar", "cl", "co", "pe"),
         "Western Europe" to listOf("gb", "ie", "fr", "de", "nl", "be", "ch", "at", "es", "pt", "it"),
-        "Northern & Eastern Europe" to listOf("se", "no", "dk", "fi", "pl", "cz", "gr"),
+        "Northern & Eastern Europe" to listOf("se", "no", "dk", "fi", "pl", "cz", "gr", "hu", "ro", "ua", "ru"),
         "Middle East & Africa" to listOf("ae", "sa", "tr", "il", "eg", "za", "ng", "ke"),
         "East Asia" to listOf("jp", "kr", "tw", "hk"),
-        "South & Southeast Asia" to listOf("in", "sg", "ph", "id", "th", "vn", "my"),
+        "South & Southeast Asia" to listOf("in", "pk", "sg", "ph", "id", "th", "vn", "my"),
         "Oceania" to listOf("au", "nz"),
     )
     val regions = regionGroups.flatMap { it.second }
@@ -87,7 +88,32 @@ object Podcasts {
             "pt" -> "br" to listOf("br", "pt")
             "it" -> "it" to listOf("it", "ch")
             "zh" -> "tw" to listOf("tw", "hk", "sg", "my")
+            "zh-TW" -> "tw" to listOf("tw", "hk")
             "ko" -> "kr" to listOf("kr")
+            "hi", "bn" -> "in" to listOf("in")
+            "ur" -> "pk" to listOf("pk", "in")
+            "ar" -> "sa" to listOf("sa", "ae", "eg")
+            "fa" -> "ae" to listOf("ae")
+            "he" -> "il" to listOf("il")
+            "tr" -> "tr" to listOf("tr")
+            "ru" -> "ru" to listOf("ru")
+            "uk" -> "ua" to listOf("ua")
+            "pl" -> "pl" to listOf("pl")
+            "cs" -> "cz" to listOf("cz")
+            "ro" -> "ro" to listOf("ro")
+            "hu" -> "hu" to listOf("hu")
+            "el" -> "gr" to listOf("gr")
+            "nl" -> "nl" to listOf("nl", "be")
+            "sv" -> "se" to listOf("se", "fi")
+            "da" -> "dk" to listOf("dk")
+            "nb" -> "no" to listOf("no")
+            "fi" -> "fi" to listOf("fi")
+            "id" -> "id" to listOf("id")
+            "ms" -> "my" to listOf("my", "sg")
+            "vi" -> "vn" to listOf("vn")
+            "th" -> "th" to listOf("th")
+            "fil" -> "ph" to listOf("ph")
+            "sw" -> "ke" to listOf("ke")
             else -> "us" to listOf("us", "gb", "ca", "au", "nz", "ie", "in", "za", "sg", "ph")
         }
         chooseRegion(dev.takeIf { it in spoken } ?: home)
@@ -248,7 +274,7 @@ object Podcasts {
         val p = Xml.newPullParser()
         p.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         p.setInput(bytes.inputStream(), null)
-        var title = ""; var author = ""; var art: String? = null
+        var title = ""; var author = ""; var art: String? = null; var serial = false
         val eps = ArrayList<Episode>()
         var inItem = false; var inImage = false
         var eTitle = ""; var eUrl = ""; var eGuid = ""; var ePub = 0L; var eDur = 0L; var eArt: String? = null
@@ -289,6 +315,7 @@ object Podcasts {
                         inImage && p.name == "url" -> if (art == null && v.isNotEmpty()) art = v
                         p.name == "title" && title.isEmpty() && !inImage -> title = v
                         p.name == "itunes:author" && author.isEmpty() -> author = v
+                        p.name == "itunes:type" -> serial = v.equals("serial", true)
                     }
                     text = StringBuilder()
                 }
@@ -296,7 +323,7 @@ object Podcasts {
         }
         val show = subs.firstOrNull { it.feedUrl == feedUrl }?.copy(title = title.ifEmpty { feedUrl }, author = author, artUrl = art)
             ?: PodcastShow(feedUrl, title.ifEmpty { feedUrl }, author, art)
-        return PodcastFeed(show, eps.sortedByDescending { it.pubMs })
+        return PodcastFeed(show, eps.sortedByDescending { it.pubMs }, serial)
     }
 
     fun toTrack(show: PodcastShow, e: Episode): Track {

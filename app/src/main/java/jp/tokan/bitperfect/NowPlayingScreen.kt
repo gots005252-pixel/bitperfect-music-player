@@ -310,7 +310,7 @@ private fun QueueSheet(s: UiState, vm: PlayerEngine) {
         LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 32.dp)) {
             itemsIndexed(s.queue, key = { i, t -> "$i/${t.uri}" }) { i, t ->
                 TrackRow(
-                    t, { vm.playIndex(i) },
+                    t, { vm.playAt(i) },
                     TrackActions({ vm.playNext(listOf(it)) }, { vm.enqueue(listOf(it)) }, {}),
                     highlighted = i == s.index,
                     extraMenu = listOf("Remove from queue" to { vm.removeFromQueue(i) }),

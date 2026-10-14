@@ -22,9 +22,17 @@ import java.util.Locale
 object I18n {
     /** 選べる言語（コード → その言語での名前）。 */
     val languages = listOf(
-        "en" to "English", "ja" to "日本語", "es" to "Español", "fr" to "Français", "de" to "Deutsch",
-        "pt" to "Português", "it" to "Italiano", "zh" to "中文（简体）", "ko" to "한국어",
+        "en" to "English", "zh" to "中文（简体）", "zh-TW" to "中文（繁體）", "hi" to "हिन्दी", "es" to "Español",
+        "ar" to "العربية", "fr" to "Français", "bn" to "বাংলা", "pt" to "Português", "ru" to "Русский",
+        "ur" to "اردو", "id" to "Bahasa Indonesia", "de" to "Deutsch", "ja" to "日本語", "sw" to "Kiswahili",
+        "tr" to "Türkçe", "vi" to "Tiếng Việt", "ko" to "한국어", "it" to "Italiano", "th" to "ไทย",
+        "fa" to "فارسی", "pl" to "Polski", "uk" to "Українська", "ms" to "Bahasa Melayu", "fil" to "Filipino",
+        "nl" to "Nederlands", "ro" to "Română", "el" to "Ελληνικά", "hu" to "Magyar", "cs" to "Čeština",
+        "sv" to "Svenska", "he" to "עברית", "da" to "Dansk", "fi" to "Suomi", "nb" to "Norsk",
     )
+
+    /** 右から左に書く言語（画面の並びも左右反転）。 */
+    val rtl: Boolean get() = lang in setOf("ar", "fa", "he", "ur")
 
     var mode by mutableStateOf("system")
         private set
@@ -32,10 +40,20 @@ object I18n {
     private var table: Map<String, Map<String, String>> = emptyMap()
 
     /** 実際に使う言語。「端末に合わせる」で端末の言語が一覧になければ英語。 */
-    val lang: String get() = if (mode != "system") mode
-        else Locale.getDefault().language.takeIf { l -> languages.any { it.first == l } } ?: "en"
+    val lang: String get() = if (mode != "system") mode else systemLang()
 
-    fun locale(): Locale = Locale.forLanguageTag(if (lang == "zh") "zh-CN" else lang)
+    /** 端末の言語を一覧のコードに合わせる（古い言語コードや繁体字の判定も含む）。 */
+    private fun systemLang(): String {
+        val l = Locale.getDefault()
+        val code = when (val c = l.language) {
+            "iw" -> "he"; "in" -> "id"; "no", "nn" -> "nb"; "tl" -> "fil"
+            "zh" -> if (l.script == "Hant" || l.country in setOf("TW", "HK", "MO")) "zh-TW" else "zh"
+            else -> c
+        }
+        return code.takeIf { c -> languages.any { it.first == c } } ?: "en"
+    }
+
+    fun locale(): Locale = Locale.forLanguageTag(when (lang) { "zh" -> "zh-CN"; else -> lang })
 
     fun init(ctx: Context) {
         if (prefs != null) return
@@ -98,6 +116,11 @@ fun countLabel(n: Int, noun: String): String {
         "zh" -> mapOf("song" to ("首" to "首"), "album" to ("张专辑" to "张专辑"), "server" to ("台服务器" to "台服务器"), "item" to ("项" to "项"), "episode" to ("集" to "集"))
         "ko" -> mapOf("song" to ("곡" to "곡"), "album" to ("개 앨범" to "개 앨범"), "server" to ("대 서버" to "대 서버"), "item" to ("개" to "개"), "episode" to ("개 에피소드" to "개 에피소드"))
         else -> mapOf("song" to ("song" to "songs"), "album" to ("album" to "albums"), "server" to ("server" to "servers"), "item" to ("item" to "items"), "episode" to ("episode" to "episodes"))
+    }
+    // 個別の語形を用意していない言語は「見出し: 数」で表す（複数形の規則が複雑な言語でも誤らない）
+    if (I18n.lang !in setOf("en", "ja", "es", "fr", "de", "pt", "it", "zh", "ko")) {
+        val heading = when (noun) { "song" -> "Songs"; "album" -> "Albums"; "server" -> "Servers"; "item" -> "Items"; "episode" -> "Episodes"; else -> noun }
+        return I18n.tr(heading) + ": " + n
     }
     val (one, many) = forms[noun] ?: (noun to "${noun}s")
     val w = if (n == 1) one else many

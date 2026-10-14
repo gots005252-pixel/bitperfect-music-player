@@ -65,6 +65,7 @@ sealed interface Route {
     data object NowPlaying : Route
     data class AlbumR(val id: Long, val title: String) : Route
     data class ArtistR(val name: String) : Route
+    data class ArtistSongsR(val name: String) : Route
     data class PlaylistR(val id: Long) : Route
     data class DlnaR(val location: String, val id: String, val title: String) : Route
     data class PodcastR(val feedUrl: String, val title: String, val appleId: String = "") : Route
@@ -78,7 +79,7 @@ class LibNav(
     val go: (Route) -> Unit,
     val back: () -> Unit,
     val play: (List<Track>, Int, Boolean) -> Unit, // (list, start index, shuffle)
-    val playEpisode: (Track) -> Unit,              // podcast (resume)
+    val playEpisode: (List<Track>, Int) -> Unit,   // podcast：その回から続けて再生（各回とも続きから）
     val actions: TrackActions,
     val addAllToPlaylist: (List<Track>) -> Unit,
     val openFiles: () -> Unit,
@@ -286,6 +287,12 @@ fun ArtistDetail(artist: Artist?, nav: LibNav) {
                 Text(artist.name, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             }
             item { PlayShuffleRow("${countLabel(artist.albums.size, "album")} · ${countLabel(artist.trackCount, "song")}", artist.tracks, nav) }
+            // アーティストの全曲（アルバムをまたいで一覧から選ぶ）
+            item {
+                ListRow(lead = { IconBox(Icons.Note, accent = true) }, title = tr("All songs"), sub = countLabel(artist.trackCount, "song")) {
+                    nav.go(Route.ArtistSongsR(artist.name))
+                }
+            }
             items(artist.albums, key = { "${it.id}/${it.title}" }) { a ->
                 ListRow(
                     lead = { AlbumArt(a.id, Modifier.size(56.dp), 8.dp) },

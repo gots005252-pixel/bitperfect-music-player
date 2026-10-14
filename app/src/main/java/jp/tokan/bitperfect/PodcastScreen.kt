@@ -304,9 +304,15 @@ fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
                     }
                     item { Text(countLabel(f.episodes.size, "episode"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (f.episodes.isEmpty()) item { Hint("No episodes.") }
-                    itemsIndexed(f.episodes.take(300), key = { i, it -> "$i/" + it.id }) { _, e ->
+                    val eps = f.episodes.take(300)
+                    itemsIndexed(eps, key = { i, it -> "$i/" + it.id }) { i, e ->
                         val t = remember(e) { Podcasts.toTrack(f.show, e) }
-                        EpisodeRow(e, t, highlighted = t.uri == nav.currentUri) { nav.playEpisode(t) }
+                        EpisodeRow(e, t, highlighted = t.uri == nav.currentUri) {
+                            // この回から続けて再生：連続もの（serial）は新しい回へ、それ以外は一覧の下（古い回）へ。聴き終えた回は飛ばす
+                            val following = (if (f.serial) (i - 1 downTo 0) else (i + 1..eps.lastIndex))
+                                .map { eps[it] }.map { Podcasts.toTrack(f.show, it) }.filter { !Podcasts.isDone(it.uri.toString()) }.take(50)
+                            nav.playEpisode(listOf(t) + following, 0)
+                        }
                     }
                 }
             }

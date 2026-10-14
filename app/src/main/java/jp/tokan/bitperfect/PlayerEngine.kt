@@ -144,8 +144,8 @@ class PlayerEngine private constructor(private val app: Application) {
             s.current?.takeIf { it.podcast }?.let { finishedUri = it.uri; Podcasts.markDone(it.uri.toString()) }
             when {
                 s.repeat == Repeat.ONE -> playIndex(s.index)
-                s.index < s.queue.lastIndex -> playIndex(s.index + 1)
-                s.repeat == Repeat.ALL && s.queue.isNotEmpty() -> playIndex(0)
+                s.index < s.queue.lastIndex -> playIndex(s.index + 1, startFor(s.index + 1))
+                s.repeat == Repeat.ALL && s.queue.isNotEmpty() -> playIndex(0, startFor(0))
                 else -> { stop(); _state.update { it.copy(positionMs = 0) } }
             }
     }
@@ -213,7 +213,14 @@ class PlayerEngine private constructor(private val app: Application) {
     }
 
     /** ポッドキャストのエピソードを、前回の続きから再生する。 */
-    fun playEpisode(t: Track) = playList(listOf(t), startMs = Podcasts.resumeAt(t))
+    /** ポッドキャスト：list の i 番目から続けて再生（各回とも前回の続きから）。 */
+    fun playEpisodes(list: List<Track>, i: Int) = playList(list, i, startMs = Podcasts.resumeAt(list[i]))
+
+    /** キューの i 番目を再生（ポッドキャストは続きから）。 */
+    fun playAt(i: Int) = playIndex(i, startFor(i))
+
+    /** キューの i 番目を始める位置（ポッドキャストは続きから、曲は頭から）。 */
+    private fun startFor(i: Int): Long = _state.value.queue.getOrNull(i)?.takeIf { it.podcast }?.let(Podcasts::resumeAt) ?: 0
 
     /** キューの最後に追加。何も再生していなければ再生を始める。 */
     fun enqueue(tracks: List<Track>) {
@@ -359,14 +366,14 @@ class PlayerEngine private constructor(private val app: Application) {
 
     fun next() {
         val s = _state.value
-        if (s.index < s.queue.lastIndex) playIndex(s.index + 1)
-        else if (s.repeat == Repeat.ALL && s.queue.isNotEmpty()) playIndex(0)
+        if (s.index < s.queue.lastIndex) playIndex(s.index + 1, startFor(s.index + 1))
+        else if (s.repeat == Repeat.ALL && s.queue.isNotEmpty()) playIndex(0, startFor(0))
     }
 
     /** 3 秒以上再生していれば曲の頭へ、そうでなければ前の曲へ。 */
     fun previous() {
         val s = _state.value
-        if (s.positionMs > 3000 || s.index <= 0) seekTo(0) else playIndex(s.index - 1)
+        if (s.positionMs > 3000 || s.index <= 0) seekTo(0) else playIndex(s.index - 1, startFor(s.index - 1))
     }
 
     fun seekTo(ms: Long) {

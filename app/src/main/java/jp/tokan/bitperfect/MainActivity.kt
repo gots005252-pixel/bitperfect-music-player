@@ -54,7 +54,11 @@ class MainActivity : ComponentActivity() {
             // Pixel の壁紙に合わせた Material You 配色
             val scheme = if (isSystemInDarkTheme()) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
             MaterialTheme(colorScheme = scheme) {
-                Surface(Modifier.fillMaxSize()) { App(player, library) }
+                // 右から左に書く言語（アラビア語など）を選んだら画面の並びも反転する
+                val dir = if (I18n.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides dir) {
+                    Surface(Modifier.fillMaxSize()) { App(player, library) }
+                }
             }
         }
     }
@@ -123,9 +127,10 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
             if (!shuffle && list.getOrNull(i)?.uri == pvm.state.value.current?.uri && pvm.state.value.playState != PlayState.IDLE) go(Route.NowPlaying)
             else pvm.playList(list, i, shuffle)
         },
-        playEpisode = { t ->
+        playEpisode = { list, i ->
+            val t = list[i]
             if (t.uri == pvm.state.value.current?.uri && pvm.state.value.playState != PlayState.IDLE) go(Route.NowPlaying)
-            else pvm.playEpisode(t)
+            else pvm.playEpisodes(list, i)
         },
         actions = actions,
         addAllToPlaylist = { addTarget = it },
@@ -174,6 +179,10 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     Route.Search -> SearchScreen(lvm, lib, nav)
                     is Route.AlbumR -> AlbumDetail(lib.albums.firstOrNull { it.id == r.id && it.title == r.title } ?: lib.albums.firstOrNull { it.id == r.id }, nav)
                     is Route.ArtistR -> ArtistDetail(lib.artists.firstOrNull { it.name == r.name }, nav)
+                    is Route.ArtistSongsR -> lib.artists.firstOrNull { it.name == r.name }.let { a ->
+                        TrackListDetail(a?.name ?: r.name, tr("All songs"), a?.tracks ?: emptyList(), nav,
+                            menu = a?.let { listOf("Add all to playlist…" to { addTarget = it.tracks }) } ?: emptyList())
+                    }
                     is Route.PlaylistR -> {
                         val p = lib.playlists.firstOrNull { it.id == r.id }
                         if (p == null) LaunchedEffect(r) { back() } else PlaylistDetail(p, lvm, nav, onRename = { renaming = p }, onDeleted = back)

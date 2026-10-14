@@ -10,8 +10,9 @@ import androidx.compose.ui.unit.dp
 
 /** アイコン（アイコンライブラリを入れずに必要な分だけ定義。Material Symbols の形を簡略化）。 */
 object Icons {
+    // 右から左の言語では「戻る」「＞」の向きを自動で反転する
     private fun icon(name: String, block: PathBuilder.() -> Unit) =
-        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = name == "back" || name == "chevron")
             .apply { path(fill = SolidColor(Color.Black), pathFillType = PathFillType.EvenOdd, pathBuilder = block) }
             .build()
 

@@ -2,12 +2,14 @@ package jp.tokan.bitperfect
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
+import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -83,6 +85,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var positionBaseMs = 0L             // シーク開始位置（AudioTrack の再生位置に足す）
     private var positionJob: Job? = null
     private var loadJob: Job? = null
+    private var tagJob: Job? = null
 
     // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ許可
     private val mediaAttributes: AudioAttributes = AudioAttributes.Builder()
@@ -146,40 +149,57 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- キュー ----------
 
-    /** 一覧（アルバム・プレイリスト等）をキューにして start 番目から再生。 */
-    fun playList(tracks: List<Track>, start: Int = 0) {
-        if (tracks.isEmpty()) return
-        stop()
-        _state.update { it.copy(queue = tracks, index = -1) }
-        playIndex(start.coerceIn(0, tracks.lastIndex))
+    /** ファイル選択（複数可）。キューに追加し、何も再生していなければ先頭を再生。 */
+    fun addFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        uris.forEach { keepPermission(it) }
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) { uris.map { Track(it, Library.fileName(ctx, it)) } }
+            enqueue(tracks)
+        }
     }
 
-    /** キューの最後に追加。何も再生していなければ追加分の先頭から再生。 */
-    fun enqueue(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
+    /** フォルダ選択。サブフォルダを含む音声ファイルをキューに追加。 */
+    fun addFolder(tree: Uri) {
+        keepPermission(tree)
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) { runCatching { Library.scanTree(ctx, tree) }.getOrDefault(emptyList()) }
+            if (tracks.isEmpty()) addMessage("このフォルダに音声ファイルが見つかりません。", banner = true)
+            else enqueue(tracks)
+        }
+    }
+
+    private fun enqueue(tracks: List<Track>) {
         val start = _state.value.queue.size
         _state.update { it.copy(queue = it.queue + tracks) }
+        loadTags()
         if (_state.value.playState == PlayState.IDLE && _state.value.index < 0) playIndex(start)
-        else addMessage("${tracks.size} 曲をキューに追加しました。")
-    }
-
-    /** 今の曲の次に割り込ませる。 */
-    fun playNext(track: Track) {
-        val s = _state.value
-        if (s.index < 0) return enqueue(listOf(track))
-        _state.update { it.copy(queue = it.queue.toMutableList().apply { add(s.index + 1, track) }) }
-    }
-
-    fun removeFromQueue(i: Int) {
-        val s = _state.value
-        if (i == s.index || i !in s.queue.indices) return
-        _state.update { it.copy(queue = it.queue.filterIndexed { k, _ -> k != i }, index = if (i < it.index) it.index - 1 else it.index) }
     }
 
     fun clearQueue() {
         stop()
         _artwork.value = null
-        _state.update { it.copy(queue = emptyList(), index = -1, sourceShort = null, badge = "", durationMs = 0, positionMs = 0) }
+        _state.update { it.copy(queue = emptyList(), index = -1, sourceShort = null, badge = "", durationMs = 0) }
+    }
+
+    /** キュー内のタグを順に読み込む（表示用。再生とは独立）。 */
+    private fun loadTags() {
+        if (tagJob?.isActive == true) return
+        tagJob = viewModelScope.launch {
+            while (true) {
+                val q = _state.value.queue
+                val i = q.indexOfFirst { it.title == null && it.durationMs == 0L && it.artist == null }
+                    .takeIf { it >= 0 } ?: break
+                val t = withContext(Dispatchers.IO) { Library.readTags(ctx, q[i]) }
+                // タグが無いファイルの再読込を避けるため durationMs を -1 にしておく
+                val done = if (t.title == null && t.artist == null && t.durationMs == 0L) t.copy(durationMs = -1) else t
+                _state.update { s -> if (s.queue.getOrNull(i)?.uri == t.uri) s.copy(queue = s.queue.toMutableList().also { it[i] = done }) else s }
+            }
+        }
+    }
+
+    private fun keepPermission(uri: Uri) {
+        try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
     }
 
     // ---------- 再生制御 ----------
@@ -232,7 +252,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         loadJob = viewModelScope.launch {
-            launch { _artwork.value = withContext(Dispatchers.IO) { ArtCache.load(ctx, track.uri, 800) } }
+            launch { _artwork.value = withContext(Dispatchers.IO) { Library.readArtwork(ctx, track.uri) } }
             // ヘッダー解析とデコーダー起動は重いので UI スレッド外で行う
             val probe = withContext(Dispatchers.IO) {
                 runCatching { PcmSources.open(ctx, track.uri).use { Probe(it) } }

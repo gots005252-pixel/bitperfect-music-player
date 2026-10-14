@@ -17,7 +17,20 @@ android {
         versionName = "0.1-stage3"
     }
 
+    // CI でビルドのたびに署名鍵が変わると上書きインストールできないため、固定のデバッグ鍵を使う
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
         }

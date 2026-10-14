@@ -109,29 +109,115 @@ object TextIndex {
         return Comparator { a, b -> c.compare(a, b) }
     }
 
-    // 縦並びタブ（5〜9 項目）の固定の区切り：表示名と、含める見出し文字
+    /** 縦並びタブの 1 項目：表示名・補足（漢字の画数など）・一覧での先頭位置・項目があるか。 */
+    data class Section(val label: String, val sub: String, val start: Int, val enabled: Boolean)
+
+    // 縦並びタブ（5〜9 項目）の固定の区切り：表示名と、含める見出し文字。
+    // 各言語で一般的な字母の並び・まとまり（五十音の行、デーヴァナーガリーの調音点ごとの列など）に沿って区切り、
+    // 表示名は「最初の文字–最後の文字」として、どの文字がどこにあるか一目でわかるようにする。
     private val fixedGroups: Map<String, List<Pair<String, String>>> = mapOf(
         "ABC" to listOf("A–C" to "ABC", "D–F" to "DEF", "G–I" to "GHI", "J–L" to "JKL", "M–O" to "MNO", "P–R" to "PQR", "S–U" to "STU", "V–Z" to "VWXYZ"),
-        "かな" to listOf("あ" to "あ", "か" to "か", "さ" to "さ", "た" to "た", "な" to "な", "は" to "は", "ま" to "ま", "や〜わ" to "やらわ"),
-        "한글" to listOf("ㄱㄴ" to "ㄱㄴ", "ㄷㄹ" to "ㄷㄹ", "ㅁㅂ" to "ㅁㅂ", "ㅅ" to "ㅅ", "ㅇ" to "ㅇ", "ㅈㅊ" to "ㅈㅊ", "ㅋ〜ㅎ" to "ㅋㅌㅍㅎ"),
+        "かな" to listOf("あ" to "あ", "か" to "か", "さ" to "さ", "た" to "た", "な" to "な", "は" to "は", "ま" to "ま", "や–わ" to "やらわ"),
+        "한글" to listOf("ㄱ–ㄴ" to "ㄱㄴ", "ㄷ–ㄹ" to "ㄷㄹ", "ㅁ–ㅂ" to "ㅁㅂ", "ㅅ" to "ㅅ", "ㅇ" to "ㅇ", "ㅈ–ㅊ" to "ㅈㅊ", "ㅋ–ㅎ" to "ㅋㅌㅍㅎ"),
         "АБВ" to listOf("А–Г" to "АБВГҐ", "Д–И" to "ДЕЄЖЗИІЇ", "Й–М" to "ЙКЛМ", "Н–Р" to "НОПР", "С–Ф" to "СТУФ", "Х–Я" to "ХЦЧШЩЪЫЬЭЮЯ"),
         "ΑΒΓ" to listOf("Α–Δ" to "ΑΒΓΔ", "Ε–Θ" to "ΕΖΗΘ", "Ι–Μ" to "ΙΚΛΜ", "Ν–Π" to "ΝΞΟΠ", "Ρ–Υ" to "ΡΣΤΥ", "Φ–Ω" to "ΦΧΨΩ"),
+        // アラビア文字（ペルシア語・ウルドゥー語の追加文字は形の近い文字の組へ）
+        "ابج" to listOf(
+            "ا–ث" to "اٱبپتثٹ", "ج–د" to "جچحخدڈ", "ذ–س" to "ذرڑزژس", "ش–ط" to "شصضط",
+            "ظ–ف" to "ظعغف", "ق–م" to "قكکگلم", "ن–ي" to "نںهةھۀوؤيىیئےۓ",
+        ),
+        "אבג" to listOf("א–ד" to "אבגד", "ה–ח" to "הוזח", "ט–ל" to "טיכךל", "מ–ע" to "מםנןסע", "פ–ק" to "פףצץק", "ר–ת" to "רשת"),
+        "ไทย" to listOf(
+            "ก–ง" to "กขฃคฅฆง", "จ–ญ" to "จฉชซฌญ", "ฎ–ณ" to "ฎฏฐฑฒณ", "ด–น" to "ดตถทธน",
+            "บ–ม" to "บปผฝพฟภม", "ย–ว" to "ยรฤลฦว", "ศ–ฮ" to "ศษสหฬอฮ",
+        ),
+        // デーヴァナーガリー／ベンガル文字：母音、続いて子音の 5 列（調音点ごと）、半母音、歯擦音
+        "अ" to listOf(
+            "अ–औ" to "अआइईउऊऋॠऌएऐओऔऍऑ", "क–ङ" to "कखगघङ", "च–ञ" to "चछजझञ", "ट–ण" to "टठडढण",
+            "त–न" to "तथदधनऩ", "प–म" to "पफबभम", "य–व" to "यरऱलळव", "श–ह" to "शषसह",
+        ),
+        "অ" to listOf(
+            "অ–ঔ" to "অআইঈউঊঋএঐওঔ", "ক–ঙ" to "কখগঘঙ", "চ–ঞ" to "চছজঝঞ", "ট–ণ" to "টঠডঢণ",
+            "ত–ন" to "তথদধনৎ", "প–ম" to "পফবভম", "য–ব" to "যরলবয়", "শ–হ" to "শষসহ",
+        ),
     )
 
     /**
-     * 縦並びタブ：並べ済みの一覧（letters は各行の見出し文字）を 5〜9 個に区切り、(表示名, 先頭の位置, 項目があるか) を返す。
-     * 決まった区切りのない文字（漢字・アラビア文字など）は件数で等分し、各区切りの先頭の文字を表示名にする。
+     * 縦並びタブ：並べ済みの一覧（letters は各行の見出し文字）を 5〜9 個に区切る。
+     * 漢字は部首でまとめ（文字コード順＝部首・画数の順）、「亻–土 / 2–3画」のように部首の範囲と部首の画数で示す。
      */
-    fun sections(script: String, letters: List<String>): List<Triple<String, Int, Boolean>> {
+    fun sections(script: String, letters: List<String>): List<Section> {
+        if (script == "漢字") return kanjiSections(letters)
         val groups = fixedGroups[script]
-        if (groups != null) return groups.map { (label, set) ->
-            val i = letters.indexOfFirst { it.isNotEmpty() && set.contains(it) }
-            Triple(label, i.coerceAtLeast(0), i >= 0)
+        if (groups != null) {
+            val firsts = groups.map { (_, set) -> letters.indexOfFirst { it.isNotEmpty() && set.contains(it) } }
+            // どの組にも入らない文字（まれな字母）は、すぐ前の組の続きとして扱う
+            return groups.mapIndexed { i, (label, _) -> Section(label, "", firsts[i].coerceAtLeast(0), firsts[i] >= 0) }
         }
         if (letters.isEmpty()) return emptyList()
         val k = minOf(8, letters.size)
-        return (0 until k).map { g -> letters.size * g / k }.distinctBy { letters[it] }
-            .map { Triple(letters[it].ifEmpty { "#" }, it, true) }
+        val starts = (0 until k).map { g -> letters.size * g / k }.distinctBy { letters[it] }
+        return starts.mapIndexed { i, st ->
+            val end = (starts.getOrNull(i + 1) ?: letters.size) - 1
+            val a = letters[st].ifEmpty { "#" }; val b = letters[end].ifEmpty { "#" }
+            Section(if (a == b) a else "$a–$b", "", st, true)
+        }
+    }
+
+    // ---- 漢字：部首（康熙部首 214）----
+
+    // 康熙部首 n（1〜214）の統合漢字。U+2F00〜U+2FD5 の互換分解から得る（部首の字は、その部首の並びの先頭にある）。
+    private val radicalChars: List<Int> by lazy {
+        val raw = (0 until 214).map { Normalizer.normalize(String(Character.toChars(0x2F00 + it)), Normalizer.Form.NFKC).codePointAt(0) }
+        // 二分探索のため単調増加にそろえる（例外的に順序が前後する部首があっても破綻しないように）
+        var m = 0
+        raw.map { c -> m = maxOf(m, c); m }
+    }
+
+    /** 統合漢字（U+4E00〜）の部首番号（1〜214）。拡張 A は 1、互換漢字は 214 とみなす。 */
+    fun radicalOf(cp: Int): Int {
+        if (cp < 0x4E00) return 1
+        if (cp > 0x9FFF) return 214
+        val starts = radicalChars
+        var lo = 0; var hi = starts.size - 1; var ans = 0
+        while (lo <= hi) {
+            val mid = (lo + hi) / 2
+            if (starts[mid] <= cp) { ans = mid; lo = mid + 1 } else hi = mid - 1
+        }
+        return ans + 1
+    }
+
+    /** 部首そのものの画数（康熙部首の番号の範囲で決まる）。 */
+    private fun radicalStrokes(r: Int): Int = when {
+        r <= 6 -> 1; r <= 29 -> 2; r <= 60 -> 3; r <= 94 -> 4; r <= 117 -> 5; r <= 146 -> 6; r <= 166 -> 7
+        r <= 175 -> 8; r <= 186 -> 9; r <= 194 -> 10; r <= 200 -> 11; r <= 204 -> 12; r <= 208 -> 13
+        r <= 210 -> 14; r == 211 -> 15; r <= 213 -> 16; else -> 17
+    }
+
+    // 名前で目にすることの多い形（にんべん・さんずい など）で表示する部首
+    private val radicalShown = mapOf(9 to "亻", 18 to "刂", 61 to "忄", 64 to "扌", 85 to "氵", 94 to "犭", 140 to "艹", 162 to "辶", 163 to "阝", 170 to "阝")
+
+    private fun radicalLabel(r: Int) = radicalShown[r] ?: Normalizer.normalize(String(Character.toChars(0x2F00 + r - 1)), Normalizer.Form.NFKC)
+
+    private fun kanjiSections(letters: List<String>): List<Section> {
+        if (letters.isEmpty()) return emptyList()
+        val rad = letters.map { radicalOf(it.ifEmpty { "一" }.codePointAt(0)) }
+        // 同じ部首が 2 つの項目に分かれないよう、部首の切れ目で 8 項目以内に区切る（件数がなるべく均等になるように）
+        val k = 8
+        val starts = mutableListOf(0)
+        for (g in 1 until k) {
+            var p = letters.size * g / k
+            while (p in 1 until rad.size && rad[p] == rad[p - 1]) p++
+            if (p < rad.size && p > starts.last()) starts += p
+        }
+        val unit = when (I18n.lang) { "ja", "zh", "zh-TW" -> "画"; "ko" -> "획"; else -> "" }
+        return starts.mapIndexed { i, st ->
+            val end = (starts.getOrNull(i + 1) ?: rad.size) - 1
+            val r1 = rad[st]; val r2 = rad[end]
+            val label = if (r1 == r2) radicalLabel(r1) else "${radicalLabel(r1)}–${radicalLabel(r2)}"
+            val s1 = radicalStrokes(r1); val s2 = radicalStrokes(r2)
+            Section(label, (if (s1 == s2) "$s1" else "$s1–$s2") + unit, st, true)
+        }
     }
 
     /** 見出し文字の並び順（かなは五十音順、ハングルは字母順、その他は文字コード順）。 */

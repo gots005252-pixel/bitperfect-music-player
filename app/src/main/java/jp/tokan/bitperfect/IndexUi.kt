@@ -38,7 +38,7 @@ class IndexedNames<T>(
     val items: List<T>,
     val scripts: List<String>,                       // 横並びタブ（項目のある文字の種類のみ）
     val script: String,                              // 選択中（"" = すべて）
-    val sections: List<Triple<String, Int, Boolean>>, // 縦並びタブ：(表示名, 先頭の位置, 項目があるか)
+    val sections: List<TextIndex.Section>,            // 縦並びタブ
 ) {
     companion object {
         private const val MIN_ITEMS = 20 // これより少ない一覧には索引を出さない
@@ -58,7 +58,7 @@ class IndexedNames<T>(
                 var pos = 0
                 val secs = scripts.map { sc ->
                     val start = pos; pos += sorted.count { it.second.script == sc }
-                    Triple(label(sc), start, true)
+                    TextIndex.Section(if (sc == "#") "#" else label(sc), "", start, true)
                 }
                 return IndexedNames(sorted.map { it.first }, if (scripts.size > 1) scripts else emptyList(), "", secs)
             }
@@ -72,7 +72,6 @@ class IndexedNames<T>(
 
         /** 横並びタブの表示名（日本語ではアルファベット・カナ・漢字）。 */
         fun label(script: String): String = when {
-            I18n.lang == "ja" && script == "ABC" -> "アルファベット"
             I18n.lang == "ja" && script == "かな" -> "カナ"
             I18n.lang == "ja" && script == "#" -> "数字・記号"
             I18n.lang in setOf("zh", "zh-TW") && script == "漢字" -> if (I18n.lang == "zh") "汉字" else "漢字"
@@ -109,7 +108,7 @@ fun <T> IndexedList(idx: IndexedNames<T>, state: LazyListState, header: Int, con
     val current by remember(secs) {
         derivedStateOf {
             val first = state.firstVisibleItemIndex - header
-            secs.indexOfLast { it.third && it.second <= first }.coerceAtLeast(0)
+            secs.indexOfLast { it.enabled && it.start <= first }.coerceAtLeast(0)
         }
     }
     Row(Modifier.fillMaxSize()) {
@@ -119,24 +118,27 @@ fun <T> IndexedList(idx: IndexedNames<T>, state: LazyListState, header: Int, con
                 Modifier.width(56.dp).fillMaxHeight().padding(vertical = 8.dp, horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
             ) {
-                secs.forEachIndexed { i, (label, start, enabled) ->
+                secs.forEachIndexed { i, (label, sub, start, enabled) ->
                     val on = i == current
                     Box(
                         Modifier.fillMaxWidth().weight(1f, fill = false).clip(MaterialTheme.shapes.small)
                             .background(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                             .clickable(enabled = enabled) { scope.launch { state.scrollToItem(start + header) } }
-                            .padding(vertical = 10.dp, horizontal = 2.dp),
+                            .padding(vertical = if (sub.isEmpty()) 10.dp else 5.dp, horizontal = 2.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            label, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1,
-                            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
-                            color = when {
-                                on -> MaterialTheme.colorScheme.onPrimaryContainer
-                                enabled -> MaterialTheme.colorScheme.onSurface
-                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-                            },
-                        )
+                        val fg = when {
+                            on -> MaterialTheme.colorScheme.onPrimaryContainer
+                            enabled -> MaterialTheme.colorScheme.onSurface
+                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            androidx.compose.material3.Text(
+                                label, fontSize = if (label.length > 3) 12.sp else 14.sp, textAlign = TextAlign.Center, maxLines = 1,
+                                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, color = fg,
+                            )
+                            if (sub.isNotEmpty()) androidx.compose.material3.Text(sub, fontSize = 10.sp, maxLines = 1, color = fg.copy(alpha = 0.7f))
+                        }
                     }
                 }
             }

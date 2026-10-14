@@ -99,7 +99,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     var tab by rememberSaveable { mutableStateOf(1) }
     // Scroll position per tab (kept when returning from details or switching tabs)
     val songsState = rememberLazyListState()
-    val albumsState = rememberLazyGridState()
+    val albumsState = rememberLazyListState()
     val artistsState = rememberLazyListState()
     val playlistsState = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
@@ -110,6 +110,8 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     var artistScript by rememberSaveable { mutableStateOf("") }
     val songIdx = remember(lib.tracks, songScript, I18n.lang) { IndexedNames.build(lib.tracks, { it.displayTitle }, songScript) }
     val artistIdx = remember(lib.artists, artistScript, I18n.lang) { IndexedNames.build(lib.artists, { it.name }, artistScript) }
+    var albumScript by rememberSaveable { mutableStateOf("") }
+    val albumIdx = remember(lib.albums, albumScript, I18n.lang) { IndexedNames.build(lib.albums, { it.title }, albumScript) }
     val songs = songIdx.items
     val artists = artistIdx.items
     Column(Modifier.fillMaxSize()) {
@@ -148,15 +150,17 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                     }
                 }
             }
-            1 -> LazyVerticalGrid(
-                GridCells.Adaptive(150.dp), state = albumsState, contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                items(lib.albums, key = { "${it.id}/${it.title}" }) { a ->
-                    Column(Modifier.clip(MaterialTheme.shapes.medium).clickable { nav.go(Route.AlbumR(a.id, a.title)) }) {
-                        AlbumArt(a.id, Modifier.fillMaxWidth().aspectRatio(1f), 10.dp)
-                        Text(a.title, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                        Text(a.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            1 -> Column {
+                ScriptTabs(albumIdx.scripts, albumScript) { albumScript = it; scope.launch { albumsState.scrollToItem(0) } }
+                IndexedList(albumIdx, albumsState, header = 0) {
+                    items(albumIdx.items, key = { "${it.id}/${it.title}" }) { a ->
+                        Column(Modifier.fillMaxWidth().clickable { nav.go(Route.AlbumR(a.id, a.title)) }.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            Text(a.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOfNotNull(a.artist.ifBlank { null }, a.year.takeIf { it > 0 }?.toString(), countLabel(a.tracks.size, "song")).joinToString(" · "),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

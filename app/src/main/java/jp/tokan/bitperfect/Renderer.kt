@@ -11,7 +11,10 @@ import java.net.SocketTimeoutException
 import java.net.URL
 
 /** ネットワーク上の再生機器（AV アンプ・ネットワークプレーヤー等の DLNA/UPnP MediaRenderer）。 */
-data class DlnaRenderer(val name: String, val location: String, val avTransport: String, val rendering: String?)
+data class DlnaRenderer(val name: String, val location: String, val avTransport: String, val rendering: String?, val connMgr: String? = null)
+
+/** アンプに渡す形式：protocolInfo（http-get:*:mime:DLNA情報）と、HTTP で返す Content-Type。 */
+data class CastFormat(val protocolInfo: String, val mime: String, val dlnaFeatures: String)
 
 /**
  * DLNA のコントローラー（DMC）。アンプに「この URL を再生して」と指示し、再生・一時停止・シーク・位置取得を行う。
@@ -20,6 +23,7 @@ data class DlnaRenderer(val name: String, val location: String, val avTransport:
 object Renderers {
     private const val AVT = "urn:schemas-upnp-org:service:AVTransport:1"
     private const val RC = "urn:schemas-upnp-org:service:RenderingControl:1"
+    private const val CM = "urn:schemas-upnp-org:service:ConnectionManager:1"
 
     /** SSDP で MediaRenderer を探す。 */
     fun discover(timeoutMs: Int = 3000): List<DlnaRenderer> {
@@ -46,7 +50,7 @@ object Renderers {
 
     private fun describe(location: String): DlnaRenderer? {
         var name: String? = null; var urlBase: String? = null
-        var avt: String? = null; var rc: String? = null
+        var avt: String? = null; var rc: String? = null; var cm: String? = null
         var svcType: String? = null; var svcControl: String? = null
         get(location).byteInputStream().use { input ->
             val p = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true); setInput(input, null) }
@@ -68,6 +72,7 @@ object Renderers {
                             val ty = svcType ?: ""
                             if (ty.startsWith("urn:schemas-upnp-org:service:AVTransport:") && avt == null) avt = svcControl
                             if (ty.startsWith("urn:schemas-upnp-org:service:RenderingControl:") && rc == null) rc = svcControl
+                            if (ty.startsWith("urn:schemas-upnp-org:service:ConnectionManager:") && cm == null) cm = svcControl
                             svcType = null; svcControl = null
                         }
                         tag = ""
@@ -77,14 +82,54 @@ object Renderers {
         }
         val base = URL(urlBase ?: location)
         val a = avt ?: return null
-        return DlnaRenderer(name ?: location, location, URL(base, a).toString(), rc?.let { URL(base, it).toString() })
+        return DlnaRenderer(name ?: location, location, URL(base, a).toString(), rc?.let { URL(base, it).toString() }, cm?.let { URL(base, it).toString() })
     }
 
     // ---- 操作 ----
 
-    fun setUri(r: DlnaRenderer, url: String, t: Track, mime: String) {
+    fun setUri(r: DlnaRenderer, url: String, t: Track, f: CastFormat) {
         soap(r.avTransport, AVT, "SetAVTransportURI",
-            "<InstanceID>0</InstanceID><CurrentURI>${esc(url)}</CurrentURI><CurrentURIMetaData>${esc(didl(url, t, mime))}</CurrentURIMetaData>")
+            "<InstanceID>0</InstanceID><CurrentURI>${esc(url)}</CurrentURI><CurrentURIMetaData>${esc(didl(url, t, f))}</CurrentURIMetaData>")
+    }
+
+    /** アンプが受け付ける形式の一覧（GetProtocolInfo の Sink）。取れなければ空。 */
+    fun sinkProtocols(r: DlnaRenderer): List<String> {
+        val c = r.connMgr ?: return emptyList()
+        val x = soap(c, CM, "GetProtocolInfo", "")
+        return (value(x, "Sink") ?: "").replace("&amp;", "&").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    // 同じ形式の別表記（古い DLNA 機器は特定の表記しか受け付けないことがある）
+    private val mimeGroups = listOf(
+        listOf("audio/flac", "audio/x-flac"),
+        listOf("audio/mp4", "audio/x-m4a", "audio/m4a", "audio/aac", "audio/x-aac", "audio/mp4a-latm"),
+        listOf("audio/mpeg", "audio/mp3", "audio/x-mpeg", "audio/mpeg3"),
+        listOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"),
+        listOf("audio/aiff", "audio/x-aiff"),
+        listOf("audio/x-ms-wma"),
+        listOf("audio/x-dsf", "audio/dsf", "audio/x-dsd", "audio/dsd"),
+        listOf("audio/x-dff", "audio/dff"),
+        listOf("audio/ogg", "audio/x-ogg", "application/ogg"),
+        listOf("audio/opus"),
+    )
+
+    /**
+     * ファイルの形式に合う、アンプが受け付ける表記を選ぶ。
+     * 一覧が取れない機器なら標準の表記で送る。一覧にあるのに該当なし → null（この形式は非対応）。
+     */
+    fun chooseFormat(sinks: List<String>, mime: String): CastFormat? {
+        val group = mimeGroups.firstOrNull { mime.lowercase() in it } ?: listOf(mime.lowercase())
+        fun features(fourth: String): String {
+            val parts = fourth.split(';').filter { it.isNotEmpty() && it != "*" && !it.startsWith("DLNA.ORG_OP") && !it.startsWith("DLNA.ORG_FLAGS") && !it.startsWith("DLNA.ORG_CI") }
+            return (parts + listOf("DLNA.ORG_OP=01", "DLNA.ORG_CI=0", "DLNA.ORG_FLAGS=01700000000000000000000000000000")).joinToString(";")
+        }
+        val usable = sinks.filter { it.startsWith("http-get:", true) }
+        if (usable.isEmpty()) return CastFormat("http-get:*:$mime:${features("*")}", mime, features("*"))
+        val hit = usable.firstOrNull { it.split(':').getOrNull(2)?.lowercase() in group } ?: return null
+        val m = hit.split(':')[2]
+        val fourth = hit.split(':').drop(3).joinToString(":")
+        val f = features(fourth)
+        return CastFormat("http-get:*:$m:$f", m, f)
     }
 
     fun play(r: DlnaRenderer) = soap(r.avTransport, AVT, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
@@ -105,15 +150,15 @@ object Renderers {
 
     // ---- 補助 ----
 
-    private fun didl(url: String, t: Track, mime: String): String {
+    private fun didl(url: String, t: Track, f: CastFormat): String {
         val dur = if (t.durationMs > 0) " duration=\"${hms(t.durationMs)}.000\"" else ""
         val art = t.artUrl?.let { "<upnp:albumArtURI>${esc(it)}</upnp:albumArtURI>" } ?: ""
         return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
-            "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"1\" parentID=\"0\" restricted=\"1\">" +
+            "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" xmlns:dlna=\"urn:schemas-dlna-org:metadata-1-0/\"><item id=\"1\" parentID=\"0\" restricted=\"1\">" +
             "<dc:title>${esc(t.displayTitle)}</dc:title><dc:creator>${esc(t.displayArtist)}</dc:creator>" +
             "<upnp:artist>${esc(t.displayArtist)}</upnp:artist><upnp:album>${esc(t.displayAlbum)}</upnp:album>$art" +
             "<upnp:class>object.item.audioItem.musicTrack</upnp:class>" +
-            "<res protocolInfo=\"http-get:*:$mime:*\"$dur>${esc(url)}</res></item></DIDL-Lite>"
+            "<res protocolInfo=\"${esc(f.protocolInfo)}\"$dur>${esc(url)}</res></item></DIDL-Lite>"
     }
 
     private fun soap(control: String, service: String, action: String, args: String): String {

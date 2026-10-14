@@ -21,7 +21,10 @@ import kotlin.concurrent.thread
  * ・ファイルは加工せずそのまま送る（Range 指定に対応＝アンプ側でシーク可能）
  */
 object LocalServer {
-    private class Entry(val uri: Uri, val mime: String)
+    private class Entry(val uri: Uri, val mime: String, val features: String)
+
+    /** 動作記録（アンプからの要求と応答）。再生画面の Log に出す。 */
+    @Volatile var log: (String) -> Unit = {}
 
     private var socket: ServerSocket? = null
     private val files = ConcurrentHashMap<String, Entry>()
@@ -30,15 +33,15 @@ object LocalServer {
 
     /** この曲を配る URL（Wi-Fi の IPv4 アドレス）。Wi-Fi につながっていなければ例外。 */
     @Synchronized
-    fun urlFor(ctx: Context, uri: Uri, mime: String): String {
+    fun urlFor(ctx: Context, uri: Uri, f: CastFormat, ext: String): String {
         appCtx = ctx.applicationContext
         val ip = wifiAddress() ?: throw IOException("Not connected to Wi-Fi")
         val s = socket ?: ServerSocket(0).also { socket = it; acceptLoop(it) }
         if (files.size > 50) files.clear()
         val token = ByteArray(12).also(rnd::nextBytes).joinToString("") { "%02x".format(it) }
-        files[token] = Entry(uri, mime)
-        val ext = when (mime) { "audio/flac" -> "flac"; "audio/mpeg" -> "mp3"; "audio/mp4" -> "m4a"; "audio/wav" -> "wav"; else -> "bin" }
-        return "http://$ip:${s.localPort}/m/$token.$ext"
+        files[token] = Entry(uri, f.mime, f.dlnaFeatures)
+        // 拡張子で形式を判断する機器があるため、元ファイルの拡張子を付ける
+        return "http://$ip:${s.localPort}/m/$token.${ext.lowercase().ifEmpty { "bin" }}"
     }
 
     private fun wifiAddress(): String? = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
@@ -56,7 +59,7 @@ object LocalServer {
 
     private fun handle(c: Socket) {
         c.soTimeout = 30_000
-        if (!Lan.isLocal(c.inetAddress)) return
+        if (!Lan.isLocal(c.inetAddress)) { log("Refused connection from ${c.inetAddress.hostAddress} (outside home network)"); return }
         val input = BufferedInputStream(c.getInputStream())
         val lines = ArrayList<String>()
         val sb = StringBuilder()
@@ -72,8 +75,11 @@ object LocalServer {
         val out = c.getOutputStream()
         val token = path.substringAfter("/m/", "").substringBefore('.')
         val e = files[token]
-        if ((method != "GET" && method != "HEAD") || e == null) return status(out, "404 Not Found")
-        val afd = appCtx.contentResolver.openAssetFileDescriptor(e.uri, "r") ?: return status(out, "404 Not Found")
+        val rangeHdr = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter(':')?.trim()
+        log("Amp requested $method ${path.substringAfterLast('.')}${rangeHdr?.let { " ($it)" } ?: ""} from ${c.inetAddress.hostAddress}")
+        if ((method != "GET" && method != "HEAD") || e == null) { log("→ 404 (unknown file)"); return status(out, "404 Not Found") }
+        val afd = try { appCtx.contentResolver.openAssetFileDescriptor(e.uri, "r") } catch (x: Exception) { log("→ cannot open file: ${x.message}"); null }
+            ?: return status(out, "404 Not Found")
         afd.use {
             val total = if (afd.length >= 0) afd.length else afd.parcelFileDescriptor.statSize
             val range = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter('=')?.trim()
@@ -92,9 +98,10 @@ object LocalServer {
             if (len >= 0) head.append("Content-Length: $len\r\n")
             if (range != null && total > 0) head.append("Content-Range: bytes $start-$end/$total\r\n")
             head.append("Accept-Ranges: bytes\r\ntransferMode.dlna.org: Streaming\r\n")
-            head.append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
+            head.append("contentFeatures.dlna.org: ${e.features}\r\n")
             head.append("Connection: close\r\n\r\n")
             out.write(head.toString().toByteArray())
+            log("→ ${if (range != null && total > 0) "206" else "200"} ${e.mime}, ${if (len >= 0) "$len bytes" else "unknown length"}")
             if (method == "HEAD") return out.flush()
             FileInputStream(afd.fileDescriptor).use { fis ->
                 fis.channel.position(afd.startOffset + start)

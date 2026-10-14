@@ -666,15 +666,24 @@ class PlayerEngine private constructor(private val app: Application) {
 
     private suspend fun castStart(r: DlnaRenderer, track: Track, startMs: Long) {
         scope.launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
+        LocalServer.log = { m -> scope.launch { addMessage(m) } }
         val mime = withContext(castIo) {
             runCatching {
                 val m = Renderers.mimeOf(track, if (track.isRemote) null else ctx.contentResolver.getType(track.uri))
+                // アンプが受け付ける形式の表記に合わせる（古い機器は表記違いを拒否する）
+                val sinks = runCatching { Renderers.sinkProtocols(r) }.getOrDefault(emptyList())
+                val f = Renderers.chooseFormat(sinks, m)
+                    ?: throw java.io.IOException("this amp does not accept ${track.ext.ifEmpty { m }} files (supported: " +
+                        sinks.mapNotNull { it.split(':').getOrNull(2) }.distinct().joinToString(", ") + ")")
+                scope.launch { addMessage("Sending to ${r.name} as ${f.protocolInfo}" + if (sinks.isEmpty()) " (amp did not report formats)" else "") }
                 // 端末内の曲はこのアプリが LAN 内で配信し、アンプに取りに来てもらう。ネットワーク上の曲は元の URL をそのまま渡す
-                val url = if (track.isRemote) track.uri.toString() else LocalServer.urlFor(ctx, track.uri, m)
+                val url = if (track.isRemote) track.uri.toString() else LocalServer.urlFor(ctx, track.uri, f, track.ext)
                 runCatching { Renderers.stop(r) }
-                Renderers.setUri(r, url, track, m)
+                Renderers.setUri(r, url, track, f)
+                // 受け付けて準備が終わる（TRANSITIONING が抜ける）のを待ってから再生
+                for (i in 0 until 12) { if (runCatching { Renderers.state(r) }.getOrNull() != "TRANSITIONING") break; Thread.sleep(250) }
                 Renderers.play(r)
-                m
+                f.mime
             }
         }.getOrElse { e ->
             _state.update { it.copy(playState = PlayState.IDLE, route = "Cannot play on ${r.name}", routeOk = false) }
@@ -697,11 +706,21 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         positionJob?.cancel()
         positionJob = scope.launch {
-            var sawPlaying = false; var lastPos = 0L; var lastDur = 0L; var tick = 0
+            var sawPlaying = false; var lastPos = 0L; var lastDur = 0L; var tick = 0; var waited = 0; var lastTs = ""
             while (true) {
                 delay(1000)
                 val st = withContext(castIo) { runCatching { Renderers.state(r) to Renderers.position(r) }.getOrNull() } ?: continue
                 val (ts, pd) = st
+                if (ts != lastTs) { addMessage("${r.name}: $ts"); lastTs = ts }
+                // 再生が始まらない：3 秒後に一度だけ再生を指示し直し、10 秒たっても駄目なら知らせる
+                if (!sawPlaying && ts != "PLAYING") {
+                    waited++
+                    if (waited == 3 && ts == "STOPPED") withContext(castIo) { runCatching { Renderers.play(r) } }
+                    if (waited == 10) {
+                        addMessage("${r.name} did not start playing (state: $ts). If the log has no “Amp requested” line, the amp never fetched the file.", banner = true)
+                        _state.update { it.copy(playState = PlayState.PAUSED) }
+                    }
+                }
                 if (ts == "PLAYING") { sawPlaying = true; lastPos = pd.first; if (pd.second > 0) lastDur = pd.second }
                 if (sawPlaying && (ts == "STOPPED" || ts == "NO_MEDIA_PRESENT") && _state.value.playState == PlayState.PLAYING) {
                     if (lastDur > 0 && lastPos > lastDur - 5000) { advanceAfterEnd(); return@launch }

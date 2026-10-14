@@ -85,11 +85,12 @@ class LibNav(
     val currentUri: android.net.Uri?,
 )
 
-private val TABS = listOf("曲", "アルバム", "アーティスト", "フォルダ", "プレイリスト", "ネットワーク", "ポッドキャスト")
+private val TABS = listOf("曲", "アルバム", "アーティスト", "フォルダ", "プレイリスト", "ネットワーク")
 
 @Composable
 fun LibraryHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     var tab by rememberSaveable { mutableStateOf(1) }
+    var section by rememberSaveable { mutableStateOf(0) } // 0 = 音楽、1 = ポッドキャスト
     // 各タブのスクロール位置（詳細画面から戻っても・タブを切り替えても保たれる）
     val songsState = rememberLazyListState()
     val albumsState = rememberLazyGridState()
@@ -102,8 +103,18 @@ fun LibraryHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     var newPlaylist by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("ライブラリ", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { nav.go(Route.Search) }) { Icon(Icons.Search, "検索") }
+            // 見出しがそのまま「音楽 / ポッドキャスト」の切り替え
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
+                listOf("音楽", "ポッドキャスト").forEachIndexed { i, label ->
+                    Text(
+                        label,
+                        Modifier.clip(MaterialTheme.shapes.small).clickable { section = i }.padding(end = 16.dp, top = 4.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                        color = if (section == i) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    )
+                }
+            }
+            if (section == 0) IconButton(onClick = { nav.go(Route.Search) }) { Icon(Icons.Search, "検索") }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.More, "メニュー") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -112,15 +123,15 @@ fun LibraryHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 }
             }
         }
+        if (section == 1) {
+            PodcastTab(nav, podState)
+            return@Column
+        }
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp, containerColor = Color.Transparent, divider = {}) {
             TABS.forEachIndexed { i, label -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) }) }
         }
         if (tab == 5) {
             NetworkTab(lib, vm, nav, netState)
-            return@Column
-        }
-        if (tab == 6) {
-            PodcastTab(nav, podState)
             return@Column
         }
         if (!lib.hasPermission && tab != 4) {

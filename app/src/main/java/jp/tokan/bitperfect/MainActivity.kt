@@ -32,13 +32,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
     private val vm: PlayerViewModel by viewModels()
@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun PlayerScreen(vm: PlayerViewModel) {
-    val s by vm.state.collectAsStateWithLifecycle()
+    val s by vm.state.collectAsState()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.onFileSelected(uri)
     }
@@ -73,8 +73,8 @@ fun PlayerScreen(vm: PlayerViewModel) {
         Text(s.deviceInfo, style = MaterialTheme.typography.bodySmall)
 
         // ---- 操作 ----
-        Button(onClick = { picker.launch(arrayOf("audio/wav", "audio/x-wav", "audio/wave", "audio/*")) }, Modifier.fillMaxWidth()) {
-            Text("音源を選択（第3段階は WAV のみ）")
+        Button(onClick = { picker.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) }, Modifier.fillMaxWidth()) {
+            Text(if (s.loading) "読み込み中…" else "音源を選択（WAV/FLAC/MP3/AAC/M4A/OGG/Opus など）")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = vm::play, Modifier.weight(1f)) { Text(if (s.playState == PlayState.PAUSED) "再開" else "再生") }
@@ -105,10 +105,12 @@ fun PlayerScreen(vm: PlayerViewModel) {
         }
 
         // ---- 音源 ----
-        Section("音源", "PCM：音を数値の列で表した非圧縮データ。") {
+        Section("音源", "PCM：音を数値の列で表した非圧縮データ。デコーダー：圧縮音声を PCM に戻す部品。") {
             Item("曲名", s.fileName ?: "未選択")
-            Item("ファイルのPCM形式", s.sourceFormat ?: "—")
-            Item("デコーダー出力", s.decodedFormat ?: "—")
+            Item("ファイルの形式", s.sourceFormat ?: "—")
+            Item("デコーダー", s.decoder ?: "—")
+            Item("デコーダー出力のPCM形式", s.decodedFormat ?: "—")
+            Item("アプリ内の形式変換", s.conversion ?: "なし")
         }
 
         // ---- 出力 ----

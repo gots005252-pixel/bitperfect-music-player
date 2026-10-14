@@ -19,11 +19,11 @@ jobs:
       # ubuntu ランナーには Android SDK がプリインストール済み（ANDROID_HOME）
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-      - name: Build debug APK
+      - name: Build release APK (R8 minified)
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew assembleDebug --no-daemon 2>&1 | tee build.log
+          ./gradlew assembleRelease --no-daemon 2>&1 | tee build.log
       - name: Report errors as annotations
         if: failure()
         run: |
@@ -34,7 +34,7 @@ jobs:
         if: success()
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          APK=app/build/outputs/apk/debug/app-debug.apk
+          APK=app/build/outputs/apk/release/app-release.apk
           B=$("$BT/aapt2" dump badging "$APK" 2>&1 | grep -E "^package:|sdkVersion|targetSdk|testOnly|native-code|^application:" | tr '\n' ' | ')
           X=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" 2>&1 | grep -iE "testOnly|debuggable|extractNativeLibs" | tr -s ' ' | tr '\n' ' | ')
           Z=$(unzip -l "$APK" | tail -1); D=$(unzip -l "$APK" | grep -c '\.dex$'); L=$(unzip -l "$APK" | grep -c '\.so$')
@@ -48,8 +48,8 @@ jobs:
       - uses: actions/upload-artifact@v5
         if: success()
         with:
-          name: BitPerfectPlayer-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: BitPerfectPlayer-apk
+          path: app/build/outputs/apk/release/app-release.apk
       - name: Publish APK to Releases (per build, never overwritten)
         if: success() && github.ref == 'refs/heads/main'
         env:
@@ -57,10 +57,10 @@ jobs:
         run: |
           N=${{ github.run_number }}
           F=BitPerfectPlayer-b$N.apk
-          cp app/build/outputs/apk/debug/app-debug.apk "$F"
+          cp app/build/outputs/apk/release/app-release.apk "$F"
           SUM=$(sha256sum "$F" | cut -c1-16)
           gh release delete latest --yes --cleanup-tag || true
           gh release create "build-$N" "$F" \
             --title "ビルド $N" \
-            --notes "commit ${GITHUB_SHA::7} の自動ビルド（デバッグ版・未検証）。SHA-256先頭: $SUM" \
+            --notes "commit ${GITHUB_SHA::7} の自動ビルド（R8最適化版・実機未検証）。SHA-256先頭: $SUM" \
             --target "$GITHUB_SHA" --latest

@@ -26,29 +26,20 @@ data class WavInfo(
     val totalFrames: Long get() = if (blockAlign > 0) dataSize / blockAlign else 0
     val durationMs: Long get() = if (sampleRate > 0) totalFrames * 1000 / sampleRate else 0
 
-    /** AudioTrack に渡すエンコーディング。対応しない組み合わせは null。 */
-    fun toAndroidEncoding(): Int? = when {
-        isFloat && bitsPerSample == 32 -> AudioFormat.ENCODING_PCM_FLOAT
-        isFloat -> null
-        bitsPerSample == 8 -> AudioFormat.ENCODING_PCM_8BIT
-        bitsPerSample == 16 -> AudioFormat.ENCODING_PCM_16BIT
-        bitsPerSample == 24 -> AudioFormat.ENCODING_PCM_24BIT_PACKED
-        bitsPerSample == 32 -> AudioFormat.ENCODING_PCM_32BIT
-        else -> null
-    }
-
-    /** 第3段階はモノラル/ステレオのみ。多チャンネルは後段階で対応。 */
-    fun toChannelMask(): Int? = when (channels) {
-        1 -> AudioFormat.CHANNEL_OUT_MONO
-        2 -> AudioFormat.CHANNEL_OUT_STEREO
-        else -> null
-    }
-
-    fun describe(): String {
-        val kind = if (isFloat) "浮動小数点" else "整数"
-        val valid = if (validBits != bitsPerSample) "（有効 ${validBits}bit）" else ""
-        return "PCM $kind ${bitsPerSample}bit$valid / ${sampleRate} Hz / ${channels}ch"
-    }
+    /** AudioTrack に渡す形式。対応しないビット深度は bytesPerSample=0 となり再生対象外。 */
+    fun pcmFormat() = PcmFormat(
+        encoding = when {
+            isFloat && bitsPerSample == 32 -> AudioFormat.ENCODING_PCM_FLOAT
+            isFloat -> AudioFormat.ENCODING_INVALID
+            bitsPerSample == 8 -> AudioFormat.ENCODING_PCM_8BIT
+            bitsPerSample == 16 -> AudioFormat.ENCODING_PCM_16BIT
+            bitsPerSample == 24 -> AudioFormat.ENCODING_PCM_24BIT_PACKED
+            bitsPerSample == 32 -> AudioFormat.ENCODING_PCM_32BIT
+            else -> AudioFormat.ENCODING_INVALID
+        },
+        sampleRate = sampleRate,
+        channels = channels,
+    )
 }
 
 class WavFormatException(message: String) : IOException(message)
@@ -76,14 +67,7 @@ object WavReader {
         }
         fun le(bytes: ByteArray) = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         fun skipExact(n: Long) {
-            var left = n
-            while (left > 0) {
-                val s = input.skip(left)
-                if (s <= 0) {
-                    if (input.read() < 0) throw WavFormatException("ファイルが途中で終わっています")
-                    left -= 1
-                } else left -= s
-            }
+            skipFully(input, n)
             pos += n
         }
 

@@ -12,12 +12,14 @@ import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class PlayState { IDLE, PLAYING, PAUSED }
 
@@ -33,7 +35,9 @@ data class UiState(
     val supportedMixer: List<String> = emptyList(),
     val fileName: String? = null,
     val sourceFormat: String? = null,
+    val decoder: String? = null,
     val decodedFormat: String? = null,
+    val conversion: String? = null,
     val durationMs: Long = 0,
     val positionMs: Long = 0,
     val requestedFormat: String? = null,
@@ -45,6 +49,7 @@ data class UiState(
     val verification: Verification = Verification.A,
     val verificationReasons: List<String> = emptyList(),
     val strictMode: Boolean = true,
+    val loading: Boolean = false,
     val playState: PlayState = PlayState.IDLE,
     val messages: List<String> = emptyList(),
 )
@@ -56,13 +61,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<UiState> = _state
 
     private var uri: Uri? = null
-    private var wav: WavInfo? = null
+    private var pcm: PcmFormat? = null          // 選択時に確認したデコーダー出力形式
     private var usb: AudioDeviceInfo? = null
     private var requestedMixer: AudioMixerAttributes? = null
     private var positionJob: Job? = null
 
+    // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ許可
     private val mediaAttributes: AudioAttributes = AudioAttributes.Builder()
-        // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ許可
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
@@ -74,13 +79,16 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private val player = PcmPlayer(app, object : PcmPlayer.Listener {
+    private val player = PcmPlayer(object : PcmPlayer.Listener {
         override fun onRouted(device: AudioDeviceInfo?) {
             _state.update { it.copy(routedDevice = device?.let { d -> "${d.productName}（type=${d.type}, id=${d.id}）" } ?: "不明") }
             evaluate()
         }
-        override fun onFinished() {
-            addMessage("再生が終了しました。")
+        override fun onFinished(inexactSamples: Long) {
+            addMessage(
+                if (inexactSamples > 0) "再生終了。注意: $inexactSamples サンプルが 24bit 整数で表せず丸められました（音源が 24bit を超える精度）。"
+                else "再生が終了しました。"
+            )
             stop()
         }
         override fun onError(message: String) {
@@ -89,7 +97,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     })
 
-    private val monitor = UsbAudioMonitor(audioManager) { device -> onUsbChanged(device) }
+    private val monitor = UsbAudioMonitor(audioManager, ::onUsbChanged)
 
     init {
         audioManager.addOnPreferredMixerAttributesChangedListener(app.mainExecutor, mixerListener)
@@ -99,27 +107,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- USB ----------
 
     private fun onUsbChanged(device: AudioDeviceInfo?) {
-        val wasConnected = usb != null
-        val lostDuringPlayback = wasConnected && device == null && _state.value.playState != PlayState.IDLE
         val previous = usb
         usb = device
-        if (lostDuringPlayback) {
+        if (previous != null && device == null && _state.value.playState != PlayState.IDLE) {
             addMessage("USB DAC が切断されたため再生を停止しました。再接続後に再生ボタンを押してください。")
             stop(clearFor = previous)
         }
         val supported = device?.let { d ->
-            try {
-                audioManager.getSupportedMixerAttributes(d).map(::describeMixer)
-            } catch (e: Exception) {
-                listOf("取得失敗: ${e.message}")
-            }
+            try { audioManager.getSupportedMixerAttributes(d).map(::describeMixer) }
+            catch (e: Exception) { listOf("取得失敗: ${e.message}") }
         } ?: emptyList()
-        _state.update {
-            it.copy(
-                usbDevice = device?.let { UsbAudioMonitor.describe(it) },
-                supportedMixer = supported,
-            )
-        }
+        _state.update { it.copy(usbDevice = device?.let(UsbAudioMonitor::describe), supportedMixer = supported) }
     }
 
     // ---------- ファイル ----------
@@ -127,33 +125,44 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun onFileSelected(selected: Uri) {
         stop()
         val ctx = getApplication<Application>()
-        val name = queryName(ctx, selected)
-        try {
-            val info = WavReader.parse(ctx, selected)
-            uri = selected
-            wav = info
-            _state.update {
-                it.copy(
-                    fileName = name,
-                    sourceFormat = "WAV / " + info.describe(),
-                    decodedFormat = info.describe() + "（WAV はデコード不要のため同一）",
-                    durationMs = info.durationMs,
-                    positionMs = 0,
-                    messages = emptyList(),
-                )
+        uri = null
+        pcm = null
+        _state.update { it.copy(fileName = queryName(ctx, selected), loading = true, messages = emptyList(), positionMs = 0) }
+        viewModelScope.launch {
+            // ヘッダー解析とデコーダー起動は重いので UI スレッド外で行う
+            val result = withContext(Dispatchers.IO) { runCatching { PcmSources.open(ctx, selected).use { Probe(it) } } }
+            result.onSuccess { p ->
+                uri = selected
+                pcm = p.output
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        sourceFormat = p.source.describe(),
+                        decoder = p.decoder,
+                        decodedFormat = p.output.describe(),
+                        conversion = p.conversion,
+                        durationMs = p.source.durationMs,
+                    )
+                }
+                if (!p.source.lossless) {
+                    addMessage("非可逆圧縮のため、ビットパーフェクトの比較対象はファイルではなく「デコード後の PCM」です。デコーダーが違えば PCM も変わりえます。")
+                }
+                if (p.output.toAudioFormat() == null) {
+                    addMessage("この出力形式（${p.output.describe()}）は再生対象外です。")
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(loading = false, sourceFormat = null, decoder = null, decodedFormat = null, conversion = null, durationMs = 0) }
+                addMessage("読み込めません: ${e.message}（この端末のデコーダーが対応していない形式の可能性）")
             }
-            if (info.toAndroidEncoding() == null || info.toChannelMask() == null) {
-                addMessage("この WAV の形式（${info.describe()}）は第3段階では再生対象外です（モノラル/ステレオ、8/16/24/32bit整数・32bit float のみ）。")
-            }
-            if (info.validBits != info.bitsPerSample) {
-                addMessage("注意: 有効ビット ${info.validBits}bit を ${info.bitsPerSample}bit コンテナで送ります（下位ビットはファイルの値そのまま）。")
-            }
-        } catch (e: Exception) {
-            uri = null
-            wav = null
-            _state.update { it.copy(fileName = name, sourceFormat = null, decodedFormat = null, durationMs = 0) }
-            addMessage("WAV として読めません: ${e.message}（第3段階は WAV のみ対応。FLAC/MP3 は第6段階）")
         }
+    }
+
+    /** close 前に必要な情報だけ写しておく。 */
+    private class Probe(s: PcmSource) {
+        val source = s.source
+        val output = s.output
+        val decoder = s.decoderName
+        val conversion = s.conversion
     }
 
     fun setStrictMode(v: Boolean) = _state.update { it.copy(strictMode = v) }
@@ -162,18 +171,14 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun play() {
         when (_state.value.playState) {
-            PlayState.PAUSED -> {
-                player.resume()
-                _state.update { it.copy(playState = PlayState.PLAYING) }
-                return
-            }
+            PlayState.PAUSED -> { player.resume(); _state.update { it.copy(playState = PlayState.PLAYING) }; return }
             PlayState.PLAYING -> return
             PlayState.IDLE -> Unit
         }
         val u = uri
-        val info = wav
-        if (u == null || info == null) {
-            addMessage("先に WAV ファイルを選択してください。")
+        val fmt = pcm
+        if (u == null || fmt == null) {
+            addMessage(if (_state.value.loading) "読み込み中です。" else "先に音源を選択してください。")
             return
         }
         val device = usb ?: monitor.currentUsbOutput()
@@ -182,48 +187,33 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         usb = device
-        val encoding = info.toAndroidEncoding()
-        val mask = info.toChannelMask()
-        if (encoding == null || mask == null) {
+        val wanted = fmt.toAudioFormat()
+        if (wanted == null) {
             addMessage("この形式は再生対象外です。")
             return
         }
+        _state.update { it.copy(requestedFormat = fmt.describe() + "（ビットパーフェクト）", messages = emptyList()) }
 
-        val wanted = AudioFormat.Builder()
-            .setEncoding(encoding)
-            .setSampleRate(info.sampleRate)
-            .setChannelMask(mask)
-            .build()
-        _state.update { it.copy(requestedFormat = UsbAudioMonitor.describeFormat(wanted) + "（ビットパーフェクト）", messages = emptyList()) }
-
-        // 1) DAC が報告するミキサー属性から、ファイルと完全一致する BIT_PERFECT を探す（変換はしない）
-        val supported = try {
-            audioManager.getSupportedMixerAttributes(device)
-        } catch (e: Exception) {
+        // DAC が報告するミキサー属性から、デコーダー出力と完全一致する BIT_PERFECT を探す（変換はしない）
+        val supported = try { audioManager.getSupportedMixerAttributes(device) } catch (e: Exception) {
             addMessage("getSupportedMixerAttributes 失敗: ${e.message}")
             emptyList()
         }
         val match = supported.firstOrNull {
-            it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
-                it.format.encoding == encoding &&
-                it.format.sampleRate == info.sampleRate &&
-                it.format.channelMask == mask
+            it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT && sameFormat(it.format, wanted)
         }
 
         val trackFormat: AudioFormat
         if (match != null) {
-            val ok = try {
-                audioManager.setPreferredMixerAttributes(mediaAttributes, device, match)
-            } catch (e: Exception) {
+            val ok = try { audioManager.setPreferredMixerAttributes(mediaAttributes, device, match) } catch (e: Exception) {
                 addMessage("setPreferredMixerAttributes 例外: ${e.message}")
                 false
             }
             requestedMixer = if (ok) match else null
-            val readback = audioManager.getPreferredMixerAttributes(mediaAttributes, device)
             _state.update {
                 it.copy(
                     requestResult = if (ok) "受理（true）" else "拒否（false）",
-                    apiReadback = readback?.let(::describeMixer) ?: "設定なし",
+                    apiReadback = readback(device),
                     outputMode = if (ok) "ビットパーフェクト要求（MIXER_BEHAVIOR_BIT_PERFECT）" else "通常ミキサー（要求が拒否された）",
                 )
             }
@@ -236,14 +226,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val reason = if (supported.none { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT })
                 "この端末＋DAC の組み合わせはビットパーフェクトのミキサー属性を1つも報告していません。"
             else
-                "ビットパーフェクト属性はありますが、この音源（${UsbAudioMonitor.describeFormat(wanted)}）と完全一致するものがありません。"
-            _state.update {
-                it.copy(
-                    requestResult = "要求せず（一致する属性なし）",
-                    apiReadback = audioManager.getPreferredMixerAttributes(mediaAttributes, device)?.let(::describeMixer) ?: "設定なし",
-                    outputMode = "通常ミキサー経由",
-                )
-            }
+                "ビットパーフェクト属性はありますが、この音源（${fmt.describe()}）と完全一致するものがありません。"
+            _state.update { it.copy(requestResult = "要求せず（一致する属性なし）", apiReadback = readback(device), outputMode = "通常ミキサー経由") }
             if (_state.value.strictMode) {
                 addMessage("厳密モードのため再生しません: $reason アプリは無断でサンプルレートや形式を変換しません。")
                 return
@@ -252,18 +236,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             trackFormat = wanted
         }
 
-        player.start(u, info, mediaAttributes, trackFormat, device)
-        if (!player.isActive) {
-            clearMixer(device)
+        val ctx = getApplication<Application>()
+        if (!player.start({ PcmSources.open(ctx, u) }, fmt, mediaAttributes, trackFormat, device)) {
+            stop(clearFor = device)
             return
         }
-        _state.update {
-            it.copy(
-                playState = PlayState.PLAYING,
-                trackFormat = player.actualTrackFormat()?.let { f -> UsbAudioMonitor.describeFormat(f) },
-            )
+        _state.update { it.copy(playState = PlayState.PLAYING, trackFormat = player.trackFormat()?.let(::describeAudioFormat)) }
+        positionJob?.cancel()
+        positionJob = viewModelScope.launch {
+            while (true) {
+                _state.update { it.copy(positionMs = player.positionMs()) }
+                delay(250)
+            }
         }
-        startPositionUpdates()
         evaluate()
     }
 
@@ -278,25 +263,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private fun stop(clearFor: AudioDeviceInfo?) {
         positionJob?.cancel()
         player.stop()
-        clearFor?.let(::clearMixer)
+        if (clearFor != null && requestedMixer != null) {
+            try { audioManager.clearPreferredMixerAttributes(mediaAttributes, clearFor) } catch (_: Exception) {}
+        }
+        requestedMixer = null
         _state.update { it.copy(playState = PlayState.IDLE, positionMs = 0, outputMode = "未再生", routedDevice = null) }
-    }
-
-    private fun clearMixer(device: AudioDeviceInfo) {
-        if (requestedMixer != null) {
-            try { audioManager.clearPreferredMixerAttributes(mediaAttributes, device) } catch (_: Exception) {}
-            requestedMixer = null
-        }
-    }
-
-    private fun startPositionUpdates() {
-        positionJob?.cancel()
-        positionJob = viewModelScope.launch {
-            while (true) {
-                _state.update { it.copy(positionMs = player.positionMs()) }
-                delay(200)
-            }
-        }
     }
 
     // ---------- 検証状態の判定 ----------
@@ -307,13 +278,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val requested = requestedMixer
         var b = true
         if (requested == null) { b = false; reasons += "ビットパーフェクトのミキサー属性が設定されていません。" }
-        val readback = device?.let { audioManager.getPreferredMixerAttributes(mediaAttributes, it) }
-        if (requested != null) {
-            if (readback == null) { b = false; reasons += "getPreferredMixerAttributes の読み戻しが空です。" }
-            else if (readback.mixerBehavior != AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT) { b = false; reasons += "読み戻しの動作が BIT_PERFECT ではありません。" }
-            else if (readback.format.encoding != requested.format.encoding ||
-                readback.format.sampleRate != requested.format.sampleRate ||
-                readback.format.channelMask != requested.format.channelMask) { b = false; reasons += "読み戻しの形式が要求と異なります。" }
+        else {
+            val rb = device?.let { audioManager.getPreferredMixerAttributes(mediaAttributes, it) }
+            when {
+                rb == null -> { b = false; reasons += "getPreferredMixerAttributes の読み戻しが空です。" }
+                rb.mixerBehavior != AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT -> { b = false; reasons += "読み戻しの動作が BIT_PERFECT ではありません。" }
+                !sameFormat(rb.format, requested.format) -> { b = false; reasons += "読み戻しの形式が要求と異なります。" }
+            }
         }
         val routed = player.routedDevice()
         if (routed == null) { b = false; reasons += "AudioTrack の実際の出力先がまだ確定していません。" }
@@ -324,13 +295,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 補助 ----------
 
+    private fun sameFormat(a: AudioFormat, b: AudioFormat) =
+        a.encoding == b.encoding && a.sampleRate == b.sampleRate && a.channelMask == b.channelMask
+
+    private fun readback(device: AudioDeviceInfo) =
+        audioManager.getPreferredMixerAttributes(mediaAttributes, device)?.let(::describeMixer) ?: "設定なし"
+
     private fun describeMixer(m: AudioMixerAttributes): String {
         val behavior = when (m.mixerBehavior) {
             AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT -> "BIT_PERFECT"
             AudioMixerAttributes.MIXER_BEHAVIOR_DEFAULT -> "DEFAULT"
             else -> "behavior=${m.mixerBehavior}"
         }
-        return "${UsbAudioMonitor.describeFormat(m.format)} [$behavior]"
+        return "${describeAudioFormat(m.format)} [$behavior]"
     }
 
     private fun addMessage(m: String) = _state.update { it.copy(messages = it.messages + m) }
@@ -348,4 +325,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         monitor.stop()
         audioManager.removeOnPreferredMixerAttributesChangedListener(mixerListener)
     }
+}
+
+fun describeAudioFormat(f: AudioFormat): String {
+    val ch = when (f.channelMask) {
+        AudioFormat.CHANNEL_OUT_MONO -> "モノラル"
+        AudioFormat.CHANNEL_OUT_STEREO -> "ステレオ"
+        else -> "${f.channelCount}ch"
+    }
+    return "${encodingName(f.encoding)} / ${f.sampleRate} Hz / $ch"
 }

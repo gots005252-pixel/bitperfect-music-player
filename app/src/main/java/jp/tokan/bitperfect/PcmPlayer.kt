@@ -1,29 +1,21 @@
 package jp.tokan.bitperfect
 
-import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRouting
 import android.media.AudioTrack
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import java.io.InputStream
-import java.nio.ByteBuffer
 
 /**
- * WAV の data チャンクをそのまま（無加工で）AudioTrack に書き込むプレーヤー。
- * アプリ側では音量変更・リサンプル・ch変換・ディザを一切行わない。
- * setVolume() も呼ばない（呼ぶとフレームワーク側でスケーリングが入りうるため）。
+ * PcmSource の出力を無加工のまま AudioTrack に書き込む。
+ * アプリ側では音量変更・リサンプル・ch変換・ディザを行わず、setVolume() も呼ばない。
  */
-class PcmPlayer(
-    private val context: Context,
-    private val listener: Listener,
-) {
+class PcmPlayer(private val listener: Listener) {
     interface Listener {
         fun onRouted(device: AudioDeviceInfo?)
-        fun onFinished()
+        fun onFinished(inexactSamples: Long)
         fun onError(message: String)
     }
 
@@ -31,27 +23,27 @@ class PcmPlayer(
     private var thread: Thread? = null
     @Volatile private var running = false
     @Volatile private var paused = false
-    private val pauseLock = Object()
+    private val lock = Object()
     private val main = Handler(Looper.getMainLooper())
 
     val isActive: Boolean get() = running
 
+    /** AudioTrack を作れなかった場合は false（理由は listener.onError へ）。 */
     fun start(
-        uri: Uri,
-        info: WavInfo,
+        openSource: () -> PcmSource,
+        expected: PcmFormat,
         attributes: AudioAttributes,
         format: AudioFormat,
-        preferredDevice: AudioDeviceInfo,
-    ) {
+        device: AudioDeviceInfo,
+    ): Boolean {
         stop()
-        val frameBytes = info.blockAlign
+        val frame = expected.frameBytes
         val minBuf = AudioTrack.getMinBufferSize(format.sampleRate, format.channelMask, format.encoding)
         if (minBuf <= 0) {
             listener.onError("この出力形式は AudioTrack が受け付けません（getMinBufferSize=$minBuf）")
-            return
+            return false
         }
-        val bufBytes = (minBuf * 4 / frameBytes) * frameBytes
-
+        val bufBytes = (minBuf * 4 / frame) * frame
         val t = try {
             AudioTrack.Builder()
                 .setAudioAttributes(attributes)
@@ -61,101 +53,50 @@ class PcmPlayer(
                 .build()
         } catch (e: Exception) {
             listener.onError("AudioTrack の作成に失敗: ${e.message}")
-            return
+            return false
         }
-        if (t.state != AudioTrack.STATE_INITIALIZED) {
-            t.release()
-            listener.onError("AudioTrack を初期化できませんでした")
-            return
-        }
-        t.setPreferredDevice(preferredDevice)
-        t.addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener { router ->
-            listener.onRouted(router.routedDevice)
-        }, main)
+        t.setPreferredDevice(device)
+        t.addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener { listener.onRouted(it.routedDevice) }, main)
         track = t
         running = true
         paused = false
-
-        thread = Thread({ feedLoop(uri, info, t, bufBytes) }, "pcm-feeder").also { it.start() }
+        thread = Thread({ feed(openSource, expected, t, bufBytes) }, "pcm-feeder").also { it.start() }
+        return true
     }
 
-    private fun feedLoop(uri: Uri, info: WavInfo, t: AudioTrack, chunkBytes: Int) {
-        var input: InputStream? = null
+    private fun feed(openSource: () -> PcmSource, expected: PcmFormat, t: AudioTrack, chunk: Int) {
+        var src: PcmSource? = null
         try {
-            input = context.contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("ファイルを開けません")
-            skipFully(input, info.dataOffset)
-
-            val raw = ByteArray(chunkBytes)
-            // WAV も Android(ARM) もリトルエンディアンなので、バイト列をそのまま渡す
-            val direct = ByteBuffer.allocateDirect(chunkBytes)
-            var remaining = info.dataSize - (info.dataSize % info.blockAlign)
+            src = openSource()
+            if (src.output != expected) {
+                throw IllegalStateException("再生時の出力形式が選択時と異なります（${src.output.describe()}）")
+            }
+            val buf = ByteArray(chunk)
             t.play()
-
-            while (running && remaining > 0) {
-                synchronized(pauseLock) {
-                    while (paused && running) pauseLock.wait()
-                }
-                if (!running) break
-                val want = minOf(chunkBytes.toLong(), remaining).toInt()
-                val n = readFrames(input, raw, want, info.blockAlign)
-                if (n <= 0) break
-                remaining -= n
-
-                direct.clear()
-                direct.put(raw, 0, n)
-                direct.flip()
-                while (direct.hasRemaining() && running) {
-                    val w = t.write(direct, direct.remaining(), AudioTrack.WRITE_BLOCKING)
-                    if (w < 0) {
-                        // ERROR_DEAD_OBJECT などは USB DAC 切断時に起こりうる
-                        throw IllegalStateException("AudioTrack.write エラー $w（出力デバイスが失われた可能性）")
-                    }
-                    // 一時停止で書き込みが途中で返った場合、残りデータは捨てずに再開を待つ
-                    synchronized(pauseLock) {
-                        while (paused && running) pauseLock.wait()
-                    }
+            while (running) {
+                val n = src.read(buf)
+                if (n < 0) break
+                var off = 0
+                while (off < n && running) {
+                    val w = t.write(buf, off, n - off, AudioTrack.WRITE_BLOCKING)
+                    // ERROR_DEAD_OBJECT などは USB DAC 切断時に起こりうる
+                    if (w < 0) throw IllegalStateException("AudioTrack.write エラー $w（出力デバイスが失われた可能性）")
+                    off += w
+                    // 一時停止で write が途中で返った場合、残りは捨てずに再開を待つ
+                    synchronized(lock) { while (paused && running) lock.wait() }
                 }
             }
             if (running) {
-                // 残りのバッファを再生し切るのを待つ
-                val endFrames = (info.dataSize / info.blockAlign).toInt()
                 t.stop() // stop() は書き込み済みデータを最後まで再生してから止まる
-                var waited = 0
-                while (running && t.playbackHeadPosition < endFrames && waited < 5000) {
-                    Thread.sleep(50)
-                    waited += 50
-                }
-                main.post { listener.onFinished() }
+                val inexact = src.inexactSamples
+                main.post { listener.onFinished(inexact) }
             }
-        } catch (e: InterruptedException) {
-            // stop() による中断
+        } catch (_: InterruptedException) {
         } catch (e: Exception) {
             // stop() 後に解放済み AudioTrack へ触れた例外は利用者に見せない
             if (running) main.post { listener.onError(e.message ?: e.toString()) }
         } finally {
-            try { input?.close() } catch (_: Exception) {}
-        }
-    }
-
-    private fun readFrames(input: InputStream, buf: ByteArray, want: Int, frame: Int): Int {
-        var off = 0
-        while (off < want) {
-            val r = input.read(buf, off, want - off)
-            if (r < 0) break
-            off += r
-        }
-        return off - (off % frame) // フレーム境界に揃える
-    }
-
-    private fun skipFully(input: InputStream, n: Long) {
-        var left = n
-        while (left > 0) {
-            val s = input.skip(left)
-            if (s <= 0) {
-                if (input.read() < 0) throw IllegalStateException("data 位置まで読み進められません")
-                left -= 1
-            } else left -= s
+            try { src?.close() } catch (_: Exception) {}
         }
     }
 
@@ -168,38 +109,25 @@ class PcmPlayer(
     fun resume() {
         val t = track ?: return
         try { t.play() } catch (_: IllegalStateException) {}
-        synchronized(pauseLock) {
-            paused = false
-            pauseLock.notifyAll()
-        }
+        synchronized(lock) { paused = false; lock.notifyAll() }
     }
 
     /** 再生位置（ミリ秒）。AudioTrack が実際に再生したフレーム数から計算。 */
     fun positionMs(): Long {
         val t = track ?: return 0
-        val rate = t.sampleRate.takeIf { it > 0 } ?: return 0
-        return (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) * 1000 / rate
+        return (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) * 1000 / t.sampleRate
     }
 
     fun routedDevice(): AudioDeviceInfo? = track?.routedDevice
-
-    fun actualTrackFormat(): AudioFormat? = track?.format
+    fun trackFormat(): AudioFormat? = track?.format
 
     fun stop() {
         running = false
-        synchronized(pauseLock) {
-            paused = false
-            pauseLock.notifyAll()
-        }
+        synchronized(lock) { paused = false; lock.notifyAll() }
         val t = track
         track = null
-        if (t != null) {
-            try { t.pause(); t.flush() } catch (_: Exception) {}
-        }
-        thread?.let {
-            it.interrupt()
-            try { it.join(1000) } catch (_: InterruptedException) {}
-        }
+        if (t != null) try { t.pause(); t.flush() } catch (_: Exception) {}
+        thread?.let { it.interrupt(); try { it.join(1000) } catch (_: InterruptedException) {} }
         thread = null
         t?.release()
     }

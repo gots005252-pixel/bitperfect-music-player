@@ -2,7 +2,6 @@ package jp.tokan.bitperfect
 
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
-import android.media.AudioFormat
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
@@ -46,24 +45,6 @@ class UsbAudioMonitor(
                 ?.joinToString { encodingName(it) } ?: "報告なし"
             val ch = d.channelCounts.takeIf { it.isNotEmpty() }?.joinToString() ?: "報告なし"
             return "${d.productName}（$type, id=${d.id}）\n対応レート: $rates\n対応形式: $enc\n対応ch数: $ch"
-        }
-
-        fun encodingName(e: Int): String = when (e) {
-            AudioFormat.ENCODING_PCM_8BIT -> "PCM 8bit"
-            AudioFormat.ENCODING_PCM_16BIT -> "PCM 16bit"
-            AudioFormat.ENCODING_PCM_24BIT_PACKED -> "PCM 24bit(packed)"
-            AudioFormat.ENCODING_PCM_32BIT -> "PCM 32bit整数"
-            AudioFormat.ENCODING_PCM_FLOAT -> "PCM float"
-            else -> "encoding=$e"
-        }
-
-        fun describeFormat(f: AudioFormat): String {
-            val ch = when (f.channelMask) {
-                AudioFormat.CHANNEL_OUT_MONO -> "モノラル"
-                AudioFormat.CHANNEL_OUT_STEREO -> "ステレオ"
-                else -> "mask=0x${Integer.toHexString(f.channelMask)}"
-            }
-            return "${encodingName(f.encoding)} / ${f.sampleRate} Hz / $ch"
         }
     }
 }

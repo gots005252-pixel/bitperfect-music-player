@@ -44,7 +44,8 @@ class PlaybackService : Service() {
 
     private lateinit var engine: PlayerEngine
     private lateinit var session: MediaSession
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var stopJob: kotlinx.coroutines.Job? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var foreground = false
 
@@ -94,6 +95,23 @@ class PlaybackService : Service() {
     private fun update(k: Key) {
         val t = k.track
         if (t == null || k.state == PlayState.IDLE) {
+            // 曲送りの瞬間も一時的に「停止」を通るので、2 秒続いたときだけ常駐をやめる
+            if (stopJob?.isActive != true) stopJob = scope.launch {
+                kotlinx.coroutines.delay(2000)
+                val s = engine.state.value
+                if (s.current == null || s.playState == PlayState.IDLE) shutdown()
+            }
+            if (foreground) return
+            shutdown()
+            return
+        }
+        stopJob?.cancel()
+        val playing = k.state == PlayState.PLAYING || k.state == PlayState.LOADING
+        updateNotification(k, t, playing)
+    }
+
+    private fun shutdown() {
+        run {
             // 停止したら常駐をやめて通知を消す
             releaseWifi()
             // startForegroundService で起動された直後は、止める場合でも一度 startForeground が必要
@@ -106,9 +124,10 @@ class PlaybackService : Service() {
             foreground = false
             session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_STOPPED, 0, 0f).build())
             stopSelf()
-            return
         }
-        val playing = k.state == PlayState.PLAYING || k.state == PlayState.LOADING
+    }
+
+    private fun updateNotification(k: Key, t: Track, playing: Boolean) {
         session.setMetadata(
             MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, t.displayTitle)

@@ -21,7 +21,7 @@ import kotlin.concurrent.thread
  * ・ファイルは加工せずそのまま送る（Range 指定に対応＝アンプ側でシーク可能）
  */
 object LocalServer {
-    private class Entry(val uri: Uri, val mime: String, val features: String)
+    private class Entry(val uri: Uri, val mime: String, val features: String, val pcm: Boolean = false, val startMs: Long = 0, val durationMs: Long = 0)
 
     /** 動作記録（アンプからの要求と応答）。再生画面の Log に出す。 */
     @Volatile var log: (String) -> Unit = {}
@@ -42,6 +42,21 @@ object LocalServer {
         files[token] = Entry(uri, f.mime, f.dlnaFeatures)
         // 拡張子で形式を判断する機器があるため、元ファイルの拡張子を付ける
         return "http://$ip:${s.localPort}/m/$token.${ext.lowercase().ifEmpty { "bin" }}"
+    }
+
+    /**
+     * アンプが元の形式に対応していないときの予備：スマホでデコードした PCM を WAV として流す URL。
+     * startMs から始まる（シークはこの URL を作り直して行う）。
+     */
+    @Synchronized
+    fun urlForPcm(ctx: Context, uri: Uri, f: CastFormat, startMs: Long, durationMs: Long): String {
+        appCtx = ctx.applicationContext
+        val ip = wifiAddress() ?: throw IOException("Not connected to Wi-Fi")
+        val s = socket ?: ServerSocket(0).also { socket = it; acceptLoop(it) }
+        if (files.size > 50) files.clear()
+        val token = ByteArray(12).also(rnd::nextBytes).joinToString("") { "%02x".format(it) }
+        files[token] = Entry(uri, f.mime, f.dlnaFeatures, pcm = true, startMs = startMs, durationMs = durationMs)
+        return "http://$ip:${s.localPort}/m/$token.wav"
     }
 
     private fun wifiAddress(): String? = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
@@ -78,6 +93,7 @@ object LocalServer {
         val rangeHdr = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter(':')?.trim()
         log("Amp requested $method ${path.substringAfterLast('.')}${rangeHdr?.let { " ($it)" } ?: ""} from ${c.inetAddress.hostAddress}")
         if ((method != "GET" && method != "HEAD") || e == null) { log("→ 404 (unknown file)"); return status(out, "404 Not Found") }
+        if (e.pcm) return servePcm(out, method, e)
         val afd = try { appCtx.contentResolver.openAssetFileDescriptor(e.uri, "r") } catch (x: Exception) { log("→ cannot open file: ${x.message}"); null }
             ?: return status(out, "404 Not Found")
         afd.use {
@@ -113,6 +129,53 @@ object LocalServer {
                     out.write(buf, 0, n); left -= n
                 }
             }
+            out.flush()
+        }
+    }
+
+    /** デコードして WAV（16bit または 24bit、リトルエンディアン）で流す。長さは曲の長さから計算し、過不足は無音／切り捨てで合わせる。 */
+    private fun servePcm(out: OutputStream, method: String, e: Entry) {
+        PcmSources.open(appCtx, e.uri, e.startMs).use { src ->
+            val f = src.output
+            val bits = if (f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT) 16 else 24
+            val frameOut = bits / 8 * f.channels
+            val frames = (e.durationMs - e.startMs).coerceAtLeast(1000) * f.sampleRate / 1000
+            val dataLen = (frames * frameOut).coerceAtMost(0xFFFFFFFFL - 36)
+            val hdr = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray()); putInt((36 + dataLen).toInt()); put("WAVE".toByteArray())
+                put("fmt ".toByteArray()); putInt(16); putShort(1); putShort(f.channels.toShort()); putInt(f.sampleRate)
+                putInt(f.sampleRate * frameOut); putShort(frameOut.toShort()); putShort(bits.toShort())
+                put("data".toByteArray()); putInt(dataLen.toInt())
+            }.array()
+            out.write(("HTTP/1.1 200 OK\r\nContent-Type: ${e.mime}\r\nContent-Length: ${44 + dataLen}\r\n" +
+                "transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: ${e.features}\r\nConnection: close\r\n\r\n").toByteArray())
+            log("→ 200 decoded to WAV ${bits}bit / ${f.sampleRate} Hz, ${44 + dataLen} bytes")
+            if (method == "HEAD") return out.flush()
+            out.write(hdr)
+            val inBuf = ByteArray(4096 * f.frameBytes)
+            val fl = FloatArray(4096 * f.channels)
+            val outBuf = ByteArray(fl.size * 3)
+            var left = dataLen
+            while (left > 0) {
+                val n = src.read(inBuf)
+                if (n <= 0) break
+                val chunk: ByteArray; val len: Int
+                if (f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT || f.encoding == android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED) {
+                    chunk = inBuf; len = n
+                } else { // 32bit 整数 / float → 24bit 整数
+                    val c = PcmCodec.toFloat(inBuf, n, f, fl)
+                    var p = 0
+                    for (i in 0 until c) {
+                        val v = (fl[i].coerceIn(-1f, 1f) * 8388607f).toInt()
+                        outBuf[p++] = v.toByte(); outBuf[p++] = (v shr 8).toByte(); outBuf[p++] = (v shr 16).toByte()
+                    }
+                    chunk = outBuf; len = p
+                }
+                val w = minOf(len.toLong(), left).toInt()
+                out.write(chunk, 0, w); left -= w
+            }
+            val zeros = ByteArray(8192)
+            while (left > 0) { val w = minOf(zeros.size.toLong(), left).toInt(); out.write(zeros, 0, w); left -= w }
             out.flush()
         }
     }

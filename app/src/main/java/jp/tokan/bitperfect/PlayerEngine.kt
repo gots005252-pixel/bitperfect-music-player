@@ -109,7 +109,9 @@ class PlayerEngine private constructor(private val app: Application) {
     private var loudText: String? = null          // 曲全体の解析結果（表示用）
     private var finishedUri: Uri? = null
     private var renderer: DlnaRenderer? = null      // 送り先のアンプ（null = このスマホ）
-    private val castIo = Dispatchers.IO.limitedParallelism(1) // アンプへの命令は順番どおりに          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
+    private val castIo = Dispatchers.IO.limitedParallelism(1) // アンプへの命令は順番どおりに
+    private var castPcm = false                    // アンプ非対応の形式をデコードして WAV で送っている（シークは送り直し）
+    private var castBaseMs = 0L                    // WAV で途中から送ったときの開始位置          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
 
     // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ BIT_PERFECT 経路を設定できる
     private val mediaAttributes: AudioAttributes = AudioAttributes.Builder()
@@ -368,6 +370,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val s = _state.value
         val target = ms.coerceIn(0, maxOf(0, s.durationMs - 500))
         renderer?.let { r ->
+            if (castPcm) { playIndex(s.index, target); return } // WAV 送出中は、その位置から送り直す
             if (s.playState == PlayState.PLAYING || s.playState == PlayState.PAUSED) {
                 scope.launch(castIo) { runCatching { Renderers.seek(r, target) } }
                 _state.update { it.copy(positionMs = target, seekMark = SystemClock.elapsedRealtime()) }
@@ -669,21 +672,41 @@ class PlayerEngine private constructor(private val app: Application) {
         LocalServer.log = { m -> scope.launch { addMessage(m) } }
         val mime = withContext(castIo) {
             runCatching {
-                val m = Renderers.mimeOf(track, if (track.isRemote) null else ctx.contentResolver.getType(track.uri))
+                // 形式はファイルの中身で判定（Android の登録情報や拡張子は誤っていることがある）
+                val head = if (track.isRemote) null else runCatching {
+                    ctx.contentResolver.openInputStream(track.uri)?.use { inp -> ByteArray(64).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } }
+                }.getOrNull()
+                val m = head?.let(Renderers::sniffMime) ?: Renderers.mimeOf(track, if (track.isRemote) null else ctx.contentResolver.getType(track.uri))
                 // アンプが受け付ける形式の表記に合わせる（古い機器は表記違いを拒否する）
                 val sinks = runCatching { Renderers.sinkProtocols(r) }.getOrDefault(emptyList())
-                val f = Renderers.chooseFormat(sinks, m)
-                    ?: throw java.io.IOException("this amp does not accept ${track.ext.ifEmpty { m }} files (supported: " +
-                        sinks.mapNotNull { it.split(':').getOrNull(2) }.distinct().joinToString(", ") + ")")
-                scope.launch { addMessage("Sending to ${r.name} as ${f.protocolInfo}" + if (sinks.isEmpty()) " (amp did not report formats)" else "") }
+                var f = Renderers.chooseFormat(sinks, m)
+                var pcm = false
+                if (f == null) {
+                    // アンプが非対応の形式：スマホでデコードして WAV で送る
+                    val w = Renderers.chooseFormat(sinks, "audio/wav")
+                        ?: throw java.io.IOException("this amp accepts neither $m nor WAV (supported: " +
+                            sinks.mapNotNull { it.split(':').getOrNull(2) }.distinct().joinToString(", ") + ")")
+                    f = w.copy(protocolInfo = w.protocolInfo.replace("DLNA.ORG_OP=01", "DLNA.ORG_OP=00"), dlnaFeatures = w.dlnaFeatures.replace("DLNA.ORG_OP=01", "DLNA.ORG_OP=00"))
+                    pcm = true
+                }
+                val ff: CastFormat = f!!
+                scope.launch { addMessage("File is $m. Sending to ${r.name} as ${ff.protocolInfo}" + (if (pcm) " (decoded on the phone, amp doesn’t support $m)" else "") + if (sinks.isEmpty()) " (amp did not report formats)" else "") }
+                castPcm = pcm; castBaseMs = if (pcm) startMs else 0
                 // 端末内の曲はこのアプリが LAN 内で配信し、アンプに取りに来てもらう。ネットワーク上の曲は元の URL をそのまま渡す
-                val url = if (track.isRemote) track.uri.toString() else LocalServer.urlFor(ctx, track.uri, f, track.ext)
+                val url = when {
+                    pcm -> {
+                        val dur = track.durationMs.takeIf { it > 0 } ?: PcmSources.open(ctx, track.uri).use { it.source.durationMs }
+                        LocalServer.urlForPcm(ctx, track.uri, ff, startMs, dur)
+                    }
+                    track.isRemote -> track.uri.toString()
+                    else -> LocalServer.urlFor(ctx, track.uri, ff, track.ext)
+                }
                 runCatching { Renderers.stop(r) }
-                Renderers.setUri(r, url, track, f)
+                Renderers.setUri(r, url, track, ff)
                 // 受け付けて準備が終わる（TRANSITIONING が抜ける）のを待ってから再生
                 for (i in 0 until 12) { if (runCatching { Renderers.state(r) }.getOrNull() != "TRANSITIONING") break; Thread.sleep(250) }
                 Renderers.play(r)
-                f.mime
+                ff.mime
             }
         }.getOrElse { e ->
             _state.update { it.copy(playState = PlayState.IDLE, route = "Cannot play on ${r.name}", routeOk = false) }
@@ -694,12 +717,12 @@ class PlayerEngine private constructor(private val app: Application) {
         _state.update {
             it.copy(
                 playState = PlayState.PLAYING, positionMs = startMs, seekMark = SystemClock.elapsedRealtime(),
-                route = "${r.name} · original file", routeOk = true, sourceShort = track.ext.ifEmpty { mime.substringAfter('/').uppercase() },
+                route = if (castPcm) "${r.name} · decoded WAV" else "${r.name} · original file", routeOk = !castPcm, sourceShort = track.ext.ifEmpty { mime.substringAfter('/').uppercase() },
                 outputFormat = "$mime (sent unchanged to ${r.name})",
-                fxInfo = "Sound processing is off: the amp receives the original file",
+                fxInfo = if (castPcm) "Sound processing is off: decoded on the phone and sent to the amp as lossless WAV" else "Sound processing is off: the amp receives the original file",
             )
         }
-        if (startMs > 0) withContext(castIo) {
+        if (startMs > 0 && !castPcm) withContext(castIo) {
             // 再生が始まってからシークする（始まる前のシークを受け付けない機器が多い）
             for (i in 0 until 20) { if (runCatching { Renderers.state(r) }.getOrNull() == "PLAYING") break; delay(250) }
             runCatching { Renderers.seek(r, startMs) }
@@ -729,12 +752,12 @@ class PlayerEngine private constructor(private val app: Application) {
                 }
                 _state.update {
                     it.copy(
-                        positionMs = if (ts == "PLAYING" || ts == "PAUSED_PLAYBACK") pd.first else it.positionMs,
-                        durationMs = if (pd.second > 0) pd.second else it.durationMs,
+                        positionMs = if (ts == "PLAYING" || ts == "PAUSED_PLAYBACK") castBaseMs + pd.first else it.positionMs,
+                        durationMs = if (pd.second > 0 && !castPcm) pd.second else it.durationMs,
                         playState = when (ts) { "PLAYING" -> PlayState.PLAYING; "PAUSED_PLAYBACK" -> PlayState.PAUSED; else -> it.playState },
                     )
                 }
-                if (track.podcast && ++tick % 5 == 0 && ts == "PLAYING") Podcasts.savePosition(track.uri.toString(), pd.first)
+                if (track.podcast && ++tick % 5 == 0 && ts == "PLAYING") Podcasts.savePosition(track.uri.toString(), castBaseMs + pd.first)
             }
         }
     }

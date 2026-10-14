@@ -208,6 +208,27 @@ object Renderers {
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
+    /**
+     * ファイル先頭の中身から形式を判定する（拡張子や Android の登録情報は誤っていることがあるため、これを最優先）。
+     */
+    fun sniffMime(h: ByteArray): String? {
+        fun at(i: Int, tag: String) = h.size >= i + tag.length && (tag.indices).all { h[i + it] == tag[it].code.toByte() }
+        return when {
+            at(0, "fLaC") -> "audio/flac"
+            at(4, "ftyp") -> "audio/mp4"
+            at(0, "RIFF") && at(8, "WAVE") -> "audio/wav"
+            at(0, "FORM") && (at(8, "AIFF") || at(8, "AIFC")) -> "audio/aiff"
+            at(0, "OggS") -> if (String(h, Charsets.ISO_8859_1).contains("OpusHead")) "audio/opus" else "audio/ogg"
+            at(0, "DSD ") -> "audio/x-dsf"
+            at(0, "FRM8") -> "audio/x-dff"
+            h.size >= 4 && h[0] == 0x30.toByte() && h[1] == 0x26.toByte() && h[2] == 0xB2.toByte() && h[3] == 0x75.toByte() -> "audio/x-ms-wma"
+            at(0, "ID3") -> "audio/mpeg"
+            h.size >= 2 && h[0] == 0xFF.toByte() && (h[1].toInt() and 0xE0) == 0xE0 ->
+                if ((h[1].toInt() and 0x06) == 0) "audio/aac" else "audio/mpeg" // ADTS の AAC / MPEG オーディオ
+            else -> null
+        }
+    }
+
     /** 拡張子から MIME 型を推定（アンプに渡す形式情報）。 */
     fun mimeOf(t: Track, contentType: String?): String {
         contentType?.takeIf { it.startsWith("audio/") }?.let { return it }

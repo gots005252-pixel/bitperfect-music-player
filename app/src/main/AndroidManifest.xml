@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- setPreferredMixerAttributes（出力ミキサー設定の変更）に必要。インストール時に自動許可される通常権限 -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
     <!-- ネットワーク権限なし。ファイルは SAF（ファイル選択）経由で読むためストレージ権限も不要。
          USB DAC は Android のオーディオフレームワーク経由で使うため UsbManager の権限も不要。 -->
 

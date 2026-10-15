@@ -241,8 +241,14 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
             listOf("missing" to "No art", "all" to "All", "review" to I18n.f("Check ({0})", reviewCount)), job.mode,
             Modifier.fillMaxWidth().padding(16.dp, 8.dp), enabled = !job.busy,
         ) { job.load(ctx, lib, it) }
-        if (!canFolder && job.mode != "review") TextButton(onClick = { imgPerm.launch(CoverArt.imagePermission) }, Modifier.padding(horizontal = 8.dp)) {
-            FitText("Also use images in album folders")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            if (!canFolder && job.mode != "review") TextButton(onClick = { imgPerm.launch(CoverArt.imagePermission) }, Modifier.weight(1f)) {
+                FitText("Also use images in album folders")
+            }
+            // ほかのアプリで保存した曲も確認なしで書き換えられるように（任意）
+            if (android.os.Build.VERSION.SDK_INT >= 30 && !TagEditor.allFiles()) TextButton(onClick = { TagEditor.openAllFilesSettings(ctx) }, Modifier.weight(1f)) {
+                FitText("Allow file access")
+            }
         }
         val list = job.items
         if (list == null) {
@@ -321,19 +327,5 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
         }
     }
 
-    job.fails?.let { f ->
-        AlertDialog(
-            onDismissRequest = { job.fails = null },
-            title = { Text(I18n.f("{0} could not be changed", countLabel(f.size, "song"))) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    f.take(50).forEach { (t, why) ->
-                        androidx.compose.material3.Text(t.fileName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        androidx.compose.material3.Text(why, Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { job.fails = null }) { Text("OK") } },
-        )
-    }
+    job.fails?.let { f -> WriteFailures(f) { job.fails = null } }
 }

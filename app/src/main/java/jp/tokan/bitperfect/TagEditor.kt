@@ -82,9 +82,26 @@ object TagEditor {
         class Permission(val name: String) : Grant()
     }
 
+    /** 「すべてのファイルへのアクセス」が許可されているか（あれば曲のファイルを直接書き換える）。 */
+    fun allFiles(): Boolean = Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()
+
+    /** 「すべてのファイルへのアクセス」の設定画面を開く。 */
+    fun openAllFilesSettings(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val i = android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + ctx.packageName))
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { ctx.startActivity(i) }.onFailure {
+            runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
+    }
+
+    /** 失敗の理由が「許可がない」ことか。 */
+    fun isPermissionError(why: String) = Regex("(?i)(security|permission|denied|EACCES|EPERM|not allowed|許可)").containsMatchIn(why)
+
     /** 書き込みの許可が必要なら、その求め方。全部書けるなら null。 */
     suspend fun needsGrant(ctx: Context, uris: List<Uri>): Grant? = withContext(Dispatchers.IO) {
         val cr = ctx.contentResolver
+        if (allFiles()) return@withContext null
         if (Build.VERSION.SDK_INT < 29) {
             return@withContext if (ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
                 Grant.Permission(Manifest.permission.WRITE_EXTERNAL_STORAGE) else null
@@ -141,7 +158,9 @@ object TagEditor {
                 pathOf(ctx, t.uri)?.let { paths += it }
                 ok++
             } catch (e: Exception) {
-                failed += t to (e.message?.takeIf { it.isNotBlank() }?.let { tr(it) } ?: e.javaClass.simpleName)
+                // 理由：翻訳できる文はそのまま、ほかは種類（SecurityException など）も付けて原因が分かるように
+                val msg = e.message?.takeIf { it.isNotBlank() }
+                failed += t to (if (msg != null && tr(msg) != msg) tr(msg) else listOfNotNull(e.javaClass.simpleName, msg).joinToString(": "))
                 android.util.Log.w("TagEditor", "failed: ${t.fileName}", e)
             } finally {
                 progress(i + 1)
@@ -160,6 +179,15 @@ object TagEditor {
 
     private fun writeBack(ctx: Context, uri: Uri, src: File) {
         val cr = ctx.contentResolver
+        // 「すべてのファイルへのアクセス」があれば、ファイルを直接上書き（どのアプリが保存した曲でも書ける）
+        if (allFiles()) pathOf(ctx, uri)?.let(::File)?.takeIf { it.exists() }?.let { f ->
+            java.io.RandomAccessFile(f, "rw").use { raf ->
+                raf.setLength(0)
+                src.inputStream().use { inp -> val b = ByteArray(1 shl 16); while (true) { val n = inp.read(b); if (n <= 0) break; raf.write(b, 0, n) } }
+                raf.fd.sync()
+            }
+            return
+        }
         // 上書きの開き方は機種で通るものが違うことがあるので、順に試す
         val first = runCatching {
             cr.openFileDescriptor(uri, "rwt")!!.use { pfd ->

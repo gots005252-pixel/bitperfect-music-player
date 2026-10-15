@@ -94,23 +94,38 @@ internal fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Resu
         }
     }
     // 失敗した曲と理由（何が起きたか分かるように）
-    fails?.let { f ->
-        AlertDialog(
-            onDismissRequest = { fails = null },
-            title = { Text(I18n.f("{0} could not be changed", countLabel(f.size, "song"))) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    f.take(50).forEach { (t, why) ->
-                        androidx.compose.material3.Text(t.fileName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        androidx.compose.material3.Text(why, Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                    if (f.size > 50) Text(I18n.f("…and {0} more", f.size - 50), style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = { TextButton(onClick = { fails = null }) { Text("OK") } },
-        )
-    }
+    fails?.let { f -> WriteFailures(f) { fails = null } }
     return TagSaver({ list, change -> if (!busy) { pending = list to change; busy = true; proceed() } }, busy, done, total)
+}
+
+/**
+ * 書き換えられなかった曲と理由。許可がないことが原因なら、「すべてのファイルへのアクセス」を
+ * 許可する設定画面へ案内する（許可すると、ほかのアプリで保存した曲も確認なしで書き換えられる）。
+ */
+@Composable
+fun WriteFailures(f: List<Pair<Track, String>>, onDismiss: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val perm = android.os.Build.VERSION.SDK_INT >= 30 && !TagEditor.allFiles() && f.any { TagEditor.isPermissionError(it.second) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(I18n.f("{0} could not be changed", countLabel(f.size, "song"))) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (perm) Text("The app is not allowed to change these files. Allow “All files access” for this app in the settings screen that opens, then try again.",
+                    Modifier.padding(bottom = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                f.take(50).forEach { (t, why) ->
+                    androidx.compose.material3.Text(t.fileName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    androidx.compose.material3.Text(why, Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (f.size > 50) Text(I18n.f("…and {0} more", f.size - 50), style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            if (perm) TextButton(onClick = { onDismiss(); TagEditor.openAllFilesSettings(ctx) }) { Text("Allow access") }
+            else TextButton(onClick = onDismiss) { Text("OK") }
+        },
+        dismissButton = { if (perm) TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
 
 @Composable

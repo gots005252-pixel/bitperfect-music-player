@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- setPreferredMixerAttributes（出力ミキサー設定の変更）に必要。インストール時に自動許可される通常権限 -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -7,6 +8,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <!-- アルバムのフォルダにあるジャケット画像（cover.jpg など）を使うとき（使う人だけ許可） -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- ほかのアプリで保存した曲のタグ・ジャケットを書き換えるとき（使う人が設定画面で許可した場合だけ） -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <!-- Android 12 以前は音楽専用の権限がないため、ストレージ読み取りで代用 -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 

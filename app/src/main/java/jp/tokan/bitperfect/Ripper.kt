@@ -44,6 +44,7 @@ data class RipState(
     val trackProgress: Float = 0f, // いまの曲の進み具合 0〜1
     val etaSec: Int = -1,          // 残りのおおよその秒数（不明なら -1）
     val saved: Int = 0,            // 保存まで終わった曲数
+    val perTrack: Map<Int, Float> = emptyMap(), // トラック番号 → 読み取り（照合を含む）の進み具合 0〜1
     val results: Map<Int, RipResult> = emptyMap(),
     val message: String? = null,
 ) {
@@ -214,7 +215,7 @@ object Ripper {
         val tracks = toc.tracks.filter { it.audio && it.number in s0.selected }
         if (tracks.isEmpty()) return
         job = scope.launch {
-            _state.update { it.copy(phase = RipState.Phase.RIPPING, results = emptyMap(), progress = 0f, message = null, saved = 0, trackPos = 0, trackCount = tracks.size, etaSec = -1) }
+            _state.update { it.copy(phase = RipState.Phase.RIPPING, results = emptyMap(), perTrack = emptyMap(), progress = 0f, message = null, saved = 0, trackPos = 0, trackCount = tracks.size, etaSec = -1) }
             RipService.start(app) // 画面を消しても・別のアプリに切り替えても止めない
             if (quiet) dr.setSpeed(8 * 176) else dr.setSpeed(0xFFFF) // 8 倍速 ＝ 静か
             val passes = if (verify) 2 else 1
@@ -234,6 +235,7 @@ object Ripper {
                         progress = doneSectors.toFloat() / totalSectors, speed = if (sec > 0) (doneSectors / 75.0 / sec).toFloat() else 0f,
                         step = step, current = track, trackPos = tracks.indexOfFirst { t -> t.number == track } + 1, trackCount = tracks.size,
                         trackProgress = (trackDone.toFloat() / per).coerceAtMost(1f),
+                        perTrack = it.perTrack + (track to (trackDone.toFloat() / per).coerceAtMost(1f)),
                         etaSec = if (rate > 0) ((totalSectors - doneSectors) / rate).toInt() else -1,
                     )
                 }

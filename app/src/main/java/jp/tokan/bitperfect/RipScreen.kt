@@ -341,12 +341,17 @@ private fun Disc(
                     Text("%2d".format(t.number), Modifier.width(28.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(s.titles[t.number].orEmpty().ifBlank { I18n.f("Track {0}", t.number) }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(fmt(t.durationMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Box(Modifier.width(32.dp), contentAlignment = Alignment.Center) {
+                    // 各トラックの進み具合：読み取り中は %（照合を含む）、読み終えて保存待ちは「保存待ち」、保存済みは ✓
+                    Box(Modifier.width(52.dp), contentAlignment = Alignment.CenterEnd) {
+                        val p = s.perTrack[t.number]
                         when {
                             s.results[t.number] == RipResult.FAILED || s.results[t.number] == RipResult.ERRORS ->
                                 Icon(Icons.Warn, "Errors", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
                             s.results[t.number] != null -> Icon(Icons.Check, "Done", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                            busy && s.current == t.number -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            busy && p != null && p >= 1f -> FitText("Saving", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            busy && p != null -> FitText("${(p * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold, translate = false)
+                            busy && t.number in s.selected -> FitText("–", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, translate = false)
                         }
                     }
                 }

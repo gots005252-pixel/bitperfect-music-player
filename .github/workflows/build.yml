@@ -27,7 +27,7 @@ jobs:
       - name: Report lint errors
         if: failure()
         run: |
-          grep -E "Error:|NewApi|requires API" lint.log | head -60 | while IFS= read -r line; do
+          grep -E "^e: |Error:|NewApi|requires API|What went wrong" -A2 lint.log | head -60 | while IFS= read -r line; do
             echo "::error::${line//%/%25}"
           done
           f=$(ls app/build/reports/lint-results-release.txt 2>/dev/null) && head -80 "$f" | while IFS= read -r line; do echo "::error::${line//%/%25}"; done || true

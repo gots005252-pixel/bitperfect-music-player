@@ -102,6 +102,13 @@ class LibNav(
 
 private val TABS = listOf("Songs", "Albums", "Artists", "Playlists")
 
+/** タブの名前。言語ごとに 4 つの文字幅がそろうよう選んだ語（i18n の "tab:…"）。無ければ英語。 */
+private fun tabLabel(i: Int): String {
+    val en = TABS[i]
+    val k = "tab:$en"
+    return I18n.tr(k).takeIf { it != k } ?: en
+}
+
 /** Music home: songs / albums / artists / playlists on this device. */
 @Composable
 fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
@@ -134,9 +141,11 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 }
             }
         }
-        ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp, containerColor = Color.Transparent, divider = {}) {
-            TABS.forEachIndexed { i, label ->
-                Tab(selected = tab == i, onClick = { tab = i }, text = { FitText(label) },
+        // 並び：アーティスト・アルバム・曲・プレイリスト（等幅のタブ）。中身の番号（0 曲・1 アルバム・2 アーティスト・3 プレイリスト）は従来どおり
+        val order = listOf(2, 1, 0, 3)
+        androidx.compose.material3.TabRow(selectedTabIndex = order.indexOf(tab), containerColor = Color.Transparent, divider = {}) {
+            order.forEach { i ->
+                Tab(selected = tab == i, onClick = { tab = i }, text = { FitText(tabLabel(i), translate = false) },
                     icon = { Icon(when (i) { 0 -> Icons.Note; 1 -> Icons.Album; 2 -> Icons.Person; else -> Icons.Playlist }, null) })
             }
         }

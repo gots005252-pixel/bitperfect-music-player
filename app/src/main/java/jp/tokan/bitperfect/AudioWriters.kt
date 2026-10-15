@@ -19,39 +19,50 @@ data class RipTags(
  * Android の MediaMuxer はタグを書けないため自前で組み立てる。
  */
 class M4aWriter(private val file: File, private val sampleRate: Int, private val channels: Int, private val bitrate: Int) : AutoCloseable {
-    private val raf = RandomAccessFile(file, "rw")
+    // 音声はいったん一時ファイルへ。閉じるときに「ftyp → moov（目次）→ mdat（音声）」の順で本ファイルを作る。
+    // 目次を先頭に置く（fast start）と、AV アンプなどネットワーク再生機器が最初から順に読むだけで再生できる
+    private val tmp = File(file.path + ".part")
+    private val data = tmp.outputStream().buffered(1 shl 16)
+    private var dataLen = 0L
     private val sizes = ArrayList<Int>()
-    private val offsets = ArrayList<Long>()
+    private val offsets = ArrayList<Long>() // 音声データ内での位置（後で本ファイル上の位置へずらす）
     private var asc: ByteArray? = null
-    private val mdatStart: Long
     var tags: RipTags? = null
-
-    init {
-        raf.setLength(0)
-        val ftyp = box("ftyp") { it.writeBytes("M4A "); it.writeInt(0); it.writeBytes("M4A "); it.writeBytes("mp42"); it.writeBytes("isom") }
-        raf.write(ftyp)
-        mdatStart = raf.filePointer
-        raf.writeInt(1); raf.writeBytes("mdat"); raf.writeLong(0) // 64bit の大きさ（後で書く）
-    }
 
     /** AudioSpecificConfig（エンコーダーの最初の出力）。 */
     fun setConfig(cfg: ByteArray) { asc = cfg }
 
     fun writeFrame(b: ByteArray, off: Int, len: Int) {
-        offsets += raf.filePointer
-        raf.write(b, off, len)
+        offsets += dataLen
+        data.write(b, off, len)
+        dataLen += len
         sizes += len
     }
 
     override fun close() {
-        val end = raf.filePointer
-        raf.seek(mdatStart + 8); raf.writeLong(end - mdatStart)
-        raf.seek(end)
-        raf.write(moov())
-        raf.close()
+        data.close()
+        try {
+            val ftyp = box("ftyp") { it.writeBytes("M4A "); it.writeInt(0); it.writeBytes("M4A "); it.writeBytes("mp42"); it.writeBytes("isom") }
+            val big = dataLen + 8 > 0xFFFFFFFFL
+            val mdatHead = if (big) 16 else 8
+            // 目次の大きさは中の数値に依らないので、一度作って長さを測り、位置をずらして作り直す
+            val moovLen = moov(0).size
+            val base = ftyp.size.toLong() + moovLen + mdatHead
+            val moov = moov(base)
+            RandomAccessFile(file, "rw").use { raf ->
+                raf.setLength(0)
+                raf.write(ftyp); raf.write(moov)
+                if (big) { raf.writeInt(1); raf.writeBytes("mdat"); raf.writeLong(dataLen + 16) } else { raf.writeInt((dataLen + 8).toInt()); raf.writeBytes("mdat") }
+                tmp.inputStream().use { inp ->
+                    val b = ByteArray(1 shl 16)
+                    while (true) { val n = inp.read(b); if (n <= 0) break; raf.write(b, 0, n) }
+                }
+            }
+        } finally { tmp.delete() }
     }
 
-    private fun moov(): ByteArray {
+    private fun moov(base: Long): ByteArray {
+        val offsets = this.offsets.map { it + base }
         val frames = sizes.size.toLong()
         val dur = frames * 1024
         val cfg = asc ?: byteArrayOf(0x12, 0x10)
@@ -213,4 +224,79 @@ class WavWriter(private val file: File, private val sampleRate: Int = 44100, pri
     private fun le(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
     private fun le32(v: Int) = raf.write(le(v))
     private fun le16(v: Int) { raf.write(v); raf.write(v shr 8) }
+}
+
+/**
+ * 目次（moov）が音声（mdat）の後ろにある MP4 / M4A を、目次が先頭に来る形に見せかける（ファイルは書き換えない）。
+ * AV アンプなどは最初から順に読むことが多く、目次が後ろにあると再生を始められない。
+ * 戻り値：送る順の部品（バイト列、または元ファイルの範囲）。直す必要がなければ null。
+ */
+object Mp4Faststart {
+    sealed class Part { class Bytes(val b: ByteArray) : Part(); class Range(val from: Long, val len: Long) : Part() }
+
+    fun plan(size: Long, read: (Long, Int) -> ByteArray): List<Part>? {
+        // 一番上の箱を並べる
+        data class Box(val type: String, val start: Long, val len: Long)
+        val boxes = ArrayList<Box>()
+        var p = 0L
+        while (p + 8 <= size) {
+            val h = read(p, 16)
+            var len = ((h[0].toLong() and 0xFF) shl 24) or ((h[1].toLong() and 0xFF) shl 16) or ((h[2].toLong() and 0xFF) shl 8) or (h[3].toLong() and 0xFF)
+            val type = String(h, 4, 4, Charsets.ISO_8859_1)
+            if (len == 1L) len = java.nio.ByteBuffer.wrap(h, 8, 8).long
+            if (len == 0L) len = size - p
+            if (len < 8) return null
+            boxes += Box(type, p, len)
+            p += len
+        }
+        val moov = boxes.firstOrNull { it.type == "moov" } ?: return null
+        val mdat = boxes.firstOrNull { it.type == "mdat" } ?: return null
+        if (moov.start < mdat.start) return null // すでに先頭
+        if (moov.len > 64L * 1024 * 1024) return null
+        val m = read(moov.start, moov.len.toInt())
+        if (!shiftChunkOffsets(m, 8, m.size, moov.len)) return null
+        val parts = ArrayList<Part>()
+        parts += Part.Range(0, mdat.start)              // ftyp など
+        parts += Part.Bytes(m)                          // 目次（位置をずらしたもの）
+        val mh = read(mdat.start, 16)
+        if (mh[0].toInt() == 0 && mh[1].toInt() == 0 && mh[2].toInt() == 0 && mh[3].toInt() == 1 && mdat.len - 8 <= 0xFFFFFFFFL) {
+            // 64bit 表記の mdat（以前の自作 M4A）は読めない機器があるので、同じ 16 バイトを「free(8) + 32bit 表記の mdat 頭(8)」に置き換える
+            val n = mdat.len - 8
+            parts += Part.Bytes(byteArrayOf(0, 0, 0, 8, 'f'.code.toByte(), 'r'.code.toByte(), 'e'.code.toByte(), 'e'.code.toByte(),
+                (n ushr 24).toByte(), (n ushr 16).toByte(), (n ushr 8).toByte(), n.toByte(), 'm'.code.toByte(), 'd'.code.toByte(), 'a'.code.toByte(), 't'.code.toByte()))
+            parts += Part.Range(mdat.start + 16, moov.start - mdat.start - 16)
+        } else parts += Part.Range(mdat.start, moov.start - mdat.start) // 音声（と間の箱）
+        val after = moov.start + moov.len
+        if (after < size) parts += Part.Range(after, size - after)
+        return parts
+    }
+
+    /** moov の中の stco / co64（音声の位置表）を delta だけずらす。32bit を超えるなら false。 */
+    private fun shiftChunkOffsets(b: ByteArray, from: Int, to: Int, delta: Long): Boolean {
+        var p = from
+        val bb = java.nio.ByteBuffer.wrap(b)
+        while (p + 8 <= to) {
+            val len = bb.getInt(p).toLong() and 0xFFFFFFFFL
+            val type = String(b, p + 4, 4, Charsets.ISO_8859_1)
+            if (len < 8 || p + len > to) return true
+            when (type) {
+                "trak", "mdia", "minf", "stbl", "edts", "dinf" -> if (!shiftChunkOffsets(b, p + 8, (p + len).toInt(), delta)) return false
+                "stco" -> {
+                    val n = bb.getInt(p + 12)
+                    for (i in 0 until n) {
+                        val q = p + 16 + i * 4
+                        val v = (bb.getInt(q).toLong() and 0xFFFFFFFFL) + delta
+                        if (v > 0xFFFFFFFFL) return false
+                        bb.putInt(q, v.toInt())
+                    }
+                }
+                "co64" -> {
+                    val n = bb.getInt(p + 12)
+                    for (i in 0 until n) { val q = p + 16 + i * 8; bb.putLong(q, bb.getLong(q) + delta) }
+                }
+            }
+            p += len.toInt()
+        }
+        return true
+    }
 }

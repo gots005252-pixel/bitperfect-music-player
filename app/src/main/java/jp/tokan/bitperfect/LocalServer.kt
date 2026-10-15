@@ -159,8 +159,16 @@ object LocalServer {
             val fileTotal = if (afd.length >= 0) afd.length else afd.parcelFileDescriptor.statSize
             // FLAC：大きなジャケット画像や余白（PADDING）の付いたファイルで止まるアンプがあるため、
             // 曲情報（STREAMINFO・VORBIS_COMMENT）だけを残した頭に差し替えて送る（音のデータはそのまま）
-            val flacHead: Pair<ByteArray, Long>? = if (e.mime.contains("flac", true)) runCatching { slimFlacHeader(afd) }.getOrNull() else null
-            val total = if (flacHead != null) flacHead.first.size + (fileTotal - flacHead.second) else fileTotal
+            // MP4 / M4A：目次（moov）が後ろにあるファイルは、目次を先頭に移した形で送る（位置表もずらす）
+            val parts: List<Mp4Faststart.Part>? = when {
+                e.mime.contains("flac", true) -> runCatching { slimFlacHeader(afd) }.getOrNull()?.let { (h, at) ->
+                    listOf(Mp4Faststart.Part.Bytes(h), Mp4Faststart.Part.Range(at, fileTotal - at))
+                }
+                (e.mime.contains("mp4", true) || e.mime.contains("m4a", true) || e.mime.contains("aac", true)) && fileTotal > 0 ->
+                    runCatching { mp4Faststart(afd, fileTotal) }.getOrNull()?.also { log("MP4: index moved to the front for the amp") }
+                else -> null
+            }
+            val total = parts?.sumOf { when (it) { is Mp4Faststart.Part.Bytes -> it.b.size.toLong(); is Mp4Faststart.Part.Range -> it.len } } ?: fileTotal
             val range = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter('=')?.trim()
             var start = 0L; var end = total - 1
             if (range != null && total > 0) {
@@ -182,30 +190,51 @@ object LocalServer {
             out.write(head.toString().toByteArray())
             log("→ ${if (range != null && total > 0) "206" else "200"} ${e.mime}, ${if (len >= 0) "$len bytes" else "unknown length"}")
             if (method == "HEAD") return out.flush()
-            var left0 = if (len >= 0) len else Long.MAX_VALUE
-            var fileStart = start
-            if (flacHead != null) {
-                // 仮想ファイル：[差し替えた頭][元ファイルの音声部分]
-                val h = flacHead.first
-                if (start < h.size) {
-                    val n = minOf((h.size - start), left0).toInt()
-                    out.write(h, start.toInt(), n); left0 -= n
-                    fileStart = flacHead.second
-                } else fileStart = flacHead.second + (start - h.size)
-            }
+            var left = if (len >= 0) len else Long.MAX_VALUE
             FileInputStream(afd.fileDescriptor).use { fis ->
-                fis.channel.position(afd.startOffset + fileStart)
                 val buf = ByteArray(64 * 1024)
-                var left = left0
-                while (left > 0) {
-                    val n = fis.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                    if (n <= 0) break
-                    out.write(buf, 0, n); left -= n
+                fun copy(from: Long, n0: Long) {
+                    fis.channel.position(afd.startOffset + from)
+                    var n = n0
+                    while (n > 0 && left > 0) {
+                        val k = fis.read(buf, 0, minOf(buf.size.toLong(), n, left).toInt())
+                        if (k <= 0) break
+                        out.write(buf, 0, k); n -= k; left -= k
+                    }
+                }
+                if (parts == null) copy(start, Long.MAX_VALUE)
+                else {
+                    // 仮想ファイル：部品を順につなげたもの。start から先を送る
+                    var pos = 0L
+                    for (pt in parts) {
+                        if (left <= 0) break
+                        val plen = when (pt) { is Mp4Faststart.Part.Bytes -> pt.b.size.toLong(); is Mp4Faststart.Part.Range -> pt.len }
+                        if (start < pos + plen) {
+                            val skip = (start - pos).coerceAtLeast(0)
+                            when (pt) {
+                                is Mp4Faststart.Part.Bytes -> { val n = minOf(plen - skip, left).toInt(); out.write(pt.b, skip.toInt(), n); left -= n }
+                                is Mp4Faststart.Part.Range -> copy(pt.from + skip, plen - skip)
+                            }
+                        }
+                        pos += plen
+                    }
                 }
             }
             out.flush()
         }
     }
+
+    private fun mp4Faststart(afd: android.content.res.AssetFileDescriptor, size: Long): List<Mp4Faststart.Part>? =
+        FileInputStream(afd.fileDescriptor).use { fis ->
+            val ch = fis.channel
+            Mp4Faststart.plan(size) { at, n ->
+                val want = minOf(n.toLong(), size - at).toInt().coerceAtLeast(0)
+                val bb = java.nio.ByteBuffer.allocate(maxOf(want, 16))
+                var p = afd.startOffset + at
+                while (bb.position() < want) { val k = ch.read(bb, p); if (k <= 0) break; p += k }
+                bb.array()
+            }
+        }
 
     /**
      * FLAC の頭（"fLaC" とメタデータ）を、STREAMINFO と VORBIS_COMMENT（64KB 未満）だけに作り直す。

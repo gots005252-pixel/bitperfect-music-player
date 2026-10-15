@@ -51,16 +51,19 @@ object Podcasts {
     private var posPrefs: android.content.SharedPreferences? = null
 
     /** ランキング・検索の対象にできる国・地域（Apple Podcasts の提供国の主なもの）を世界の地域ごとに。 */
+    private val ISO = Locale.getISOCountries().toSet()
+    // 世界を 9 つの地域に分け、すべての国・地域（ISO 3166）を収める
     val regionGroups: List<Pair<String, List<String>>> = listOf(
-        "North America" to listOf("us", "ca", "mx"),
-        "Latin America" to listOf("br", "ar", "cl", "co", "pe"),
-        "Western Europe" to listOf("gb", "ie", "fr", "de", "nl", "be", "ch", "at", "es", "pt", "it"),
-        "Northern & Eastern Europe" to listOf("se", "no", "dk", "fi", "pl", "cz", "gr", "hu", "ro", "ua", "ru"),
-        "Middle East & Africa" to listOf("ae", "sa", "tr", "il", "eg", "za", "ng", "ke"),
-        "East Asia" to listOf("jp", "kr", "tw", "hk"),
-        "South & Southeast Asia" to listOf("in", "pk", "sg", "ph", "id", "th", "vn", "my"),
-        "Oceania" to listOf("au", "nz"),
-    )
+        "East Asia" to "cn jp kr kp tw hk mo mn".split(' '),
+        "Southeast Asia & Oceania" to "cc cx id my sg th vn ph kh la mm bn tl au nz pg fj sb vu nc pf ws to ki fm mh pw nr tv gu mp as ck nu wf tk pn nf".split(' '),
+        "South & Central Asia" to "in pk bd lk np bt mv af kz uz tm kg tj".split(' '),
+        "Middle East & North Africa" to "ae sa qa kw bh om ye iq ir il ps jo lb sy tr cy eg ly tn dz ma eh sd".split(' '),
+        "Western & Northern Europe" to "gb ie fr de nl be lu ch at li mc es pt ad it sm va mt gi im je gg is no sj se dk fi fo ax".split(' '),
+        "Central & Eastern Europe" to "pl cz sk hu ro bg gr si hr ba rs me mk al md ua by ru lt lv ee ge am az".split(' '),
+        "Africa" to "ng gh ke tz ug rw bi et er dj so ss za na bw zw zm mw mz ao cd cg cm ga gq cf td ne ml bf sn gm gw gn sl lr ci tg bj mr cv st mg mu sc km re yt ls sz sh".split(' '),
+        "North & Central America" to "us ca mx gl pm bm bs cu jm ht do pr tt bb ag dm lc vc gd kn aw cw sx bq ky tc vg vi ai ms gp mq bl mf gt bz sv hn ni cr pa".split(' '),
+        "South America" to "br ar cl co pe ve ec bo py uy gy sr gf fk".split(' '),
+    ).map { (g, cs) -> g to cs.filter { it.uppercase() in ISO } }
     val regions = regionGroups.flatMap { it.second }
 
     /** 選んでいる国・地域（既定は端末の地域。一覧になければ us）。 */
@@ -87,7 +90,7 @@ object Podcasts {
             "de" -> "de" to listOf("de", "at", "ch")
             "pt" -> "br" to listOf("br", "pt")
             "it" -> "it" to listOf("it", "ch")
-            "zh" -> "tw" to listOf("tw", "hk", "sg", "my")
+            "zh" -> "cn" to listOf("cn", "tw", "hk", "sg", "my")
             "zh-TW" -> "tw" to listOf("tw", "hk")
             "ko" -> "kr" to listOf("kr")
             "hi", "bn" -> "in" to listOf("in")

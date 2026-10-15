@@ -60,6 +60,7 @@ fun RadioHome(nav: LibNav, state: LazyListState) {
     var submitted by rememberSaveable { mutableStateOf("") }
     var view by rememberSaveable { mutableStateOf("popular") } // popular / favorites / az
     var script by rememberSaveable { mutableStateOf("") }
+    var byRegion by rememberSaveable { mutableStateOf(false) } // 分類：false＝名前、true＝地域
     var regionSheet by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
     val region = Podcasts.region
@@ -107,7 +108,7 @@ fun RadioHome(nav: LibNav, state: LazyListState) {
                 r == null -> Loading()
                 r.isFailure -> Hint("⚠ " + (r.exceptionOrNull()?.message ?: ""))
                 r.getOrThrow().isEmpty() -> Hint("No results")
-                else -> Indexed(r.getOrThrow(), script, { script = it }, rememberLazyListState(), play)
+                else -> Indexed(r.getOrThrow(), byRegion, { byRegion = it }, script, { script = it }, rememberLazyListState(), play)
             }
         } else {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -120,7 +121,7 @@ fun RadioHome(nav: LibNav, state: LazyListState) {
             when (view) {
                 "favorites" ->
                     if (Radio.favorites.isEmpty()) Hint("Tap ☆ on a station to add it here.")
-                    else Indexed(Radio.favorites.toList(), script, { script = it }, azState, play)
+                    else Indexed(Radio.favorites.toList(), byRegion, { byRegion = it }, script, { script = it }, azState, play)
                 else -> {
                     val p = popular
                     when {
@@ -130,7 +131,7 @@ fun RadioHome(nav: LibNav, state: LazyListState) {
                             TextButton(onClick = { reload++ }) { Text("Retry") }
                         }
                         p.getOrThrow().isEmpty() -> Hint("No stations listed for this region.")
-                        view == "az" -> Indexed(p.getOrThrow(), script, { script = it }, azState, play)
+                        view == "az" -> Indexed(p.getOrThrow(), byRegion, { byRegion = it }, script, { script = it }, azState, play)
                         else -> LazyColumn(state = state, contentPadding = PaddingValues(bottom = 16.dp)) {
                             stationItems(p.getOrThrow(), ranked = true, play = play)
                         }
@@ -142,13 +143,40 @@ fun RadioHome(nav: LibNav, state: LazyListState) {
     if (regionSheet) RegionSheet { regionSheet = false }
 }
 
-/** 名前順の索引つき一覧（曲・アルバム・ポッドキャストと同じ見出し）。 */
+/**
+ * 索引つき一覧。分類を「名前」（曲・アルバムと同じ：文字の種類＋文字の区切り）と
+ * 「地域」（横並びタブ＝世界の 9 地域、縦並びタブ＝国旗）で切り替えられる。
+ */
 @Composable
-private fun Indexed(list: List<Station>, script: String, onScript: (String) -> Unit, st: LazyListState, play: (List<Station>, Int) -> Unit) {
-    val idx = remember(list, script, I18n.lang) { IndexedNames.build(list, { it.name }, script) }
+private fun Indexed(
+    list: List<Station>, byRegion: Boolean, onByRegion: (Boolean) -> Unit, script: String, onScript: (String) -> Unit,
+    st: LazyListState, play: (List<Station>, Int) -> Unit,
+) {
+    var area by rememberSaveable { mutableStateOf("") }
+    val idx = remember(list, script, area, byRegion, I18n.lang) {
+        if (!byRegion) IndexedNames.build(list, { it.name }, script)
+        else {
+            val col = java.text.Collator.getInstance(I18n.locale())
+            val cmp = Comparator<Station> { x, y ->
+                col.compare(Podcasts.regionName(x.country.lowercase()), Podcasts.regionName(y.country.lowercase())).takeIf { it != 0 } ?: col.compare(x.name, y.name)
+            }
+            val known = Podcasts.regions.toSet()
+            val groups = Podcasts.regionGroups.map { (g, cs) -> g to list.filter { it.country.lowercase() in cs }.sortedWith(cmp) } +
+                ("Other" to list.filter { it.country.lowercase() !in known }.sortedWith(cmp))
+            IndexedNames.byGroups(groups, area) { if (it.country.isEmpty()) "?" else Podcasts.flag(it.country) }
+        }
+    }
     val scope = rememberCoroutineScope()
     Column {
-        ScriptTabs(idx.scripts, idx.script) { onScript(it); scope.launch { st.scrollToItem(0) } }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Sort by", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilterChip(selected = !byRegion, onClick = { onByRegion(false); scope.launch { st.scrollToItem(0) } }, label = { Text("Name") })
+            FilterChip(selected = byRegion, onClick = { onByRegion(true); scope.launch { st.scrollToItem(0) } }, label = { Text("Region") })
+        }
+        ScriptTabs(idx.scripts, idx.script) {
+            if (byRegion) area = it else onScript(it)
+            scope.launch { st.scrollToItem(0) }
+        }
         IndexedList(idx, st, header = 0) { stationItems(idx.items, ranked = false, play = play) }
     }
 }

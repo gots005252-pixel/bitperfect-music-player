@@ -59,6 +59,39 @@ class IndexedNames<T>(
             )
         }
 
+        /**
+         * 決まった分け方（地域など）で分類：横並びタブ＝グループ、縦並びタブ＝グループ内の見出し（国など）。
+         * 見出しが 8 つ以下ならそのまま、多ければ並び順に 8 つ以下へまとめる（「A–C」のように範囲で示す）。
+         * [groups] の中身はあらかじめ並べておく。
+         */
+        fun <T> byGroups(groups: List<Pair<String, List<T>>>, selected: String, heading: (T) -> String): IndexedNames<T> {
+            val present = groups.filter { it.second.isNotEmpty() }
+            if (present.isEmpty()) return IndexedNames(emptyList(), emptyList(), "", emptyList())
+            val sel = present.firstOrNull { it.first == selected } ?: present.first()
+            val items = sel.second
+            val heads = items.map(heading)
+            val starts = heads.indices.filter { it == 0 || heads[it] != heads[it - 1] }
+            val secs = if (starts.size <= 8) starts.map { TextIndex.Section(heads[it], "", it, true) }
+            else {
+                val k = 8
+                (0 until k).map { g -> starts[starts.size * g / k] }.distinct().let { st ->
+                    st.mapIndexed { i, s0 ->
+                        val endHead = heads[(st.getOrNull(i + 1) ?: items.size) - 1]
+                        TextIndex.Section(if (heads[s0] == endHead) heads[s0] else "${heads[s0]}–$endHead", "", s0, true)
+                    }
+                }
+            }
+            return IndexedNames(items, present.map { it.first }, sel.first, secs)
+        }
+
+        /** 名前の頭文字（縦並びタブの見出し用）。 */
+        fun initial(name: String): String {
+            val t = name.trim()
+            if (t.isEmpty()) return "#"
+            val cp = t.codePointAt(0)
+            return String(Character.toChars(Character.toUpperCase(cp)))
+        }
+
         /** 横並びタブの表示名（日本語ではアルファベット・カナ・漢字）。 */
         fun label(script: String): String = when {
             I18n.lang == "ja" && script == "かな" -> "カナ"

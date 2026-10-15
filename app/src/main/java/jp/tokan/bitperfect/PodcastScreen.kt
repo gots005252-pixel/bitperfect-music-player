@@ -162,7 +162,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { GroupLabel("Your shows") }
-                    TextButton(onClick = { nav.go(Route.PodcastSubsR) }, Modifier.padding(end = 8.dp)) { Text(I18n.f("All ({0})", Podcasts.subs.size)) }
+                    TextButton(onClick = { nav.go(Route.PodcastListR("subs")) }, Modifier.padding(end = 8.dp)) { Text(I18n.f("All ({0})", Podcasts.subs.size)) }
                 }
             }
             item {
@@ -178,6 +178,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                 Podcasts.chartSources.forEach { (id, name) ->
                     FilterChip(selected = source == id, onClick = { Podcasts.chooseChartSource(id) }, label = { androidx.compose.material3.Text(name) })
                 }
+                FilterChip(selected = false, onClick = { nav.go(Route.PodcastListR("charts")) }, label = { Text("By name") })
                 InfoButton("Sources", tr("Apple: top shows in the selected region.") + "\n" + tr("fyyd: shows people are listening to now, in your language.") + "\n" + tr("gpodder: most-subscribed shows worldwide.") + "\n\n" + tr("Search looks in all three. You can also paste an RSS feed URL into search."))
             }
         }
@@ -234,36 +235,40 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
     if (regionSheet) RegionSheet { regionSheet = false }
 }
 
-/** 国・地域の選択（ポッドキャストとラジオで共通）。 */
+/** 国・地域の選択（ポッドキャストとラジオで共通）。横並びタブ＝世界の 9 地域、縦並びタブ＝国名の頭文字。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RegionSheet(onDismiss: () -> Unit) {
     val region = Podcasts.region
+    var area by remember { mutableStateOf(Podcasts.regionGroups.firstOrNull { region in it.second }?.first ?: "") }
+    val groups = remember(I18n.lang) {
+        val col = java.text.Collator.getInstance(I18n.locale())
+        Podcasts.regionGroups.map { (g, cs) -> g to cs.sortedWith { x, y -> col.compare(Podcasts.regionName(x), Podcasts.regionName(y)) } }
+    }
+    val idx = remember(groups, area) { IndexedNames.byGroups(groups, area) { cc -> nameHead(Podcasts.regionName(cc)) } }
+    val listState = rememberLazyListState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // 選んでいる国が見えるように
+    LaunchedEffect(idx) { idx.items.indexOf(region).takeIf { it > 3 }?.let { listState.scrollToItem(it - 2) } }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SheetTitle("Region")
-        // 世界の地域ごとに、国旗＋国名のタイルを 3 列の格子で並べる（一覧性重視）
-        LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 32.dp)) {
-            Podcasts.regionGroups.forEach { (group, codes) ->
-                item(key = "h$group") { GroupLabel(group) }
-                items(codes.chunked(3), key = { "r" + it.first() }) { row ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        row.forEach { cc ->
-                            val sel = cc == region
-                            Column(
-                                Modifier.weight(1f).clip(MaterialTheme.shapes.medium)
-                                    .background(if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                    .clickable { Podcasts.chooseRegion(cc); onDismiss() }
-                                    .padding(vertical = 10.dp, horizontal = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                androidx.compose.material3.Text(Podcasts.flag(cc), style = MaterialTheme.typography.headlineSmall)
-                                androidx.compose.material3.Text(
-                                    Podcasts.regionName(cc), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    color = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        ScriptTabs(idx.scripts, idx.script) { area = it; scope.launch { listState.scrollToItem(0) } }
+        Box(Modifier.fillMaxWidth().height(460.dp)) {
+            IndexedList(idx, listState, header = 0) {
+                items(idx.items, key = { it }) { cc ->
+                    val sel = cc == region
+                    Row(
+                        Modifier.fillMaxWidth().clickable { Podcasts.chooseRegion(cc); onDismiss() }.padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.Text(Podcasts.flag(cc), style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.width(14.dp))
+                        androidx.compose.material3.Text(
+                            Podcasts.regionName(cc), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                        if (sel) Icon(Icons.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -271,17 +276,33 @@ fun RegionSheet(onDismiss: () -> Unit) {
     }
 }
 
-/** 登録した番組の一覧（曲・アルバムと同じ索引：横並びタブ＝文字の種類、縦並びタブ＝文字の区切り）。 */
+/** 縦並びタブの見出し：かなは五十音の行、ラテン文字は A〜Z、ほかは頭文字。 */
+fun nameHead(name: String): String {
+    val k = TextIndex.key(name)
+    return when (k.script) { "かな", "ABC", "한글", "АБВ", "ΑΒΓ" -> k.letter; else -> IndexedNames.initial(name) }
+}
+
+/** 番組の一覧を名前で分類（曲・アルバムと同じ索引：横並びタブ＝文字の種類、縦並びタブ＝文字の区切り）。 */
 @Composable
-fun PodcastSubs(nav: LibNav) {
+fun PodcastList(kind: String, nav: LibNav) {
     var script by rememberSaveable { mutableStateOf("") }
-    val subs = Podcasts.subs.toList()
+    val source = Podcasts.chartSource
+    val loaded by produceState<List<PodcastShow>?>(if (kind == "subs") Podcasts.subs.toList() else null, kind, source, Podcasts.region) {
+        if (kind != "subs") value = withContext(Dispatchers.IO) {
+            runCatching { if (source == "apple") Podcasts.topCharts(Podcasts.region) else Podcasts.otherCharts(source) }.getOrDefault(emptyList())
+        }
+    }
+    val subs = (if (kind == "subs") Podcasts.subs.toList() else loaded) ?: run {
+        Column(Modifier.fillMaxSize()) { DetailTop(nav); Loading() }
+        return
+    }
     val idx = remember(subs, script, I18n.lang) { IndexedNames.build(subs, { it.title }, script) }
     val listState = rememberLazyListState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav)
-        Text("Your shows", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(if (kind == "subs") tr("Your shows") else if (source == "apple") I18n.f("Top in {0}", Podcasts.regionName(Podcasts.region)) else tr("Popular shows"),
+            Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(countLabel(subs.size, "item"), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ScriptTabs(idx.scripts, idx.script) { script = it; scope.launch { listState.scrollToItem(0) } }
         IndexedList(idx, listState, header = 0) {

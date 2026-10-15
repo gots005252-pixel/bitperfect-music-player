@@ -67,7 +67,26 @@ object Ripper {
     var quiet: Boolean
         get() = prefs?.getBoolean("rip_quiet", false) ?: false
         set(v) { prefs?.edit()?.putBoolean("rip_quiet", v)?.apply() }
+    /** ドライブの読み取りオフセット（サンプル数）。AccurateRip の一覧にある値（例 +6、+667）。0 なら補正しない。 */
+    var readOffset: Int
+        get() = prefs?.getInt("rip_offset", 0) ?: 0
+        set(v) { prefs?.edit()?.putInt("rip_offset", v.coerceIn(-3000, 3000))?.apply() }
+    /** ジャケット画像をファイルに埋め込む。 */
+    var embedCover: Boolean
+        get() = prefs?.getBoolean("rip_cover", true) ?: true
+        set(v) { prefs?.edit()?.putBoolean("rip_cover", v)?.apply() }
+    /** ファイル名に曲ごとのアーティストも入れる（「01 アーティスト - 曲名」）。 */
+    var nameWithArtist: Boolean
+        get() = prefs?.getBoolean("rip_name_artist", false) ?: false
+        set(v) { prefs?.edit()?.putBoolean("rip_name_artist", v)?.apply() }
+    /** 取り込みが終わったらディスクを出す。 */
+    var ejectWhenDone: Boolean
+        get() = prefs?.getBoolean("rip_eject", false) ?: false
+        set(v) { prefs?.edit()?.putBoolean("rip_eject", v)?.apply() }
     private var prefs: android.content.SharedPreferences? = null
+
+    /** 画面を開く前に設定だけ読みたいとき。 */
+    fun loadPrefs(ctx: Context) { if (prefs == null) prefs = ctx.applicationContext.getSharedPreferences("rip", Context.MODE_PRIVATE) }
 
     private const val BATCH = 26 * 10 // 1 回に読むセクタ数（約 0.6MB、3.5 秒分）
 
@@ -195,10 +214,10 @@ object Ripper {
             for (t in tracks) {
                 if (!isActive) break
                 try {
-                    val (readResult, raw) = ripTrack(app, dr, toc, t, ::advance)
+                    val (readResult, raw, skip) = ripTrack(app, dr, toc, t, ::advance)
                     // FLAC 化と保存は次のトラックを読みながら（1 曲ずつ順に）
                     saving += async(encoder) {
-                        val r = try { encodeAndSave(app, raw, toc, t, s); readResult } catch (e: Exception) {
+                        val r = try { encodeAndSave(app, raw, skip, toc, t, s); readResult } catch (e: Exception) {
                             _state.update { it.copy(message = e.message) }; RipResult.FAILED
                         } finally { raw.delete() }
                         _state.update { it.copy(results = it.results + (t.number to r)) }
@@ -212,6 +231,7 @@ object Ripper {
             saving.forEach { it.await() }
             _state.update { it.copy(phase = RipState.Phase.DONE, step = "", progress = 1f) }
             onSaved()
+            if (ejectWhenDone) runCatching { dr.eject() }
         }
     }
 
@@ -219,18 +239,24 @@ object Ripper {
     private val encoder = Dispatchers.Default.limitedParallelism(1)
 
     /** 1 トラックを読んで一時ファイル（PCM）にする。 */
-    private suspend fun ripTrack(ctx: Context, dr: UsbCdDrive, toc: CdToc, t: CdTrack, advance: (Int, String, Int) -> Unit): Pair<RipResult, File> {
+    private suspend fun ripTrack(ctx: Context, dr: UsbCdDrive, toc: CdToc, t: CdTrack, advance: (Int, String, Int) -> Unit): Triple<RipResult, File, Int> {
         val raw = File(ctx.cacheDir, "rip_${t.number}.pcm")
+        // 読み取りオフセットの補正：本来の位置（lba × 588 サンプル ＋ オフセット）から読むため、
+        // セクタ単位で少し広く読み、保存するときに先頭 skip バイトを捨てる
+        val startByte = t.lba.toLong() * UsbCdDrive.SECTOR + readOffset.toLong() * 4
+        val first = Math.floorDiv(startByte, UsbCdDrive.SECTOR.toLong()).toInt()
+        val skip = (startByte - first.toLong() * UsbCdDrive.SECTOR).toInt()
+        val count = t.sectors + (if (skip > 0) 1 else 0)
         val bytes = ByteArray(BATCH * UsbCdDrive.SECTOR)
         val crcs = ArrayList<Long>()
         var errors = 0
         // 1 回目：読んで一時ファイルへ
         raw.outputStream().buffered(1 shl 20).use { out ->
             var pos = 0
-            while (pos < t.sectors) {
+            while (pos < count) {
                 if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException()
-                val n = minOf(BATCH, t.sectors - pos)
-                errors += readSafe(dr, t.lba + pos, n, bytes)
+                val n = minOf(BATCH, count - pos)
+                errors += readClamped(dr, toc, first + pos, n, bytes)
                 out.write(bytes, 0, n * UsbCdDrive.SECTOR)
                 crcs += crc(bytes, n * UsbCdDrive.SECTOR)
                 pos += n
@@ -244,10 +270,10 @@ object Ripper {
             if (t.sectors < 4000) flushCache(dr, toc, t)
             java.io.RandomAccessFile(raw, "rw").use { f ->
                 var pos = 0; var b = 0
-                while (pos < t.sectors) {
+                while (pos < count) {
                     if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException()
-                    val n = minOf(BATCH, t.sectors - pos)
-                    readSafe(dr, t.lba + pos, n, bytes)
+                    val n = minOf(BATCH, count - pos)
+                    readClamped(dr, toc, first + pos, n, bytes)
                     val c = crc(bytes, n * UsbCdDrive.SECTOR)
                     if (c != crcs[b]) {
                         // 食い違い：何度か読み直し、同じ内容が 2 回出たものを採用
@@ -256,7 +282,7 @@ object Ripper {
                         var tries = 0
                         while (agreed == null && tries < 8) {
                             flushCache(dr, toc, t)
-                            readSafe(dr, t.lba + pos, n, bytes)
+                            readClamped(dr, toc, first + pos, n, bytes)
                             val c2 = crc(bytes, n * UsbCdDrive.SECTOR)
                             seen[c2] = (seen[c2] ?: 0) + 1
                             if (seen[c2]!! >= 2) agreed = c2
@@ -281,11 +307,11 @@ object Ripper {
             verify -> RipResult.VERIFIED
             else -> RipResult.OK
         }
-        return result to raw
+        return Triple(result, raw, skip)
     }
 
     /** FLAC にしてタグ・ジャケットを付け、保存する。 */
-    private fun encodeAndSave(ctx: Context, raw: File, toc: CdToc, t: CdTrack, s: RipState) {
+    private fun encodeAndSave(ctx: Context, raw: File, skip: Int, toc: CdToc, t: CdTrack, s: RipState) {
         val title = s.titles[t.number].orEmpty().ifBlank { "Track %02d".format(t.number) }
         val trackArtist = s.info?.artists?.get(t.number)?.ifBlank { null } ?: s.artist
         val audioTracks = toc.tracks.filter { it.audio }
@@ -300,13 +326,29 @@ object Ripper {
             add("MUSICBRAINZ_DISCID" to runCatching { MusicBrainz.discId(toc) }.getOrDefault(""))
         }
         val flac = File(ctx.cacheDir, "rip_${t.number}.flac")
-        FlacEncoder(flac, tags = tags, picture = cover?.let { FlacEncoder.Picture("image/jpeg", it) }).use { enc ->
+        FlacEncoder(flac, tags = tags, picture = cover?.takeIf { embedCover }?.let { FlacEncoder.Picture("image/jpeg", it) }).use { enc ->
             raw.inputStream().buffered(1 shl 20).use { inp ->
+                skipFully(inp, skip.toLong())
+                var left = t.sectors.toLong() * UsbCdDrive.SECTOR
                 val b = ByteArray(1 shl 16)
-                while (true) { val n = inp.read(b); if (n <= 0) break; enc.write(b, 0, n) }
+                while (left > 0) { val n = inp.read(b, 0, minOf(b.size.toLong(), left).toInt()); if (n <= 0) break; enc.write(b, 0, n); left -= n }
             }
         }
-        try { save(ctx, flac, s.artist, s.album, "%02d %s.flac".format(t.number, title)) } finally { flac.delete() }
+        try { save(ctx, flac, s.artist, s.album,
+            if (nameWithArtist && trackArtist.isNotBlank()) "%02d %s - %s.flac".format(t.number, trackArtist, title) else "%02d %s.flac".format(t.number, title)) } finally { flac.delete() }
+    }
+
+    /** ディスクの範囲外（先頭より前・最後より後）は無音とし、範囲内だけ読む。 */
+    private fun readClamped(dr: UsbCdDrive, toc: CdToc, lba: Int, n: Int, dst: ByteArray): Int {
+        val lo = maxOf(lba, 0); val hi = minOf(lba + n, toc.leadout)
+        if (lo > lba) java.util.Arrays.fill(dst, 0, (lo - lba) * UsbCdDrive.SECTOR, 0)
+        if (hi < lba + n) java.util.Arrays.fill(dst, (maxOf(hi, lba) - lba) * UsbCdDrive.SECTOR, n * UsbCdDrive.SECTOR, 0)
+        if (hi <= lo) return 0
+        if (lo == lba) return readSafe(dr, lo, hi - lo, dst)
+        val tmp = ByteArray((hi - lo) * UsbCdDrive.SECTOR)
+        val bad = readSafe(dr, lo, hi - lo, tmp)
+        System.arraycopy(tmp, 0, dst, (lo - lba) * UsbCdDrive.SECTOR, tmp.size)
+        return bad
     }
 
     /** 読めない箇所は小さく区切って読み直し、それでも駄目なセクタは無音で埋める。戻り値は読めなかったセクタ数。 */

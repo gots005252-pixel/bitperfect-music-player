@@ -58,8 +58,10 @@ fun RipScreen(nav: LibNav, onSaved: () -> Unit) {
     var verify by remember { mutableStateOf(Ripper.verify) }
     var quiet by remember { mutableStateOf(Ripper.quiet) }
     var editing by remember { mutableStateOf<Int?>(null) }
+    var settings by remember { mutableStateOf(false) }
+    var offsetShown by remember { mutableStateOf(0) }
 
-    LaunchedEffect(Unit) { Ripper.start(ctx); verify = Ripper.verify; quiet = Ripper.quiet }
+    LaunchedEffect(Unit) { Ripper.start(ctx); verify = Ripper.verify; quiet = Ripper.quiet; offsetShown = Ripper.readOffset }
     // ディスク待ちの間は 3 秒ごとに確かめる
     LaunchedEffect(s.phase) {
         if (s.phase == RipState.Phase.NO_DISC) { delay(3000); Ripper.start(ctx) }
@@ -82,8 +84,13 @@ fun RipScreen(nav: LibNav, onSaved: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        DetailTop(nav, if (s.toc != null && s.phase != RipState.Phase.RIPPING) listOf("Eject" to { Ripper.eject() }, "Read again" to { Ripper.start(ctx) }) else emptyList())
-        Text("Import CD", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        ScreenTitle("CD") {
+            if (s.toc != null && s.phase != RipState.Phase.RIPPING) {
+                IconButton(onClick = { Ripper.eject() }) { Icon(Icons.Eject, "Eject") }
+                IconButton(onClick = { Ripper.start(ctx) }) { Icon(Icons.Disc, "Read again") }
+            }
+            IconButton(onClick = { settings = true }, enabled = s.phase != RipState.Phase.RIPPING) { Icon(Icons.Tune, "Import settings") }
+        }
         if (s.driveName.isNotEmpty()) Text(s.driveName, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         when (s.phase) {
@@ -99,9 +106,13 @@ fun RipScreen(nav: LibNav, onSaved: () -> Unit) {
             RipState.Phase.NOT_CD_DRIVE -> Guide(Icons.Warn, "This USB device isn't a CD drive", listOf("Connect a USB CD/DVD drive, then search again."), "Search again") { Ripper.start(ctx) }
             RipState.Phase.NO_DISC -> Guide(Icons.Disc, "Insert a music CD", listOf("The disc is read automatically once it's in the drive."), "Read disc") { Ripper.start(ctx) }
             RipState.Phase.ERROR -> Guide(Icons.Warn, "Couldn't read the disc", listOfNotNull(s.message, tr("Check the cable and the drive's power, then try again.")), "Try again") { Ripper.start(ctx) }
-            else -> Disc(s, verify, quiet, onVerify = { verify = it; Ripper.verify = it }, onQuiet = { quiet = it; Ripper.quiet = it }, onEdit = { editing = it }, onStart = ::startRip)
+            else -> Disc(s, verify, quiet, offsetShown, onSettings = { settings = true }, onEdit = { editing = it }, onStart = ::startRip)
         }
     }
+
+    if (settings) RipSettingsSheet(
+        verify, quiet, onVerify = { verify = it; Ripper.verify = it }, onQuiet = { quiet = it; Ripper.quiet = it },
+    ) { settings = false; offsetShown = Ripper.readOffset }
 
     editing?.let { n ->
         var text by remember(n) { mutableStateOf(s.titles[n].orEmpty()) }
@@ -112,6 +123,75 @@ fun RipScreen(nav: LibNav, onSaved: () -> Unit) {
             confirmButton = { TextButton(onClick = { Ripper.editTitle(n, text); editing = null }) { Text("OK") } },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** 取り込みの設定（画面下から出る一覧。項目ごとに ⓘ で説明）。 */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun RipSettingsSheet(verify: Boolean, quiet: Boolean, onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit, onDismiss: () -> Unit) {
+    var cover by remember { mutableStateOf(Ripper.embedCover) }
+    var withArtist by remember { mutableStateOf(Ripper.nameWithArtist) }
+    var eject by remember { mutableStateOf(Ripper.ejectWhenDone) }
+    var offset by remember { mutableStateOf(Ripper.readOffset) }
+    var offsetText by remember { mutableStateOf(Ripper.readOffset.toString()) }
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+            item { SheetTitle("Import settings") }
+            item { GroupLabel("Format") }
+            item {
+                SettingRow(
+                    Icons.Note, "FLAC (lossless)", "Same as the CD, about half the size",
+                    info = "FLAC (lossless)" to "The music is compressed without losing anything: decoding gives back exactly the data on the CD. Files are saved to Music/Tokan Player/Artist/Album.",
+                )
+            }
+            item {
+                SwitchRow(Icons.Disc, "Embed cover art", if (cover) "Album art saved inside each file" else "No artwork in files", cover,
+                    info = "Embed cover art" to "When the album is found online, its front cover (500 px JPEG) is stored in every file so other players show it too.",
+                ) { cover = it; Ripper.embedCover = it }
+            }
+            item {
+                SwitchRow(Icons.Folder, "Artist in file names", if (withArtist) "01 Artist - Title.flac" else "01 Title.flac", withArtist,
+                    info = "Artist in file names" to "Useful for compilations with a different artist on each track. Folders are always Artist / Album.",
+                ) { withArtist = it; Ripper.nameWithArtist = it }
+            }
+            item { GroupLabel("Accuracy") }
+            item {
+                SwitchRow(
+                    Icons.Check, "Verify", if (verify) "Read twice and compare" else "Read once (faster)", verify,
+                    info = "Verify" to "Each track is read twice and compared. Where the reads differ (scratches, dust), those parts are read again until two reads agree. Takes about twice as long.",
+                    onChange = onVerify,
+                )
+            }
+            item {
+                SettingRow(
+                    Icons.Tune, "Drive read offset", if (offset == 0) tr("Not corrected") else I18n.f("{0} samples", (if (offset > 0) "+" else "") + offset),
+                    info = "Drive read offset" to "Every CD drive model reads audio a fixed number of samples early or late. Enter your drive's value from the AccurateRip drive offset list (search the model name, e.g. \"+6\") so the files match the disc exactly. Leave 0 if unsure — the sound is the same either way.",
+                ) {
+                    androidx.compose.material3.OutlinedTextField(
+                        offsetText, { v ->
+                            offsetText = v.filter { it.isDigit() || it == '-' || it == '+' }.take(6)
+                            offsetText.removePrefix("+").toIntOrNull()?.let { offset = it.coerceIn(-3000, 3000); Ripper.readOffset = offset }
+                        },
+                        singleLine = true, modifier = Modifier.width(96.dp),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                    )
+                }
+            }
+            item { GroupLabel("Drive") }
+            item {
+                SwitchRow(
+                    Icons.Loud, "Quiet drive", if (quiet) "Slower spin (8×)" else "Full speed", quiet,
+                    info = "Quiet drive" to "Asks the drive to spin slower so it makes less noise. Some drives ignore this.",
+                    onChange = onQuiet,
+                )
+            }
+            item {
+                SwitchRow(Icons.Eject, "Eject when done", if (eject) "Opens the tray after the last track" else "Disc stays in the drive", eject) {
+                    eject = it; Ripper.ejectWhenDone = it
+                }
+            }
+        }
     }
 }
 
@@ -136,7 +216,7 @@ private fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title: 
 @Composable
 private fun Disc(
     s: RipState, verify: Boolean, quiet: Boolean,
-    onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit, onEdit: (Int) -> Unit, onStart: () -> Unit,
+    offset: Int, onSettings: () -> Unit, onEdit: (Int) -> Unit, onStart: () -> Unit,
 ) {
     val toc = s.toc ?: return
     val audio = toc.tracks.filter { it.audio }
@@ -160,27 +240,16 @@ private fun Disc(
                     }
                 }
             }
-            // 設定（必要なものだけ）
-            item { Spacer(Modifier.height(4.dp)) }
+            // 設定の要約（押すと設定画面）
             item {
                 SettingRow(
-                    Icons.Note, "FLAC (lossless)", "Same as the CD, about half the size",
-                    info = "FLAC (lossless)" to "The music is compressed without losing anything: decoding gives back exactly the data on the CD. Files are saved to Music/Tokan Player/Artist/Album.",
-                )
-            }
-            item {
-                SwitchRow(
-                    Icons.Check, "Verify", if (verify) "Read twice and compare" else "Read once (faster)", verify,
-                    info = "Verify" to "Each track is read twice and compared. Where the reads differ (scratches, dust), those parts are read again until two reads agree. Takes about twice as long.",
-                    onChange = { if (!busy) onVerify(it) },
-                )
-            }
-            item {
-                SwitchRow(
-                    Icons.Loud, "Quiet drive", if (quiet) "Slower spin (8×)" else "Full speed", quiet,
-                    info = "Quiet drive" to "Asks the drive to spin slower so it makes less noise. Some drives ignore this.",
-                    onChange = { if (!busy) onQuiet(it) },
-                )
+                    Icons.Tune, "Import settings",
+                    listOfNotNull(
+                        "FLAC", tr(if (verify) "Verify" else "Read once (faster)"), tr("Quiet drive").takeIf { quiet },
+                        offset.takeIf { it != 0 }?.let { (if (it > 0) "+" else "") + it + " " + tr("offset") },
+                    ).joinToString(" · "),
+                    onClick = if (busy) null else onSettings,
+                ) { Chevron() }
             }
             item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
             item {

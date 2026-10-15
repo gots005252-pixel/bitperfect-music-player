@@ -78,7 +78,7 @@ sealed interface Route {
 }
 
 /** Top-level sections (bottom navigation). */
-enum class Section(val label: String) { MUSIC("Music"), PODCASTS("Podcasts"), RADIO("Radio"), SETTINGS("Settings") }
+enum class Section(val label: String) { MUSIC("Music"), PODCASTS("Podcasts"), RADIO("Radio"), CD("CD"), SETTINGS("Settings") }
 
 /** Operations used by the library screens. */
 class LibNav(

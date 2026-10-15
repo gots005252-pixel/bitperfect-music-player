@@ -39,7 +39,7 @@ data class Station(
 
 /**
  * ネットラジオ。放送局の一覧は Radio Browser（radio-browser.info：誰でも無料で使える公開データベース、登録不要）。
- * 再生できるのは MP3 / AAC の配信（世界の放送局の大半）。HLS（.m3u8）の局は一覧から除く。
+ * 再生できるのは MP3 / AAC の配信（Icecast / SHOUTcast と HLS）。fMP4 の HLS・DRM 付きの局は再生時にエラー表示。
  */
 object Radio {
     private const val UA = "TokanPlayer/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)"
@@ -112,8 +112,8 @@ object Radio {
         val codec = o.optString("codec").uppercase()
         // 再生できる形式だけ（HLS・不明な形式は除く。保存済みは残す）
         if (!saved) {
-            if (o.optInt("hls", 0) == 1 || url.contains(".m3u8")) return null
-            if (codec.isNotEmpty() && codec !in setOf("MP3", "AAC", "AAC+", "UNKNOWN")) return null
+            // 音声が AAC / MP3 の局（HLS も含む）。映像付き HLS も音声だけ取り出して再生する
+            if (codec.isNotEmpty() && codec != "UNKNOWN" && !codec.contains("AAC") && !codec.contains("MP3")) return null
         }
         return Station(
             o.optString("stationuuid"), o.optString("name").trim().ifEmpty { return null }, url,
@@ -173,8 +173,10 @@ object Radio {
  * ライブ配信（ネットラジオ）のデコーダー。MP3 / AAC のフレームを自前で切り出して MediaCodec に渡す。
  * 長さは不定（durationMs = 0）。通信が途切れたら数回つなぎ直し、それでも駄目なら IOException。
  */
+private const val LIVE_UA = "TokanPlayer/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)"
+
 class LiveSource(private val url: String) : PcmSource {
-    private var conn: HttpURLConnection
+    private var conn: java.io.Closeable
     private var frames: StreamFrames
     private val codec: MediaCodec
     private val info = MediaCodec.BufferInfo()
@@ -190,8 +192,21 @@ class LiveSource(private val url: String) : PcmSource {
 
     private var first: StreamFrames.Frame? = null
 
-    init {
+    /** 配信を開く。HLS（.m3u8）や .m3u / .pls のプレイリストなら中身をたどる。 */
+    private fun open(): Triple<InputStream, Int, java.io.Closeable> {
+        val path = url.substringBefore('?').lowercase()
+        fun viaPlaylist(): Triple<InputStream, Int, java.io.Closeable> = when (val k = Hls.classify(url, LIVE_UA)) {
+            is Hls.Kind.Live -> HlsStream(k.url, LIVE_UA).let { Triple(it, 0, it) }
+            is Hls.Kind.Direct -> Radio.connect(k.url).let { (i, m, c) -> Triple(i, m, java.io.Closeable { c.disconnect() }) }
+        }
+        if (path.endsWith(".m3u8") || path.endsWith(".m3u") || path.endsWith(".pls")) return viaPlaylist()
         val (input, metaInt, c) = Radio.connect(url)
+        if (Hls.isPlaylistType(c.contentType)) { c.disconnect(); return viaPlaylist() }
+        return Triple(input, metaInt, java.io.Closeable { c.disconnect() })
+    }
+
+    init {
+        val (input, metaInt, c) = open()
         conn = c
         frames = StreamFrames(input, metaInt) { Radio.nowTitle.value = it }
         try {
@@ -207,7 +222,7 @@ class LiveSource(private val url: String) : PcmSource {
             var guard = 0
             while (!this::output.isInitialized) { pump(); if (++guard > 2000) throw IOException("Decoder did not start") }
         } catch (e: Exception) {
-            runCatching { c.disconnect() }
+            runCatching { c.close() }
             throw if (e is IOException) e else IOException("Cannot decode the stream: ${e.message}", e)
         }
     }
@@ -222,9 +237,9 @@ class LiveSource(private val url: String) : PcmSource {
             } catch (e: IOException) {
                 if (closed || ++tries > 3) throw IOException("Lost the radio stream: ${e.message}", e)
                 // つなぎ直す（同じ形式のはず。違えばデコーダーが受け付けずエラーになる）
-                runCatching { conn.disconnect() }
+                runCatching { conn.close() }
                 Thread.sleep(1000L * tries)
-                val (input, metaInt, c) = Radio.connect(url)
+                val (input, metaInt, c) = open()
                 conn = c
                 frames = StreamFrames(input, metaInt) { Radio.nowTitle.value = it }
             }
@@ -283,6 +298,6 @@ class LiveSource(private val url: String) : PcmSource {
     override fun close() {
         closed = true
         runCatching { codec.stop() }; runCatching { codec.release() }
-        runCatching { conn.disconnect() }
+        runCatching { conn.close() }
     }
 }

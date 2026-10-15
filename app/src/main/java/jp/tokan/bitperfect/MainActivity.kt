@@ -171,7 +171,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                         Section.entries.forEach { sec ->
                             NavigationBarItem(
                                 selected = section == sec, onClick = { openSection(sec) },
-                                icon = { Icon(when (sec) { Section.MUSIC -> Icons.Note; Section.PODCASTS -> Icons.Podcast; Section.RADIO -> Icons.Radio; Section.SETTINGS -> Icons.Settings }, null) },
+                                icon = { Icon(when (sec) { Section.MUSIC -> Icons.Note; Section.PODCASTS -> Icons.Podcast; Section.RADIO -> Icons.Radio; Section.CD -> Icons.Disc; Section.SETTINGS -> Icons.Settings }, null) },
                                 label = { Text(sec.label) },
                             )
                         }
@@ -186,6 +186,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                         Section.MUSIC -> MusicHome(lib, lvm, nav)
                         Section.PODCASTS -> PodcastHome(nav, podList)
                         Section.RADIO -> RadioHome(nav, radioList)
+                        Section.CD -> RipScreen(nav) { lvm.refresh() }
                         Section.SETTINGS -> SettingsScreen(s, pvm, lib, lvm, nav, setList)
                     }
                     Route.Search -> SearchScreen(lvm, lib, nav)

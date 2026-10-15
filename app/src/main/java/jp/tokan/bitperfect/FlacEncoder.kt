@@ -174,7 +174,11 @@ class FlacEncoder(
             val lpc = Lpc.analyze(x, n, 12)
             for (order in if (level >= 2) (1..12).toList().toIntArray() else intArrayOf(4, 8, 12)) {
                 if (order >= n) continue
-                val q = Lpc.quantize(lpc, order, 15) ?: continue
+                // 係数の精度は「32bit の計算で復号できる」範囲に抑える（libFLAC と同じ考え方）。
+                // AV アンプなど機器内蔵のデコーダーは 32bit で計算するものが多く、超えると再生できない
+                val orderBits = 32 - Integer.numberOfLeadingZeros(order - 1)
+                val prec = minOf(15, 32 - bps - orderBits).coerceAtLeast(5)
+                val q = Lpc.quantize(lpc, order, prec) ?: continue
                 val res = Lpc.residual(x, n, q.coefs, q.shift) ?: continue
                 val rice = Rice.plan(res, n, order)
                 val bits = 8L + order.toLong() * bps + 4 + 5 + order.toLong() * q.precision + rice.bits
@@ -212,7 +216,8 @@ class FlacEncoder(
     private fun vorbisComment(tags: List<Pair<String, String>>): ByteArray {
         val o = java.io.ByteArrayOutputStream()
         fun le32(v: Int) { o.write(v); o.write(v shr 8); o.write(v shr 16); o.write(v shr 24) }
-        val vendor = "Tokan Player".toByteArray()
+        // 版の印：32bit 安全な形式で作ったファイル（古い版の "Tokan Player" と区別する）
+        val vendor = VENDOR.toByteArray()
         le32(vendor.size); o.write(vendor)
         val t = tags.filter { it.second.isNotBlank() }
         le32(t.size)
@@ -234,6 +239,7 @@ class FlacEncoder(
     }
 
     companion object {
+        const val VENDOR = "Tokan Player FLAC 2"
         private val CRC8 = IntArray(256) { i ->
             var c = i
             repeat(8) { c = if (c and 0x80 != 0) ((c shl 1) xor 0x07) and 0xFF else (c shl 1) and 0xFF }
@@ -352,7 +358,8 @@ internal class Rice private constructor(val partitionOrder: Int, val params: Int
             if (count == 0 || sum == 0L) return 0
             var k = 0
             val mean = sum / count
-            while (k < 30 && (1L shl (k + 1)) <= mean + 1) k++
+            // ライス符号のパラメータは 14 まで（4bit 形式のみ使う。拡張の 5bit 形式に対応しない機器がある）
+            while (k < 14 && (1L shl (k + 1)) <= mean + 1) k++
             return k
         }
 

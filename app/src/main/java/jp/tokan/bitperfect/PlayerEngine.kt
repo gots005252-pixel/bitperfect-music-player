@@ -743,13 +743,15 @@ class PlayerEngine private constructor(private val app: Application) {
                 val head = runCatching {
                     if (track.isRemote) LocalServer.openRemote(track.uri.toString(), "bytes=0-63").let { c ->
                         try { c.inputStream.use { inp -> ByteArray(64).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } } } finally { c.disconnect() }
-                    } else ctx.contentResolver.openInputStream(track.uri)?.use { inp -> ByteArray(64).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } }
+                    } else ctx.contentResolver.openInputStream(track.uri)?.use { inp -> ByteArray(256).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } }
                 }.getOrNull()
                 val m = head?.let(Renderers::sniffMime) ?: Renderers.mimeOf(track, if (track.isRemote) null else ctx.contentResolver.getType(track.uri))
                 // アンプが受け付ける形式の表記に合わせる（古い機器は表記違いを拒否する）
                 val sinks = runCatching { Renderers.sinkProtocols(r) }.getOrDefault(emptyList())
                 // シーク非対応のアンプで途中から始めるときは、その位置からデコードした WAV で送る
-                val forcePcm = (startMs > 0 && castNoSeek?.avTransport == r.avTransport) || castRetryPcm == track.uri
+                // 古い版のこのアプリで取り込んだ FLAC（32bit で復号できない係数を含むことがある）は、最初から WAV で送る（待ち時間なし）
+                val oldOwnFlac = head?.let { h -> val t = String(h, Charsets.ISO_8859_1); t.startsWith("fLaC") && t.contains("Tokan Player") && !t.contains(FlacEncoder.VENDOR) } == true
+                val forcePcm = (startMs > 0 && castNoSeek?.avTransport == r.avTransport) || castRetryPcm == track.uri || oldOwnFlac
                 var f = if (forcePcm) null else Renderers.chooseFormat(sinks, m)
                 var pcm = false
                 if (f == null) {

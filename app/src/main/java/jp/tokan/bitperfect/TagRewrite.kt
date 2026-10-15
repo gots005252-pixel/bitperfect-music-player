@@ -40,7 +40,7 @@ object TagRewrite {
         val s4 = String(head, 0, minOf(4, n), Charsets.ISO_8859_1)
         when {
             s4 == "fLaC" -> flac(src, dst, ch)
-            s4.startsWith("ID3") -> mp3(src, dst, ch)
+            s4.startsWith("ID3") -> if (flacAfterId3(src)) flac(src, dst, ch) else mp3(src, dst, ch)
             n >= 8 && String(head, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> mp4(src, dst, ch)
             s4 == "RIFF" && n >= 12 && String(head, 8, 4, Charsets.ISO_8859_1) == "WAVE" -> wav(src, dst, ch)
             n >= 2 && (head[0].toInt() and 0xFF) == 0xFF && (head[1].toInt() and 0xE0) == 0xE0 -> mp3(src, dst, ch) // タグの無い MP3
@@ -58,6 +58,10 @@ object TagRewrite {
     private fun flac(src: File, dst: File, ch: TagChange) {
         RandomAccessFile(src, "r").use { f ->
             val magic = ByteArray(4); f.readFully(magic)
+            if (String(magic, 0, 3, Charsets.ISO_8859_1) == "ID3") { // 先頭の ID3 は飛ばす（書き出しでは外す）
+                val h = ByteArray(10); f.seek(0); f.readFully(h)
+                f.seek(syncsafe(h, 6) + 10L + (if (h[5].toInt() and 0x10 != 0) 10 else 0)); f.readFully(magic)
+            }
             val blocks = ArrayList<Pair<Int, ByteArray>>()
             while (true) {
                 val h = f.readInt()
@@ -118,6 +122,15 @@ object TagRewrite {
 
     // ------------------------------------------------------------ ID3v2（MP3 の先頭・WAV の id3 チャンク）
 
+    /** 先頭に ID3 タグの付いた FLAC か（一部のソフトが付ける。FLAC として扱い、ID3 は外す）。 */
+    private fun flacAfterId3(src: File): Boolean = RandomAccessFile(src, "r").use { f ->
+        val h = ByteArray(10); f.readFully(h)
+        val at = syncsafe(h, 6) + 10L + (if (h[5].toInt() and 0x10 != 0) 10 else 0)
+        if (at + 4 > f.length()) return false
+        f.seek(at); val m = ByteArray(4); f.readFully(m)
+        String(m, Charsets.ISO_8859_1) == "fLaC"
+    }
+
     private fun mp3(src: File, dst: File, ch: TagChange) {
         RandomAccessFile(src, "r").use { f ->
             val h = ByteArray(10); f.readFully(h); f.seek(0)
@@ -131,14 +144,18 @@ object TagRewrite {
     }
 
     /** ID3v2 タグ（無ければ null）を書き換えた新しいタグ。v2.3 / v2.4 はその版のまま、無ければ v2.3 で作る。後ろに 1KB の余白。 */
-    fun id3(tag: ByteArray?, ch: TagChange): ByteArray {
+    fun id3(tag0: ByteArray?, ch: TagChange): ByteArray {
         var major = 3
         val frames = ArrayList<Pair<String, ByteArray>>() // (ID, フラグ＋本体)
+        var tag = tag0
+        if (tag != null && (tag[3].toInt() == 2 || (tag[3].toInt() == 3 && tag[5].toInt() and 0x80 != 0))) {
+            // 古い形式：v2.2（3 文字の ID。古い iTunes など）や、v2.3 の「非同期化」したタグは v2.3 に直してから扱う
+            tag = upgrade(tag)
+        }
         if (tag != null) {
             major = tag[3].toInt()
             val flags = tag[5].toInt() and 0xFF
             if (major !in 3..4) throw IOException("ID3v2.$major tags can’t be edited")
-            if (flags and 0x80 != 0 && major == 3) throw IOException("This ID3 tag can’t be edited")
             val end = 10 + syncsafe(tag, 6)
             var p = 10
             if (flags and 0x40 != 0) p += if (major == 3) 4 + be32(tag, 10) else syncsafe(tag, 10)
@@ -180,6 +197,64 @@ object TagRewrite {
         body.write(ByteArray(1024))
         val n = body.size()
         return byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), major.toByte(), 0, 0) + syncsafeBytes(n) + body.toByteArray()
+    }
+
+    /** 非同期化（FF 00 → FF）を元に戻す。 */
+    private fun deUnsync(b: ByteArray, from: Int): ByteArray {
+        val o = ByteArrayOutputStream(b.size)
+        o.write(b, 0, from)
+        var i = from
+        while (i < b.size) { o.write(b[i].toInt()); if (b[i] == 0xFF.toByte() && i + 1 < b.size && b[i + 1].toInt() == 0) i++; i++ }
+        return o.toByteArray()
+    }
+
+    private val v22 = mapOf(
+        "TT1" to "TIT1", "TT2" to "TIT2", "TT3" to "TIT3", "TP1" to "TPE1", "TP2" to "TPE2", "TP3" to "TPE3", "TP4" to "TPE4",
+        "TAL" to "TALB", "TRK" to "TRCK", "TPA" to "TPOS", "TYE" to "TYER", "TCO" to "TCON", "TCM" to "TCOM", "TEN" to "TENC",
+        "TBP" to "TBPM", "TCR" to "TCOP", "TPB" to "TPUB", "TSS" to "TSSE", "TXT" to "TEXT", "TLA" to "TLAN", "TLE" to "TLEN",
+        "TXX" to "TXXX", "COM" to "COMM", "ULT" to "USLT", "UFI" to "UFID", "WXX" to "WXXX", "TCP" to "TCMP", "TS2" to "TSO2",
+        "TSA" to "TSOA", "TSP" to "TSOP", "TST" to "TSOT", "TSC" to "TSOC",
+    )
+
+    /** v2.2 や非同期化した v2.3 のタグを、ふつうの v2.3 のタグに作り直す（分からない枠は捨てる）。 */
+    private fun upgrade(t0: ByteArray): ByteArray {
+        val major = t0[3].toInt()
+        val unsync = t0[5].toInt() and 0x80 != 0
+        val t = if (unsync) deUnsync(t0.copyOf(minOf(t0.size, 10 + syncsafe(t0, 6))), 10) else t0
+        val end = t.size
+        val out = ByteArrayOutputStream()
+        fun frame(id: String, body: ByteArray) {
+            out.write(id.toByteArray(Charsets.ISO_8859_1)); out.write(byteArrayOf((body.size ushr 24).toByte(), (body.size shr 16).toByte(), (body.size shr 8).toByte(), body.size.toByte()))
+            out.write(0); out.write(0); out.write(body)
+        }
+        var p = 10
+        if (major == 2) {
+            while (p + 6 <= end) {
+                if (t[p].toInt() == 0) break
+                val id = String(t, p, 3, Charsets.ISO_8859_1)
+                val len = ((t[p + 3].toInt() and 0xFF) shl 16) or ((t[p + 4].toInt() and 0xFF) shl 8) or (t[p + 5].toInt() and 0xFF)
+                if (p + 6 + len > end) break
+                val body = t.copyOfRange(p + 6, p + 6 + len)
+                if (id == "PIC" && body.size > 5) {
+                    // PIC：文字コード・形式 3 文字（JPG / PNG）→ APIC：文字コード・MIME
+                    val fmt = String(body, 1, 3, Charsets.ISO_8859_1).uppercase()
+                    val mime = if (fmt == "PNG") "image/png" else "image/jpeg"
+                    frame("APIC", byteArrayOf(body[0]) + mime.toByteArray(Charsets.ISO_8859_1) + byteArrayOf(0) + body.copyOfRange(4, body.size))
+                } else v22[id]?.let { frame(it, body) }
+                p += 6 + len
+            }
+        } else {
+            if (t[5].toInt() and 0x40 != 0) p += 4 + be32(t, 10)
+            while (p + 10 <= end) {
+                if (t[p].toInt() == 0) break
+                val len = be32(t, p + 4)
+                if (len < 0 || p + 10 + len > end) break
+                out.write(t, p, 10 + len)
+                p += 10 + len
+            }
+        }
+        val body = out.toByteArray()
+        return byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 3, 0, 0) + syncsafeBytes(body.size) + body
     }
 
     private fun decodeText(b: ByteArray): String? {

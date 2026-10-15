@@ -96,7 +96,10 @@ object TagEditor {
             catch (e: SecurityException) {
                 locked += u
                 if (Build.VERSION.SDK_INT == 29 && recoverable == null && e is RecoverableSecurityException) recoverable = e.userAction.actionIntent.intentSender
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                // 「Permission denied」など別の形で断られることもある。Android 11 以降はまとめて確認を求める
+                if (Build.VERSION.SDK_INT >= 30) locked += u
+            }
         }
         when {
             locked.isEmpty() -> null
@@ -138,7 +141,8 @@ object TagEditor {
                 pathOf(ctx, t.uri)?.let { paths += it }
                 ok++
             } catch (e: Exception) {
-                failed += t to (e.message ?: e.javaClass.simpleName)
+                failed += t to (e.message?.takeIf { it.isNotBlank() }?.let { tr(it) } ?: e.javaClass.simpleName)
+                android.util.Log.w("TagEditor", "failed: ${t.fileName}", e)
             } finally {
                 progress(i + 1)
             }
@@ -155,12 +159,19 @@ object TagEditor {
     }
 
     private fun writeBack(ctx: Context, uri: Uri, src: File) {
-        ctx.contentResolver.openFileDescriptor(uri, "rwt")!!.use { pfd ->
-            FileOutputStream(pfd.fileDescriptor).use { o ->
-                src.inputStream().use { it.copyTo(o, 1 shl 16) }
-                o.flush(); o.fd.sync()
+        val cr = ctx.contentResolver
+        // 上書きの開き方は機種で通るものが違うことがあるので、順に試す
+        val first = runCatching {
+            cr.openFileDescriptor(uri, "rwt")!!.use { pfd ->
+                FileOutputStream(pfd.fileDescriptor).use { o -> src.inputStream().use { it.copyTo(o, 1 shl 16) }; o.flush(); o.fd.sync() }
             }
         }
+        if (first.isSuccess) return
+        for (mode in listOf("wt", "w")) {
+            val r = runCatching { cr.openOutputStream(uri, mode)!!.use { o -> src.inputStream().use { it.copyTo(o, 1 shl 16) } } }
+            if (r.isSuccess) return
+        }
+        throw first.exceptionOrNull()!!
     }
 
     @Suppress("DEPRECATION")

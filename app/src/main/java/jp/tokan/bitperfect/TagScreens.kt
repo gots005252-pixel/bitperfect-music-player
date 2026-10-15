@@ -68,6 +68,7 @@ internal fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Resu
     var busy by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(0) }
     var total by remember { mutableStateOf(0) }
+    var fails by remember { mutableStateOf<List<Pair<Track, String>>?>(null) }
     lateinit var proceed: () -> Unit
     val intentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) proceed() else { busy = false; pending = null }
@@ -87,9 +88,27 @@ internal fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Resu
                     pending = null; busy = false
                     lvm.refresh()
                     onFinished(r)
+                    if (r.failed.isNotEmpty()) fails = r.failed
                 }
             }
         }
+    }
+    // 失敗した曲と理由（何が起きたか分かるように）
+    fails?.let { f ->
+        AlertDialog(
+            onDismissRequest = { fails = null },
+            title = { Text(I18n.f("{0} could not be changed", countLabel(f.size, "song"))) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    f.take(50).forEach { (t, why) ->
+                        androidx.compose.material3.Text(t.fileName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        androidx.compose.material3.Text(why, Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (f.size > 50) Text(I18n.f("…and {0} more", f.size - 50), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { fails = null }) { Text("OK") } },
+        )
     }
     return TagSaver({ list, change -> if (!busy) { pending = list to change; busy = true; proceed() } }, busy, done, total)
 }

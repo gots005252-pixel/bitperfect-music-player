@@ -122,7 +122,8 @@ object CoverArt {
             for (c in list) { val sc = score(c, album, artist); if (sc > topScore) { top = c; topScore = sc } }
             if (topScore >= 6) break // アルバム名・アーティスト名とも一致
         }
-        return top?.takeIf { topScore >= 4 || (artist.isBlank() && topScore >= 2) }
+        // アーティスト名が分かっているときは、アーティストも合うものだけ（「Best」など同名の別の盤を避ける）
+        return top?.takeIf { if (artist.isNotBlank()) topScore >= 5 else topScore >= 2 }
     }
 
     private fun apple(album: String, artist: String): List<Candidate> {

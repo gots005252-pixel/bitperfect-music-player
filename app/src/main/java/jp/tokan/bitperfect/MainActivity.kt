@@ -144,6 +144,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
             else pvm.playEpisodes(list, i)
         },
         actions = actions,
+        repeat = s.repeat, cycleRepeat = pvm::cycleRepeat,
         addAllToPlaylist = { addTarget = it },
         openFiles = { pickFiles.launch(arrayOf("audio/*", "application/ogg", "application/octet-stream")) },
         requestPermission = { permission.launch(Library.audioPermission) },

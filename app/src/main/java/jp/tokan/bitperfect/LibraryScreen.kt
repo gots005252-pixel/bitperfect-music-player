@@ -96,6 +96,8 @@ class LibNav(
     val openFiles: () -> Unit,
     val requestPermission: () -> Unit,
     val currentUri: android.net.Uri?,
+    val repeat: Repeat = Repeat.OFF,
+    val cycleRepeat: () -> Unit = {},
 )
 
 private val TABS = listOf("Songs", "Albums", "Artists", "Playlists")
@@ -133,7 +135,10 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
             }
         }
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp, containerColor = Color.Transparent, divider = {}) {
-            TABS.forEachIndexed { i, label -> Tab(selected = tab == i, onClick = { tab = i }, text = { FitText(label) }) }
+            TABS.forEachIndexed { i, label ->
+                Tab(selected = tab == i, onClick = { tab = i }, text = { FitText(label) },
+                    icon = { Icon(when (i) { 0 -> Icons.Note; 1 -> Icons.Album; 2 -> Icons.Person; else -> Icons.Playlist }, null) })
+            }
         }
         if (!lib.hasPermission && tab != 3) {
             PermissionCard(nav)
@@ -245,9 +250,17 @@ fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, accent: Boole
 @Composable
 private fun PlayShuffleRow(label: String, tracks: List<Track>, nav: LibNav) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        FilledTonalButton(onClick = { nav.play(tracks, 0, true) }) { Icon(Icons.Shuffle, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Shuffle") }
-        Button(onClick = { nav.play(tracks, 0, false) }) { Icon(Icons.Play, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Play") }
+        FitText(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, translate = false)
+        // 絵記号だけのボタン：ループ（押すたびに 切→全曲→1曲）・シャッフル・再生
+        val rep = nav.repeat
+        androidx.compose.material3.FilledTonalIconButton(
+            onClick = nav.cycleRepeat,
+            colors = if (rep == Repeat.OFF) androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            else androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(),
+        ) { Icon(if (rep == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, when (rep) { Repeat.OFF -> "Repeat off"; Repeat.ALL -> "Repeat all"; Repeat.ONE -> "Repeat one" },
+            tint = if (rep == Repeat.OFF) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSecondaryContainer) }
+        androidx.compose.material3.FilledTonalIconButton(onClick = { nav.play(tracks, 0, true) }) { Icon(Icons.Shuffle, "Shuffle") }
+        androidx.compose.material3.FilledIconButton(onClick = { nav.play(tracks, 0, false) }) { Icon(Icons.Play, "Play") }
     }
 }
 

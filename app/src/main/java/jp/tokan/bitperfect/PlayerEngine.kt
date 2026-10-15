@@ -426,8 +426,12 @@ class PlayerEngine private constructor(private val app: Application) {
         renderer?.let { r -> loadJob = scope.launch { castStart(r, track, startMs) }; return }
         loadJob = scope.launch {
             launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
-            // ヘッダー解析とデコーダー起動は UI スレッド外で
-            val probe = withContext(Dispatchers.IO) { runCatching { PcmSources.open(ctx, track.uri).use { Probe(it) } } }
+            // ヘッダー解析とデコーダー起動は UI スレッド外で。開いたデコーダー（ネットの曲なら接続も）は閉じずに再生に使い回す
+            val t0 = SystemClock.elapsedRealtime()
+            val probe = withContext(Dispatchers.IO) {
+                runCatching { PcmSources.open(ctx, track.uri, startMs).let { src -> hold(track.uri, startMs, src); Probe(src) } }
+            }
+            val tProbe = SystemClock.elapsedRealtime() - t0
             val p = probe.getOrElse { e ->
                 _state.update { it.copy(playState = PlayState.IDLE, route = "Cannot play", routeOk = false) }
                 addMessage("Cannot open: ${e.message} (the format may not be supported by this device's decoder)", banner = true)
@@ -447,17 +451,19 @@ class PlayerEngine private constructor(private val app: Application) {
                 // 何も有効でなく音量 0 dB なら、値はほぼそのまま（64bit 浮動小数点で計算し 24bit 以上で出力）。
                 val fx = Enhancer(p.output.sampleRate, p.output.channels, bandLimit = st.bandOpt, autoGain = st.normalize)
                 fx.crossfeed = st.crossfeed
-                // 待ち時間を作らないよう、下見は 1 か所 4 秒だけ（ローカルの曲のみ）。あとは再生中の分析で追従
-                if ((st.bandOpt || st.normalize) && !track.isRemote) withContext(Dispatchers.Default) { quickPrime(fx, track, p.output, dur) }
-                fx.finishPrime()
                 // ポッドキャストは曲全体の解析をしない（もう一度まるごと通信することになるため）。連続可変で整える
-                if (st.normalize && st.wholeTrack && !track.podcast && !track.live) {
-                    val cached = Loudness.cached(ctx, track.uri, dur)
-                    if (cached != null) applyWhole(fx, cached, smooth = false) else needWhole = true
-                }
+                val whole = st.normalize && st.wholeTrack && !track.podcast && !track.live
+                val cached = if (whole) Loudness.cached(ctx, track.uri, dur) else null
+                // 待ち時間を作らないよう、下見は 1 か所 4 秒だけ（ローカルの曲のみ）。
+                // 音量の解析結果が手元にあり帯域最適化も使わないなら、下見は不要なので省く（再生開始を早める）
+                if ((st.bandOpt || (st.normalize && cached == null)) && !track.isRemote) withContext(Dispatchers.Default) { quickPrime(fx, track, p.output, dur) }
+                fx.finishPrime()
+                if (whole) { if (cached != null) applyWhole(fx, cached, smooth = false) else needWhole = true }
                 enhancer = fx
             }
+            val tPrime = SystemClock.elapsedRealtime() - t0 - tProbe
             startOutput(startMs, resumePaused = false)
+            addMessage("Start-up: decoder ${tProbe} ms, pre-analysis ${tPrime} ms (Bluetooth adds its own link and codec delay)")
             if (needWhole) measureInBackground(track, p.output, dur)
         }
     }
@@ -594,7 +600,7 @@ class PlayerEngine private constructor(private val app: Application) {
         positionBaseMs = startMs
         fx?.resetState()
         val attrs = if (bt && !direct) btAttributes else mediaAttributes
-        if (!player.start({ PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt)) {
+        if (!player.start({ takeHeld(track.uri, startMs) ?: PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt)) {
             return stop(clearFor = device)
         }
         if (resumePaused) player.pause() else requestFocus()
@@ -641,6 +647,17 @@ class PlayerEngine private constructor(private val app: Application) {
     }
 
     /** close 前に必要な情報だけ写しておく。 */
+    // 下見で開いたデコーダーを再生に使い回す（開き直しの時間・ネットの再接続を省く）
+    private var heldSource: PcmSource? = null
+    private var heldKey: Pair<android.net.Uri, Long>? = null
+    private fun hold(uri: android.net.Uri, startMs: Long, src: PcmSource) = synchronized(this) { heldSource?.let { runCatching { it.close() } }; heldSource = src; heldKey = uri to startMs }
+    private fun takeHeld(uri: android.net.Uri, startMs: Long): PcmSource? = synchronized(this) {
+        val s = heldSource?.takeIf { heldKey == (uri to startMs) }
+        if (s != null) { heldSource = null; heldKey = null }
+        s
+    }
+    private fun dropHeld() = synchronized(this) { heldSource?.let { runCatching { it.close() } }; heldSource = null; heldKey = null }
+
     private class Probe(s: PcmSource) {
         val source = s.source
         val output = s.output
@@ -662,6 +679,7 @@ class PlayerEngine private constructor(private val app: Application) {
             }
         }
         finishedUri = null
+        dropHeld()
         renderer?.let { r -> if (isActive() || _state.value.playState == PlayState.LOADING) scope.launch(castIo) { runCatching { Renderers.stop(r) } } }
         onSpeaker = false
         positionJob?.cancel()

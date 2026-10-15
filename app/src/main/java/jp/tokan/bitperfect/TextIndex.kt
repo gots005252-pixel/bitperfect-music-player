@@ -116,7 +116,7 @@ object TextIndex {
     // 各言語で一般的な字母の並び・まとまり（五十音の行、デーヴァナーガリーの調音点ごとの列など）に沿って区切り、
     // 表示名は「最初の文字–最後の文字」として、どの文字がどこにあるか一目でわかるようにする。
     private val fixedGroups: Map<String, List<Pair<String, String>>> = mapOf(
-        "ABC" to listOf("A–C" to "ABC", "D–F" to "DEF", "G–I" to "GHI", "J–L" to "JKL", "M–O" to "MNO", "P–R" to "PQR", "S–U" to "STU", "V–Z" to "VWXYZ"),
+        "ABC" to listOf("A·B·C" to "ABC", "D·E·F" to "DEF", "G·H·I" to "GHI", "J·K·L" to "JKL", "M·N·O" to "MNO", "P·Q·R" to "PQR", "S·T·U" to "STU", "V·W·X" to "VWX", "Y·Z" to "YZ"),
         "かな" to listOf("あ" to "あ", "か" to "か", "さ" to "さ", "た" to "た", "な" to "な", "は" to "は", "ま" to "ま", "や–わ" to "やらわ"),
         "한글" to listOf("ㄱ–ㄴ" to "ㄱㄴ", "ㄷ–ㄹ" to "ㄷㄹ", "ㅁ–ㅂ" to "ㅁㅂ", "ㅅ" to "ㅅ", "ㅇ" to "ㅇ", "ㅈ–ㅊ" to "ㅈㅊ", "ㅋ–ㅎ" to "ㅋㅌㅍㅎ"),
         "АБВ" to listOf("А–Г" to "АБВГҐ", "Д–И" to "ДЕЄЖЗИІЇ", "Й–М" to "ЙКЛМ", "Н–Р" to "НОПР", "С–Ф" to "СТУФ", "Х–Я" to "ХЦЧШЩЪЫЬЭЮЯ"),

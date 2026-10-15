@@ -52,6 +52,26 @@ object Icons {
         circle(8.5f, 14.5f, 3f); rect(13.5f, 12f, 19f, 13.5f); rect(13.5f, 15.5f, 19f, 17f)
         moveTo(6f, 8f); lineTo(17.5f, 3.2f); lineTo(18.1f, 4.6f); lineTo(9.2f, 8.3f); close()
     }
+    // アルバム（ジャケットと円盤）
+    val Album = icon("album") {
+        moveTo(3f, 4f); lineTo(15f, 4f); lineTo(15f, 20f); lineTo(3f, 20f); close()
+        moveTo(5f, 6f); lineTo(13f, 6f); lineTo(13f, 18f); lineTo(5f, 18f); close()
+        circle(9f, 12f, 2.6f)
+        moveTo(16.5f, 5.2f); curveTo(19.6f, 6.4f, 21.5f, 9f, 21.5f, 12f); curveTo(21.5f, 15f, 19.6f, 17.6f, 16.5f, 18.8f); lineTo(16.5f, 16.6f)
+        curveTo(18.4f, 15.6f, 19.5f, 13.9f, 19.5f, 12f); curveTo(19.5f, 10.1f, 18.4f, 8.4f, 16.5f, 7.4f); close()
+    }
+    // アーティスト（人）
+    val Person = icon("person") {
+        circle(12f, 7.5f, 4f)
+        moveTo(4f, 20f); curveTo(4f, 15.6f, 7.6f, 13f, 12f, 13f); curveTo(16.4f, 13f, 20f, 15.6f, 20f, 20f); close()
+    }
+    // プレイリスト（並んだ線と音符）
+    val Playlist = icon("playlist") {
+        rect(3f, 5f, 15f, 7f); rect(3f, 10f, 15f, 12f); rect(3f, 15f, 11f, 17f)
+        moveTo(17f, 9f); lineTo(21f, 9f); lineTo(21f, 11f); lineTo(19f, 11f); lineTo(19f, 17.5f)
+        curveTo(19f, 18.9f, 17.9f, 20f, 16.5f, 20f); curveTo(15.1f, 20f, 14f, 18.9f, 14f, 17.5f); curveTo(14f, 16.1f, 15.1f, 15f, 16.5f, 15f)
+        curveTo(16.7f, 15f, 16.85f, 15.02f, 17f, 15.05f); close()
+    }
     // CD（円盤・中心の穴）
     val Disc = icon("disc") { circle(12f, 12f, 10f); circle(12f, 12f, 3.2f); circle(12f, 12f, 1.3f) }
     // 取り出し

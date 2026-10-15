@@ -33,6 +33,9 @@ data class Track(
     val artUrl: String? = null,           // DLNA などネットワークの曲のジャケット URL
     val podcast: Boolean = false,         // ポッドキャストのエピソード（再生位置を記憶・曲全体の解析はしない）
     val live: Boolean = false,            // ネットラジオ（終わりのない生放送。シーク・曲全体の解析はしない）
+    val bitrate: Int = 0,                 // ビットレート（bps、分からなければ 0）
+    val bits: Int = 0,                    // 量子化ビット数（分からなければ 0）
+    val sampleRate: Int = 0,              // 標本化周波数（Hz、分からなければ 0）
 ) {
     val isRemote: Boolean get() = uri.scheme == "http" || uri.scheme == "https"
     val displayTitle: String get() = title ?: fileName.substringBeforeLast('.')
@@ -41,6 +44,15 @@ data class Track(
     val groupArtist: String get() = albumArtist ?: artist ?: UNKNOWN_ARTIST
     val subtitle: String get() = "$displayArtist — $displayAlbum"
     val ext: String get() = fileName.substringAfterLast('.', "").uppercase()
+    /** 圧縮で音を間引く形式か（MP3・AAC など。M4A はビットレートが高ければ ALAC とみなす）。 */
+    val lossy: Boolean get() = when (ext) {
+        "MP3", "AAC", "OGG", "OPUS", "WMA" -> true
+        "M4A", "MP4" -> bitrate in 1..499_999
+        else -> false
+    }
+    /** 一覧に出す形式（例「FLAC 24bit」「MP3」）と、ビットレート（例「912kbps」）。 */
+    val formatLabel: String get() = listOfNotNull(ext.ifEmpty { null }, if (!lossy && bits > 0) "${bits}bit" else null).joinToString(" ")
+    val bitrateLabel: String get() = if (bitrate > 0) "${(bitrate + 500) / 1000}kbps" else ""
 
     companion object {
         const val UNKNOWN_ARTIST = "Unknown artist"
@@ -72,12 +84,20 @@ object Library {
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM_ARTIST, MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.YEAR,
-            MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.DURATION,
-        )
+            MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE,
+        ) + (if (android.os.Build.VERSION.SDK_INT >= 30) arrayOf("bitrate") else emptyArray()) +
+            (if (android.os.Build.VERSION.SDK_INT >= 34) arrayOf("bits_per_sample", "samplerate") else emptyArray())
         val out = ArrayList<Track>()
-        ctx.contentResolver.query(base, cols, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null)?.use { c ->
+        // 機種によって無い列があれば、無しで読み直す（一覧が出なくなるのを防ぐ）
+        val cursor = try { ctx.contentResolver.query(base, cols, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null) }
+            catch (_: IllegalArgumentException) { ctx.contentResolver.query(base, cols.take(12).toTypedArray(), "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null) }
+        cursor?.use { c ->
             while (c.moveToNext()) {
                 val track = c.getInt(7) // 「ディスク番号×1000＋曲番号」
+                val dur = c.getLong(10)
+                fun col(name: String) = c.getColumnIndex(name).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getLong(it) } ?: 0L
+                // ビットレートが記録されていなければ、ファイルの大きさと長さから平均を出す
+                val br = col("bitrate").takeIf { it > 0 } ?: if (dur > 0) c.getLong(11) * 8000 / dur else 0L
                 out += Track(
                     uri = ContentUris.withAppendedId(base, c.getLong(0)),
                     fileName = c.getString(1) ?: "",
@@ -90,7 +110,8 @@ object Library {
                     discNo = track / 1000,
                     year = c.getInt(8),
                     folder = c.getString(9) ?: "",
-                    durationMs = c.getLong(10),
+                    durationMs = dur,
+                    bitrate = br.toInt(), bits = col("bits_per_sample").toInt(), sampleRate = col("samplerate").toInt(),
                 )
             }
         }
@@ -132,6 +153,9 @@ object Library {
                 albumArtist = k(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
                 album = k(MediaMetadataRetriever.METADATA_KEY_ALBUM),
                 durationMs = k(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0,
+                bitrate = k(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0,
+                bits = if (android.os.Build.VERSION.SDK_INT >= 31) k(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull() ?: 0 else 0,
+                sampleRate = if (android.os.Build.VERSION.SDK_INT >= 31) k(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0 else 0,
             )
         } catch (_: Exception) {
             Track(uri, name)

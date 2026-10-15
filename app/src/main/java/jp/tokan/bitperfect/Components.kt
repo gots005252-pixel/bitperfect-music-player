@@ -105,7 +105,12 @@ fun TrackRow(
             )
             Text(secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (t.durationMs > 0) Text(fmtTime(t.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // 右端：形式・量子化ビット数（上）、ビットレート・長さ（下）
+        if (!t.live && !t.podcast && (t.formatLabel.isNotEmpty() || t.durationMs > 0)) Column(horizontalAlignment = Alignment.End) {
+            if (t.formatLabel.isNotEmpty()) androidx.compose.material3.Text(t.formatLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+            androidx.compose.material3.Text(listOf(t.bitrateLabel, if (t.durationMs > 0) fmtTime(t.durationMs) else "").filter { it.isNotEmpty() }.joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        } else if (t.durationMs > 0) Text(fmtTime(t.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.More, "Menu") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

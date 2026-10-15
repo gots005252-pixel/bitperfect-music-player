@@ -454,7 +454,7 @@ fun DlnaBrowse(route: Route.DlnaR, vm: LibraryViewModel, nav: LibNav) {
                     }
                     itemsIndexed(p.tracks, key = { i, t -> "t$i" + t.uri }) { i, t ->
                         TrackRow(t, { nav.play(p.tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri,
-                            secondary = listOfNotNull(t.artist, t.album, t.ext).joinToString(" · "))
+                            secondary = listOfNotNull(t.artist, t.album).joinToString(" · "))
                     }
                     if (p.folders.isEmpty() && p.tracks.isEmpty()) item { Text("This folder is empty", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }

@@ -146,6 +146,7 @@ object Dlna {
         var title: String? = null; var artist: String? = null; var creator: String? = null; var album: String? = null
         var art: String? = null; var trackNo = 0; var url: String? = null; var mime = ""; var duration = 0L
         var pendingRes: Pair<String, Long>? = null // (mime, duration) of the <res> being read
+        var resBitrate = 0; var resBits = 0; var resRate = 0; var bitrate = 0; var bits = 0; var rate = 0
         var tag = ""
         while (p.next() != XmlPullParser.END_DOCUMENT) {
             when (p.eventType) {
@@ -158,11 +159,15 @@ object Dlna {
                         }
                         "item" -> {
                             inItem = true; title = null; artist = null; creator = null; album = null; art = null
-                            trackNo = 0; url = null; mime = ""; duration = 0
+                            trackNo = 0; url = null; mime = ""; duration = 0; bitrate = 0; bits = 0; rate = 0
                         }
                         "res" -> {
                             val pi = p.getAttributeValue(null, "protocolInfo") ?: ""
                             pendingRes = pi.split(':').getOrNull(2).orEmpty() to parseDuration(p.getAttributeValue(null, "duration"))
+                            // UPnP の bitrate はバイト毎秒
+                            resBitrate = (p.getAttributeValue(null, "bitrate")?.toIntOrNull() ?: 0) * 8
+                            resBits = p.getAttributeValue(null, "bitsPerSample")?.toIntOrNull() ?: 0
+                            resRate = p.getAttributeValue(null, "sampleFrequency")?.toIntOrNull() ?: 0
                         }
                     }
                 }
@@ -178,7 +183,7 @@ object Dlna {
                         "originalTrackNumber" -> trackNo = t.toIntOrNull() ?: 0
                         "res" -> pendingRes?.let { (m, d) ->
                             // 最初に見つかった音声の <res>（多くはオリジナル形式）を使う
-                            if (url == null && m.startsWith("audio/")) { url = t; mime = m; duration = d }
+                            if (url == null && m.startsWith("audio/")) { url = t; mime = m; duration = d; bitrate = resBitrate; bits = resBits; rate = resRate }
                         }
                     }
                 }
@@ -195,6 +200,7 @@ object Dlna {
                                 tracks += Track(
                                     uri = Uri.parse(u), fileName = name, title = title, artist = artist ?: creator,
                                     album = album, trackNo = trackNo, durationMs = duration, artUrl = art,
+                                    bitrate = bitrate, bits = bits, sampleRate = rate,
                                 )
                             }
                             inItem = false

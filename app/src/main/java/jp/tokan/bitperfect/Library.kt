@@ -10,6 +10,8 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
 import android.util.Size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File

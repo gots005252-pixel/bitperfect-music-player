@@ -107,7 +107,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     var newPlaylist by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // 曲名・アーティスト名の索引：横並びタブ＝文字の種類、縦並びタブ＝文字の順に 5〜9 区切り
-    var songScript by rememberSaveable { mutableStateOf("") }   // "" = すべて
+    var songScript by rememberSaveable { mutableStateOf("") }   // "" = 先頭の文字の種類
     var artistScript by rememberSaveable { mutableStateOf("") }
     val songIdx = remember(lib.tracks, songScript, I18n.lang) { IndexedNames.build(lib.tracks, { it.displayTitle }, songScript) }
     val artistIdx = remember(lib.artists, artistScript, I18n.lang) { IndexedNames.build(lib.artists, { it.name }, artistScript) }
@@ -143,7 +143,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
         }
         when (tab) {
             0 -> Column {
-                ScriptTabs(songIdx.scripts, songScript) { songScript = it; scope.launch { songsState.scrollToItem(0) } }
+                ScriptTabs(songIdx.scripts, songIdx.script) { songScript = it; scope.launch { songsState.scrollToItem(0) } }
                 IndexedList(songIdx, songsState, header = 1) {
                     item { PlayShuffleRow(countLabel(songs.size, "song"), songs, nav) }
                     itemsIndexed(songs, key = { _, t -> t.uri.toString() }) { i, t ->
@@ -152,7 +152,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 }
             }
             1 -> Column {
-                ScriptTabs(albumIdx.scripts, albumScript) { albumScript = it; scope.launch { albumsState.scrollToItem(0) } }
+                ScriptTabs(albumIdx.scripts, albumIdx.script) { albumScript = it; scope.launch { albumsState.scrollToItem(0) } }
                 IndexedList(albumIdx, albumsState, header = 0) {
                     items(albumIdx.items, key = { "${it.id}/${it.title}" }) { a ->
                         ListRow(
@@ -163,7 +163,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 }
             }
             2 -> Column {
-                ScriptTabs(artistIdx.scripts, artistScript) { artistScript = it; scope.launch { artistsState.scrollToItem(0) } }
+                ScriptTabs(artistIdx.scripts, artistIdx.script) { artistScript = it; scope.launch { artistsState.scrollToItem(0) } }
                 IndexedList(artistIdx, artistsState, header = 0) {
                     items(artists, key = { it.name }) { a ->
                         ListRow(

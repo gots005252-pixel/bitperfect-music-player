@@ -47,22 +47,10 @@ class IndexedNames<T>(
             if (all.size < MIN_ITEMS) return IndexedNames(all, emptyList(), "", emptyList())
             val keyed = all.map { it to TextIndex.key(name(it)) }
             val scripts = TextIndex.scriptsFor(keyed.map { it.second.script }.toSet())
-            // 文字の種類が 1 つだけでも横並びタブは出す（曲・アルバム・アーティストで見た目をそろえる）。
-            // その場合「すべて」はその種類と同じ並び・同じ縦並びタブにする
-            val sel = if (scripts.size == 1) scripts[0] else selected.takeIf { it in scripts } ?: ""
-            if (sel.isEmpty()) {
-                // すべて：文字の種類ごとにまとめ、縦並びタブは文字の種類
-                val sorted = scripts.flatMap { sc ->
-                    val cmp = TextIndex.comparator(sc)
-                    keyed.filter { it.second.script == sc }.sortedWith { a, b -> cmp.compare(name(a.first), name(b.first)) }
-                }
-                var pos = 0
-                val secs = scripts.map { sc ->
-                    val start = pos; pos += sorted.count { it.second.script == sc }
-                    TextIndex.Section(if (sc == "#") "#" else label(sc), "", start, true)
-                }
-                return IndexedNames(sorted.map { it.first }, scripts, "", secs)
-            }
+            if (scripts.isEmpty()) return IndexedNames(all, emptyList(), "", emptyList())
+            // 「すべて」は置かず、常にどれか 1 つの文字の種類を表示する（初期値は先頭＝日本語なら ABC）。
+            // 縦並びタブは常に文字の区切り（A–C、あ、亻–土 など）になり、アルバム一覧と同じ見出しになる
+            val sel = selected.takeIf { it in scripts } ?: scripts.first()
             val cmp = TextIndex.comparator(sel)
             val sorted = keyed.filter { it.second.script == sel }.sortedWith { a, b -> cmp.compare(name(a.first), name(b.first)) }
             return IndexedNames(
@@ -83,15 +71,14 @@ class IndexedNames<T>(
     }
 }
 
-/** 横並びタブ：すべて ＋ 文字の種類。 */
+/** 横並びタブ：文字の種類。 */
 @Composable
 fun ScriptTabs(scripts: List<String>, selected: String, onSelect: (String) -> Unit) {
-    if (scripts.isEmpty()) return
+    if (scripts.size <= 1) return // 1 種類だけならタブは不要
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FilterChip(selected = selected.isEmpty(), onClick = { onSelect("") }, label = { Text("All") })
         scripts.forEach { sc ->
             FilterChip(selected = selected == sc, onClick = { onSelect(sc) }, label = { Text(IndexedNames.label(sc)) })
         }

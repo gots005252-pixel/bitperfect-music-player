@@ -52,7 +52,7 @@ class RipService : Service() {
         if (loop?.isActive != true) loop = scope.launch {
             delay(1500) // 開始直後の状態の切り替わりを待つ
             while (true) {
-                val busy = Ripper.state.value.phase == RipState.Phase.RIPPING || Burner.state.value.busy
+                val busy = Ripper.state.value.phase == RipState.Phase.RIPPING || Burner.state.value.busy || CoverJob.busy
                 if (!busy) break
                 getSystemService(NotificationManager::class.java).notify(NOTIF_ID, build())
                 delay(1000)
@@ -83,6 +83,10 @@ class RipService : Service() {
                 r.progress,
             )
             b.busy -> Triple(tr("Burning a CD"), listOfNotNull(tr(b.step).ifEmpty { null }, if (b.total > 0) "${b.current} / ${b.total}" else null).joinToString(" · "), b.progress)
+            CoverJob.busy -> Triple(
+                tr(if (CoverJob.phase == CoverJob.Phase.SEARCHING) "Searching for cover art" else "Embedding cover art"),
+                "${CoverJob.done} / ${CoverJob.total}", if (CoverJob.total > 0) CoverJob.done.toFloat() / CoverJob.total else 0f,
+            )
             else -> Triple(tr("CD"), "", 1f)
         }
         val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),

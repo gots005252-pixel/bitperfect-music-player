@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- 端末内の音楽一覧（MediaStore）を読むため。初回に利用者へ許可を求める -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- アルバムのフォルダにあるジャケット画像（cover.jpg など）を使うとき（使う人だけ許可） -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <!-- Android 12 以前は音楽専用の権限がないため、ストレージ読み取りで代用 -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 

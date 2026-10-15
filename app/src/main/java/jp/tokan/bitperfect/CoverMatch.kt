@@ -29,7 +29,8 @@ object CoverMatch {
         if (x.isEmpty() || y.isEmpty()) return 0.0
         if (x == y) return 1.0
         val (s, l) = if (x.length <= y.length) x to y else y to x
-        if (l.contains(s) && s.length >= 2) return 0.85 + 0.1 * s.length / l.length
+        // 片方を含む：含む部分が長いほど高く（「Best」と「Best of …」のように短い名前で高くならないよう）
+        if (l.contains(s) && s.length >= 2) return 0.6 + 0.38 * s.length / l.length
         val d = lev(x, y)
         return 1.0 - d.toDouble() / maxOf(x.length, y.length)
     }
@@ -56,19 +57,33 @@ object CoverMatch {
 
     enum class Level { NONE, WEAK, STRONG }
 
-    /** 合う度合い：STRONG＝そのまま使ってよい、WEAK＝人が確かめるべき（最初はチェックを外す）。 */
-    fun level(title: String, candArtist: String, album: String, artist: String, rules: Map<String, String>): Pair<Level, Double> {
+    /**
+     * 合う度合い：STRONG＝そのまま使ってよい、WEAK＝間違っているかもしれない（「要確認」に残す）。
+     * アルバム名・アーティスト名に加え、曲数・発売年が分かれば食い違いを確かめる。
+     *  - 手元の曲数が候補の盤の曲数より多い → 別の盤（STRONG にしない）
+     *  - 発売年が 3 年以上違う → 再発盤や別の盤かもしれない（STRONG にしない）
+     */
+    fun level(
+        title: String, candArtist: String, album: String, artist: String, rules: Map<String, String>,
+        localTracks: Int = 0, localYear: Int = 0, candTracks: Int = 0, candYear: Int = 0,
+    ): Pair<Level, Double> {
         val t = sim(title, album)
         val a = artistSim(candArtist, artist, rules)
-        val score = t * 2 + a
-        val lv = when {
-            artist.isBlank() -> if (t >= 0.9) Level.WEAK else Level.NONE
+        var score = t * 2 + a
+        val tracksBad = candTracks > 0 && localTracks > candTracks + 1
+        // 年の違いは、曲数まで一致していれば再発盤（同じジャケットが多い）とみなして問わない
+        val yearBad = candYear > 0 && localYear > 0 && kotlin.math.abs(candYear - localYear) > 2 && !(candTracks > 0 && candTracks == localTracks)
+        if (candTracks > 0 && localTracks > 0) score += if (candTracks == localTracks) 0.3 else if (tracksBad) -0.5 else 0.0
+        if (candYear > 0 && localYear > 0) score += if (candYear == localYear) 0.2 else if (yearBad) -0.3 else 0.0
+        var lv = when {
+            artist.isBlank() -> if (t >= 0.95) Level.WEAK else Level.NONE
             t >= 0.9 && a >= 0.8 -> Level.STRONG
-            t >= 0.75 && a >= 0.9 -> Level.STRONG
-            t >= 0.9 && norm(album).length >= 6 -> Level.WEAK  // 名前が長く一致：アーティストの表記違い（ローマ字と漢字など）かも
-            t >= 0.6 && a >= 0.8 -> Level.WEAK                  // 同じアーティストの似た名前の盤
+            t >= 0.75 && a >= 0.9 -> Level.WEAK                 // 同じアーティストの似た名前の盤
+            t >= 0.95 && norm(album).length >= 6 -> Level.WEAK  // 名前が長く一致：アーティストの表記違い（ローマ字と漢字など）かも
             else -> Level.NONE
         }
+        if (lv == Level.STRONG && (tracksBad || yearBad)) lv = Level.WEAK
+        if (tracksBad && t < 0.9) lv = Level.NONE
         return lv to score
     }
 }

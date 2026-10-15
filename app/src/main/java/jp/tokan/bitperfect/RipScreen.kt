@@ -84,6 +84,14 @@ fun RipScreen(nav: LibNav, onSaved: () -> Unit) {
         else Ripper.rip(ctx, onSaved)
     }
 
+    // ドライブ・ディスク待ちの案内の下に、設定できる項目をそのまま並べる
+    val withSettings: @Composable (@Composable () -> Unit) -> Unit = { guide ->
+        RipSettingsList(verify, quiet, { verify = it; Ripper.verify = it }, { quiet = it; Ripper.quiet = it }) {
+            item { guide() }
+            item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
+            item { GroupLabel("Import settings") }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("CD") {
             if (s.toc != null && s.phase != RipState.Phase.RIPPING) {
@@ -95,18 +103,20 @@ fun RipScreen(nav: LibNav, onSaved: () -> Unit) {
         if (s.driveName.isNotEmpty()) Text(s.driveName, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         when (s.phase) {
-            RipState.Phase.IDLE, RipState.Phase.LOADING -> Center {
-                CircularProgressIndicator(); Spacer(Modifier.height(12.dp)); Text(s.step.ifEmpty { "Looking for a CD drive…" })
+            RipState.Phase.IDLE, RipState.Phase.LOADING -> withSettings {
+                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(); Spacer(Modifier.height(12.dp)); Text(s.step.ifEmpty { "Looking for a CD drive…" })
+                }
             }
-            RipState.Phase.NO_DRIVE -> Guide(Icons.Disc, "Connect a USB CD drive", listOf(
+            RipState.Phase.NO_DRIVE -> withSettings { Guide(Icons.Disc, "Connect a USB CD drive", listOf(
                 "Any USB CD/DVD drive made for PCs works.",
                 "Use a USB-C OTG adapter (or a drive with a USB-C cable).",
                 "If the disc doesn't spin, give the drive more power: a drive with its own power supply, a Y cable, or a powered USB hub.",
-            ), "Search again") { Ripper.start(ctx) }
-            RipState.Phase.NEED_PERMISSION -> Guide(Icons.Disc, "Allow access to the drive", listOf("Tap “OK” in the dialog to let Tokan Player use the USB drive."), "Search again") { Ripper.start(ctx) }
-            RipState.Phase.NOT_CD_DRIVE -> Guide(Icons.Warn, "This USB device isn't a CD drive", listOf("Connect a USB CD/DVD drive, then search again."), "Search again") { Ripper.start(ctx) }
-            RipState.Phase.NO_DISC -> Guide(Icons.Disc, "Insert a music CD", listOf("The disc is read automatically once it's in the drive."), "Read disc") { Ripper.start(ctx) }
-            RipState.Phase.ERROR -> Guide(Icons.Warn, "Couldn't read the disc", listOfNotNull(s.message, tr("Check the cable and the drive's power, then try again.")), "Try again") { Ripper.start(ctx) }
+            ), "Search again") { Ripper.start(ctx) } }
+            RipState.Phase.NEED_PERMISSION -> withSettings { Guide(Icons.Disc, "Allow access to the drive", listOf("Tap “OK” in the dialog to let Tokan Player use the USB drive."), "Search again") { Ripper.start(ctx) } }
+            RipState.Phase.NOT_CD_DRIVE -> withSettings { Guide(Icons.Warn, "This USB device isn't a CD drive", listOf("Connect a USB CD/DVD drive, then search again."), "Search again") { Ripper.start(ctx) } }
+            RipState.Phase.NO_DISC -> withSettings { Guide(Icons.Disc, "Insert a music CD", listOf("The disc is read automatically once it's in the drive."), "Read disc") { Ripper.start(ctx) } }
+            RipState.Phase.ERROR -> withSettings { Guide(Icons.Warn, "Couldn't read the disc", listOfNotNull(s.message, tr("Check the cable and the drive's power, then try again.")), "Try again") { Ripper.start(ctx) } }
             else -> Disc(s, verify, quiet, offsetShown, onSettings = { settings = true }, onEdit = { editing = it }, onStart = ::startRip)
         }
     }
@@ -127,18 +137,32 @@ fun RipScreen(nav: LibNav, onSaved: () -> Unit) {
     }
 }
 
-/** 取り込みの設定（画面下から出る一覧。項目ごとに ⓘ で説明）。 */
+/** 取り込みの設定（画面下から出る一覧）。 */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun RipSettingsSheet(verify: Boolean, quiet: Boolean, onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit, onDismiss: () -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        RipSettingsList(verify, quiet, onVerify, onQuiet) { item { SheetTitle("Import settings") } }
+    }
+}
+
+/**
+ * 取り込みの設定項目（項目ごとに ⓘ で説明）。[header] の後に並べる。
+ * ドライブやディスクがなくても、何を設定できるか分かるように CD 画面の最初からも表示する。
+ */
+@Composable
+private fun RipSettingsList(
+    verify: Boolean, quiet: Boolean, onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit,
+    header: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
+) {
     var cover by remember { mutableStateOf(Ripper.embedCover) }
     var withArtist by remember { mutableStateOf(Ripper.nameWithArtist) }
     var eject by remember { mutableStateOf(Ripper.ejectWhenDone) }
     var offset by remember { mutableStateOf(Ripper.readOffset) }
     var offsetText by remember { mutableStateOf(Ripper.readOffset.toString()) }
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+    run {
         LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
-            item { SheetTitle("Import settings") }
+            header()
             item { GroupLabel("Format") }
             item {
                 SettingRow(
@@ -203,7 +227,7 @@ private fun Center(content: @Composable () -> Unit) {
 
 @Composable
 private fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, lines: List<String>, button: String, onClick: () -> Unit) {
-    Center {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Pictogram(icon)
         Spacer(Modifier.height(12.dp))
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)

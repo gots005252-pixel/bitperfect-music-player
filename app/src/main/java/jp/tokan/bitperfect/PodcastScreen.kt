@@ -252,8 +252,30 @@ fun RegionSheet(onDismiss: () -> Unit) {
     LaunchedEffect(idx) { idx.items.indexOf(region).takeIf { it > 3 }?.let { listState.scrollToItem(it - 2) } }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SheetTitle("Region")
-        ScriptTabs(idx.scripts, idx.script) { area = it; scope.launch { listState.scrollToItem(0) } }
-        Box(Modifier.fillMaxWidth().height(460.dp)) {
+        // 9 つの地域を 3 列の格子で（横にスクロールしなくても全部見える）
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            idx.scripts.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { g ->
+                        val on = g == idx.script
+                        Box(
+                            Modifier.weight(1f).height(48.dp).clip(MaterialTheme.shapes.small)
+                                .background(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                .clickable { area = g; scope.launch { listState.scrollToItem(0) } }
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(g, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth().height(400.dp)) {
             IndexedList(idx, listState, header = 0) {
                 items(idx.items, key = { it }) { cc ->
                     val sel = cc == region

@@ -262,12 +262,12 @@ fun RegionSheet(onDismiss: () -> Unit) {
                             row.forEach { g ->
                                 val on = g == area
                                 Box(
-                                    Modifier.weight(1f).height(44.dp).clip(MaterialTheme.shapes.small)
+                                    Modifier.weight(1f).height(52.dp).clip(MaterialTheme.shapes.small)
                                         .background(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                                         .clickable { area = g }.padding(horizontal = 6.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    FitText(g, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+                                    Text(g, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
                                 }
@@ -277,13 +277,11 @@ fun RegionSheet(onDismiss: () -> Unit) {
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                // 国の格子：残りの高さに全部入る列数（3〜5 列）。入りきらないときだけスクロール
-                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp)) {
-                    val cellH = 54.dp
-                    val rowsFit = maxOf(1, (maxHeight / cellH).toInt())
-                    val cols = ((countries.size + rowsFit - 1) / rowsFit).coerceIn(3, 5)
+                // 国の格子：読みやすさを優先して 3 列・通常の文字サイズ（多い地域だけスクロール）
+                Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp)) {
+                    val cellH = 76.dp
                     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                        androidx.compose.foundation.lazy.grid.GridCells.Fixed(cols), Modifier.fillMaxSize(),
+                        androidx.compose.foundation.lazy.grid.GridCells.Fixed(3), Modifier.fillMaxSize(),
                     ) {
                         items(countries.size, key = { countries[it] }) { i ->
                             val cc = countries[i]
@@ -294,8 +292,9 @@ fun RegionSheet(onDismiss: () -> Unit) {
                                     .clickable { Podcasts.chooseRegion(cc); onDismiss() },
                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
                             ) {
-                                androidx.compose.material3.Text(Podcasts.flag(cc), style = MaterialTheme.typography.titleMedium)
-                                FitText(Podcasts.regionName(cc), Modifier.padding(horizontal = 2.dp), style = MaterialTheme.typography.labelSmall, translate = false,
+                                androidx.compose.material3.Text(Podcasts.flag(cc), style = MaterialTheme.typography.titleLarge)
+                                androidx.compose.material3.Text(Podcasts.regionName(cc), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
                             }

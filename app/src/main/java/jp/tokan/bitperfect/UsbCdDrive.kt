@@ -212,6 +212,97 @@ class UsbCdDrive private constructor(
         command(byteArrayOf(0x1B, 0, 0, 0, 0x02, 0), 0, timeoutMs = 15000)
     }
 
+    // ---- 書き込み（CD-R に音楽 CD を作る）----
+
+    /** ディスクの状態。blank＝空の CD-R/RW、capacitySectors＝書ける量、erasable＝CD-RW。 */
+    data class DiscInfo(val blank: Boolean, val appendable: Boolean, val erasable: Boolean, val capacitySectors: Int)
+
+    /** READ DISC INFORMATION。 */
+    fun discInfo(): DiscInfo {
+        val r = command(byteArrayOf(0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0), 34, timeoutMs = 10000)
+        val status = r[2].toInt() and 3
+        val m = r[21].toInt() and 0xFF; val sec = r[22].toInt() and 0xFF; val f = r[23].toInt() and 0xFF
+        val leadOut = (m * 60 + sec) * 75 + f - 150
+        return DiscInfo(status == 0, status == 1, r[2].toInt() and 0x10 != 0, if (status == 0 && m in 1..99) leadOut else 0)
+    }
+
+    /** このドライブが CD-R に書けるか（モードページ 2A の機能情報）。分からなければ true とみなす。 */
+    fun canWriteCdR(): Boolean = try {
+        val r = command(byteArrayOf(0x5A, 0x08, 0x2A, 0, 0, 0, 0, 0, 64, 0), 64, timeoutMs = 5000)
+        val p = 8 + (((r[6].toInt() and 0xFF) shl 8) or (r[7].toInt() and 0xFF))
+        if ((r[p].toInt() and 0x3F) != 0x2A) true else (r[p + 3].toInt() and 0x01) != 0
+    } catch (_: Exception) { true }
+
+    /**
+     * 書き込みの設定（モードページ 05）：Track-At-Once・音楽（2352 バイト／セクタ）・最後に閉じる（普通の CD プレーヤーで再生可）。
+     * [test] = true なら試し書き（レーザーを当てずに動作だけ確かめる）。
+     */
+    fun setWriteParameters(test: Boolean) {
+        val cur = command(byteArrayOf(0x5A, 0x08, 0x05, 0, 0, 0, 0, 0, 68, 0), 68, timeoutMs = 5000)
+        val blockDescLen = ((cur[6].toInt() and 0xFF) shl 8) or (cur[7].toInt() and 0xFF)
+        val p = 8 + blockDescLen
+        val pageLen = (cur[p + 1].toInt() and 0xFF) + 2
+        val page = cur.copyOfRange(p, minOf(cur.size, p + pageLen))
+        page[0] = (page[0].toInt() and 0x3F).toByte()                         // PS ビットは落とす
+        page[2] = ((0x40) or (if (test) 0x10 else 0) or 0x01).toByte()        // BUFE（バッファ不足防止）・試し書き・TAO
+        page[3] = 0x00                                                        // 1 セッションで閉じる・音楽トラック（2ch・強調なし）
+        page[4] = 0x00                                                        // データ形式：音楽 2352 バイト
+        page[8] = 0x00                                                        // セッション形式：CD-DA
+        val buf = ByteArray(8 + page.size)
+        System.arraycopy(page, 0, buf, 8, page.size)
+        commandInto(byteArrayOf(0x55, 0x10, 0, 0, 0, 0, 0, (buf.size shr 8).toByte(), buf.size.toByte(), 0), buf, 0, buf.size, 10000, out = true)
+    }
+
+    /** 書き込みの速さ（KB/s、0xFFFF＝最高）。対応しないドライブは無視。 */
+    fun setWriteSpeed(kbPerSec: Int) {
+        runCatching {
+            command(byteArrayOf(0xBB.toByte(), 0, 0xFF.toByte(), 0xFF.toByte(), (kbPerSec shr 8).toByte(), kbPerSec.toByte(), 0, 0, 0, 0, 0, 0), 0, timeoutMs = 5000)
+        }
+    }
+
+    /** 次に書ける位置（READ TRACK INFORMATION、書き込み中のトラック）。 */
+    fun nextWritableAddress(): Int {
+        val r = command(byteArrayOf(0x52, 0x01, 0, 0, 0, 0xFF.toByte(), 0, 0, 36, 0), 36, timeoutMs = 10000)
+        return ByteBuffer.wrap(r, 12, 4).order(ByteOrder.BIG_ENDIAN).int
+    }
+
+    /** WRITE(10)：音楽セクタ（2352 バイト）を [count] 個書く。 */
+    fun writeAudio(lba: Int, count: Int, src: ByteArray, off: Int = 0) {
+        val cdb = byteArrayOf(0x2A, 0, (lba shr 24).toByte(), (lba shr 16).toByte(), (lba shr 8).toByte(), lba.toByte(), 0, (count shr 8).toByte(), count.toByte(), 0)
+        var tries = 0
+        while (true) {
+            try { commandInto(cdb, src, off, count * SECTOR, 30000, out = true); return } catch (e: ScsiError) {
+                // ドライブのバッファが一杯（準備中）なら少し待って同じ場所をもう一度
+                if (e.senseKey == 2 && e.asc == 0x04 && ++tries < 200) { Thread.sleep(50); continue }
+                throw CdException("Write error (${e.describe()})")
+            }
+        }
+    }
+
+    /** 書き込みを確定（キャッシュの書き出し）。 */
+    fun synchronizeCache() { command(byteArrayOf(0x35, 0x02, 0, 0, 0, 0, 0, 0, 0, 0), 0, timeoutMs = 10000); waitReady(600_000) }
+
+    /** トラックを閉じる（TAO）。 */
+    fun closeTrack(number: Int) { command(byteArrayOf(0x5B, 0x01, 0x01, 0, (number shr 8).toByte(), number.toByte(), 0, 0, 0, 0), 0, timeoutMs = 10000); waitReady(600_000) }
+
+    /** セッションを閉じる＝ディスクを完成させる（目次を書く。1〜2 分かかる）。 */
+    fun closeSession() { command(byteArrayOf(0x5B, 0x01, 0x02, 0, 0, 0, 0, 0, 0, 0), 0, timeoutMs = 10000); waitReady(900_000) }
+
+    /** CD-RW を消去する（短時間の消去）。 */
+    fun eraseQuick() { command(byteArrayOf(0xA1.toByte(), 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 0, timeoutMs = 10000); waitReady(900_000) }
+
+    /** 長い処理（Immed で返った後の書き込み・確定）が終わるまで待つ。 */
+    fun waitReady(maxMs: Long) {
+        val end = System.currentTimeMillis() + maxMs
+        while (System.currentTimeMillis() < end) {
+            try { command(ByteArray(6), 0, timeoutMs = 5000); return } catch (e: ScsiError) {
+                if (e.senseKey == 2 && e.asc == 0x04) { Thread.sleep(500); continue } // まだ処理中
+                throw CdException("Drive error (${e.describe()})")
+            }
+        }
+        throw CdException("The drive did not finish in time")
+    }
+
     // ---- Bulk-Only Transport ----
 
     private class ScsiError(val senseKey: Int, val asc: Int, val ascq: Int) : IOException("SCSI error") {
@@ -225,8 +316,8 @@ class UsbCdDrive private constructor(
     }
 
     @Synchronized
-    private fun commandInto(cdb: ByteArray, dst: ByteArray, off: Int, len: Int, timeoutMs: Int) {
-        val status = transfer(cdb, dst, off, len, timeoutMs)
+    private fun commandInto(cdb: ByteArray, dst: ByteArray, off: Int, len: Int, timeoutMs: Int, out: Boolean = false) {
+        val status = transfer(cdb, dst, off, len, timeoutMs, out)
         if (status != 0) {
             val sense = requestSense()
             throw ScsiError(sense[2].toInt() and 0x0F, sense[12].toInt() and 0xFF, sense[13].toInt() and 0xFF)
@@ -241,17 +332,29 @@ class UsbCdDrive private constructor(
 
     /** CBW → データ → CSW。戻り値は CSW の状態（0 = 成功）。 */
     @android.annotation.SuppressLint("NewApi") // offset 付き bulkTransfer は API 28+（それ未満は scratch 経由）
-    private fun transfer(cdb: ByteArray, dst: ByteArray, off: Int, len: Int, timeoutMs: Int): Int {
+    private fun transfer(cdb: ByteArray, dst: ByteArray, off: Int, len: Int, timeoutMs: Int, out: Boolean = false): Int {
         val t = tag++
         val cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN)
         cbw.putInt(0x43425355).putInt(t).putInt(len)
-        cbw.put(if (len > 0) 0x80.toByte() else 0).put(lun.toByte()).put(cdb.size.toByte())
+        cbw.put(if (len > 0 && !out) 0x80.toByte() else 0).put(lun.toByte()).put(cdb.size.toByte())
         cbw.put(cdb.copyOf(16))
         val c = cbw.array()
         if (conn.bulkTransfer(epOut, c, 31, 5000) != 31) { reset(); throw CdException("Lost connection to the CD drive", CdException.Kind.DISCONNECTED) }
         var got = 0
         var stalled = false
         val scratch = if (Build.VERSION.SDK_INT >= 28) null else ByteArray(minOf(len, 16384).coerceAtLeast(1))
+        // 書き込み（パソコン → ドライブ）のデータ
+        if (out) {
+            while (got < len) {
+                val want = minOf(16384, len - got)
+                val n = if (scratch == null) conn.bulkTransfer(epOut, dst, off + got, want, timeoutMs)
+                else { System.arraycopy(dst, off + got, scratch, 0, want); conn.bulkTransfer(epOut, scratch, want, timeoutMs) }
+                if (n <= 0) { stalled = true; break }
+                got += n
+            }
+            if (stalled) clearHalt(epOut)
+            got = len // 受信の繰り返しは行わない
+        }
         while (got < len) {
             val want = minOf(16384, len - got) // 古い Android は 1 回 16KB まで
             val n = if (scratch == null) {

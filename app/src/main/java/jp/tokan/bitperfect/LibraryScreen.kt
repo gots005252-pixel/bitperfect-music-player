@@ -74,6 +74,7 @@ sealed interface Route {
     data class DlnaR(val location: String, val id: String, val title: String) : Route
     data class PodcastR(val feedUrl: String, val title: String, val appleId: String = "") : Route
     data object RipR : Route
+    data class BurnR(val playlistId: Long) : Route // プレイリストから音楽 CD を作る
     data class PodcastListR(val kind: String) : Route // "subs"＝登録番組、"charts"＝ランキングを名前順で
 }
 

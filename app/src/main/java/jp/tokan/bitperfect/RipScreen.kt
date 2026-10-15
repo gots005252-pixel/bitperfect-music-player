@@ -54,7 +54,7 @@ import kotlinx.coroutines.delay
 
 /** CD の取り込み画面。 */
 @Composable
-fun RipScreen(nav: LibNav, onSaved: () -> Unit) {
+fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () -> Unit) {
     val ctx = LocalContext.current
     val s by Ripper.state.collectAsState()
     var verify by remember { mutableStateOf(Ripper.verify) }
@@ -101,6 +101,7 @@ fun RipScreen(nav: LibNav, onSaved: () -> Unit) {
             }
             IconButton(onClick = { settings = true }, enabled = s.phase != RipState.Phase.RIPPING) { Icon(Icons.Tune, "Import settings") }
         }
+        modeSwitch()
         if (s.driveName.isNotEmpty()) Text(s.driveName, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         when (s.phase) {
@@ -249,7 +250,7 @@ private fun RipSettingsList(
 /** 横並びの選択肢（1 行に収まらなければ横に流す）。[label] は左端の小さな見出し。 */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ChipRow(options: List<Pair<String, String>>, selected: String, label: String? = null, onSelect: (String) -> Unit) {
+internal fun ChipRow(options: List<Pair<String, String>>, selected: String, label: String? = null, onSelect: (String) -> Unit) {
     androidx.compose.foundation.layout.FlowRow(
         Modifier.fillMaxWidth().padding(start = 70.dp, end = 16.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center,
@@ -286,7 +287,7 @@ private fun Center(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, lines: List<String>, button: String, onClick: () -> Unit) {
+internal fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, lines: List<String>, button: String, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Pictogram(icon)
         Spacer(Modifier.height(12.dp))
@@ -405,7 +406,7 @@ private fun Disc(
     }
 }
 
-private fun fmt(ms: Long): String {
+internal fun fmt(ms: Long): String {
     val sec = ms / 1000
     return if (sec >= 3600) "%d:%02d:%02d".format(sec / 3600, sec / 60 % 60, sec % 60) else "%d:%02d".format(sec / 60, sec % 60)
 }

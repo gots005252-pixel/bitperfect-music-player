@@ -186,7 +186,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                         Section.MUSIC -> MusicHome(lib, lvm, nav)
                         Section.PODCASTS -> PodcastHome(nav, podList)
                         Section.RADIO -> RadioHome(nav, radioList)
-                        Section.CD -> RipScreen(nav) { lvm.refresh() }
+                        Section.CD -> CdScreen(lib, lvm, nav)
                         Section.SETTINGS -> SettingsScreen(s, pvm, lib, lvm, nav, setList)
                     }
                     Route.Search -> SearchScreen(lvm, lib, nav)
@@ -204,6 +204,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     is Route.PodcastR -> PodcastDetail(r, nav)
                     Route.RipR -> RipScreen(nav) { lvm.refresh() }
                     is Route.PodcastListR -> PodcastList(r.kind, nav)
+                    is Route.BurnR -> BurnScreen(lib, lvm, nav, r.playlistId, showBack = true)
                     Route.NowPlaying -> Unit
                 } }
             }
@@ -230,6 +231,7 @@ private fun PlaylistDetail(p: Playlist, lvm: LibraryViewModel, nav: LibNav, onRe
     TrackListDetail(
         p.name, "Playlist", tracks, nav,
         menu = listOf(
+            "Burn to CD" to { nav.go(Route.BurnR(p.id)) },
             "Rename" to onRename,
             "Delete playlist" to { onDeleted(); lvm.deletePlaylist(p.id) },
         ),

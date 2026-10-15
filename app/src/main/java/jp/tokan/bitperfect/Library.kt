@@ -166,6 +166,12 @@ object Library {
 
     // ------------------------------------------------ ジャケット画像
 
+    /** ジャケット画像を差し替えたら増える（一覧の画像を読み直させる）。 */
+    var artGen by androidx.compose.runtime.mutableIntStateOf(0)
+
+    /** 覚えている画像を捨てて読み直させる。 */
+    fun forgetArt() { thumbCache.evictAll(); noThumb.clear(); artGen++ }
+
     private val thumbCache = object : LruCache<Long, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap) = value.byteCount
     }

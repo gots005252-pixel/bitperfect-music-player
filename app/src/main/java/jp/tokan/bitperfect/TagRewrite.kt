@@ -21,8 +21,10 @@ data class TagChange(
     val year: String? = null,
     val track: Int? = null,
     val disc: Int? = null,
+    val cover: ByteArray? = null, // ジャケット画像（JPEG または PNG）。入れると既存の画像と置き換える
 ) {
-    val isEmpty: Boolean get() = listOf(title, artist, albumArtist, album, year, track, disc).all { it == null }
+    val isEmpty: Boolean get() = listOf(title, artist, albumArtist, album, year, track, disc, cover).all { it == null }
+    val coverMime: String get() = if (cover != null && cover.size > 4 && cover[0] == 0x89.toByte() && cover[1] == 'P'.code.toByte()) "image/png" else "image/jpeg"
 }
 
 /**
@@ -63,7 +65,7 @@ object TagRewrite {
                 val len = h and 0xFFFFFF
                 if (type == 127) throw IOException("bad FLAC")
                 val b = ByteArray(len); f.readFully(b)
-                if (type != 1) blocks += type to b // 余白（PADDING）は作り直す
+                if (type != 1 && !(type == 6 && ch.cover != null)) blocks += type to b // 余白（PADDING）は作り直す。画像を差し替えるなら古い画像は捨てる
                 if (h ushr 31 == 1) break
                 if (f.filePointer > 64L * 1024 * 1024) throw IOException("bad FLAC")
             }
@@ -92,6 +94,16 @@ object TagRewrite {
                 le(comments.size); comments.forEach { val c = it.toByteArray(Charsets.UTF_8); le(c.size); o.write(c) }
             }.toByteArray()
             if (vi >= 0) blocks[vi] = 4 to vc else blocks.add(1, 4 to vc)
+            ch.cover?.let { img ->
+                // PICTURE：種類 3（表ジャケット）・MIME・説明なし・幅高さ等は 0（読み手が画像から判断）
+                val mime = ch.coverMime.toByteArray(Charsets.US_ASCII)
+                val pic = ByteArrayOutputStream().also { o ->
+                    val d = DataOutputStream(o)
+                    d.writeInt(3); d.writeInt(mime.size); d.write(mime); d.writeInt(0); d.writeInt(0); d.writeInt(0); d.writeInt(0); d.writeInt(0)
+                    d.writeInt(img.size); d.write(img)
+                }.toByteArray()
+                blocks += 6 to pic
+            }
             blocks += 1 to ByteArray(4096) // 次の編集のための余白
             dst.outputStream().buffered(1 shl 16).use { o ->
                 o.write(magic)
@@ -153,6 +165,11 @@ object TagRewrite {
         put("TIT2", ch.title); put("TPE1", ch.artist); put("TPE2", ch.albumArtist); put("TALB", ch.album)
         put("TRCK", numbered("TRCK", ch.track)); put("TPOS", numbered("TPOS", ch.disc))
         if (major == 4) put("TDRC", ch.year, listOf("TYER")) else put("TYER", ch.year, listOf("TDRC"))
+        ch.cover?.let { img ->
+            frames.removeAll { it.first == "APIC" }
+            // 文字コード 0・MIME・種類 3（表ジャケット）・説明なし・画像
+            frames.add("APIC" to (byteArrayOf(0, 0, 0) + ch.coverMime.toByteArray(Charsets.ISO_8859_1) + byteArrayOf(0, 3, 0) + img))
+        }
         val body = ByteArrayOutputStream()
         frames.forEach { (id, fb) ->
             val len = fb.size - 2
@@ -281,6 +298,7 @@ object TagRewrite {
         }
         fun text(name: String, v: String?) { if (v != null) put(name, v.ifEmpty { null }?.toByteArray(Charsets.UTF_8), 1) }
         text("©nam", ch.title); text("©ART", ch.artist); text("aART", ch.albumArtist); text("©alb", ch.album); text("©day", ch.year)
+        ch.cover?.let { put("covr", it, if (ch.coverMime == "image/png") 14 else 13) }
         // trkn / disk：番号を変え、総数は残す
         fun num(name: String, n: Int?, len: Int) {
             if (n == null) return

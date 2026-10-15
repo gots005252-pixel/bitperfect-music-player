@@ -52,7 +52,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AlbumArt(albumId: Long, modifier: Modifier, corner: Dp = 8.dp, bitmap: Bitmap? = null, artUrl: String? = null) {
     val ctx = LocalContext.current
-    val thumb by produceState<Bitmap?>(bitmap, albumId, bitmap, artUrl) {
+    val thumb by produceState<Bitmap?>(bitmap, albumId, bitmap, artUrl, Library.artGen) {
         value = bitmap ?: withContext(Dispatchers.IO) {
             if (artUrl != null) Library.remoteArt(artUrl) else Library.albumThumb(ctx, albumId)
         }

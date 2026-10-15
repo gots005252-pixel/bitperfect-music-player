@@ -229,6 +229,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     }
                     Route.TagEditR -> TagEditScreen(lib, lvm, nav, pvm::notify)
                     Route.ArtistUnifyR -> ArtistUnifyScreen(lib, lvm, nav, pvm::notify)
+                    Route.CoverR -> CoverScreen(lvm, nav, pvm::notify)
                 } }
             }
         }

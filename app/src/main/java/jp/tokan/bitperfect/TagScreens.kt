@@ -56,10 +56,10 @@ import kotlinx.coroutines.withContext
 // ---------------------------------------------------------------- 書き込み（許可の確認 → 書き込み → 一覧の読み直し）
 
 /** 許可を求めてから書き込む仕組み。run(jobs) で開始。 */
-private class TagSaver(val start: (List<Pair<Track, TagChange>>) -> Unit, val busy: Boolean, val done: Int, val total: Int)
+internal class TagSaver(val start: (List<Pair<Track, TagChange>>) -> Unit, val busy: Boolean, val done: Int, val total: Int)
 
 @Composable
-private fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Result) -> Unit): TagSaver {
+internal fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Result) -> Unit): TagSaver {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<List<Pair<Track, TagChange>>?>(null) }
@@ -93,7 +93,7 @@ private fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Resul
 }
 
 @Composable
-private fun SaveProgress(s: TagSaver) {
+internal fun SaveProgress(s: TagSaver) {
     if (!s.busy) return
     Column(Modifier.fillMaxWidth().padding(16.dp, 8.dp)) {
         Text(if (s.total > 0) I18n.f("Saving tags… {0} / {1}", s.done, s.total) else tr("Asking for permission to edit…"), style = MaterialTheme.typography.bodySmall)
@@ -215,8 +215,9 @@ fun TagEditScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: (St
                     }
                 }
             }
-            // 複数曲：「アーティスト」を「アルバムアーティスト」にもコピー
+            // 複数曲：「アーティスト」を「アルバムアーティスト」にもコピー／ジャケット画像をネットから
             Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { TagSession.tracks = tracks; nav.go(Route.CoverR) }) { Text("Get cover art…") }
                 TextButton(onClick = { values[Field.ALBUM_ARTIST] = values[Field.ARTIST].orEmpty(); if (Field.ALBUM_ARTIST !in dirty) dirty += Field.ALBUM_ARTIST },
                     enabled = values[Field.ARTIST].orEmpty().isNotBlank()) { Text("Use artist as album artist") }
             }

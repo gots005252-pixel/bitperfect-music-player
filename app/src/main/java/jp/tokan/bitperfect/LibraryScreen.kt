@@ -74,6 +74,7 @@ sealed interface Route {
     data class DlnaR(val location: String, val id: String, val title: String) : Route
     data class PodcastR(val feedUrl: String, val title: String, val appleId: String = "") : Route
     data object RipR : Route
+    data object PodcastSubsR : Route
 }
 
 /** Top-level sections (bottom navigation). */

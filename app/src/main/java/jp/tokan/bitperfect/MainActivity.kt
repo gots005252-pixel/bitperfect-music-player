@@ -201,6 +201,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     is Route.DlnaR -> DlnaBrowse(r, lvm, nav)
                     is Route.PodcastR -> PodcastDetail(r, nav)
                     Route.RipR -> RipScreen(nav) { lvm.refresh() }
+                    Route.PodcastSubsR -> PodcastSubs(nav)
                     Route.NowPlaying -> Unit
                 } }
             }

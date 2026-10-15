@@ -129,6 +129,7 @@ object Podcasts {
         settings = ctx.getSharedPreferences("podcastSettings", Context.MODE_PRIVATE)
         region = settings?.getString("region", null)
             ?: Locale.getDefault().country.lowercase().takeIf { it in regions } ?: "us"
+        chartSource = settings?.getString("chart_source", null)?.takeIf { c -> chartSources.any { it.first == c } } ?: "apple"
         try {
             val a = JSONArray(file!!.readText())
             for (i in 0 until a.length()) a.getJSONObject(i).let {
@@ -181,8 +182,102 @@ object Podcasts {
             genreName(o.optJSONArray("genreIds")?.optString(0) ?: "", o.optString("primaryGenreName")), o.optString("collectionId"))
     }
 
-    /** 番組検索（iTunes Search API）。limit を小さくすれば入力中の候補に使える。通信スレッドから呼ぶ。 */
+    /**
+     * 番組検索：Apple（iTunes Search）・fyyd・gpodder.net の 3 つの無料ディレクトリを同時に調べ、重複を除いてまとめる。
+     * Apple にない番組（独立系・欧州の番組など）も見つかる。RSS の URL を入れればその番組を直接開ける。
+     * limit を小さくすれば入力中の候補に使える。通信スレッドから呼ぶ。
+     */
     fun search(term: String, limit: Int = 40): List<PodcastShow> {
+        val t = term.trim()
+        if (t.startsWith("http://", true) || t.startsWith("https://", true)) {
+            Lan.allowPublicHttp(t)
+            return listOf(PodcastShow(t, t.substringAfter("://").take(60), tr("RSS feed")))
+        }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+        try {
+            val apple = pool.submit<List<PodcastShow>> { searchApple(t, limit) }
+            val fy = pool.submit<List<PodcastShow>> { runCatching { searchFyyd(t, minOf(limit, 30)) }.getOrDefault(emptyList()) }
+            val gp = pool.submit<List<PodcastShow>> { runCatching { searchGpodder(t, minOf(limit, 30)) }.getOrDefault(emptyList()) }
+            val a = runCatching { apple.get(20, java.util.concurrent.TimeUnit.SECONDS) }
+            val f = runCatching { fy.get(12, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList())
+            val g = runCatching { gp.get(12, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList())
+            if (a.isFailure && f.isEmpty() && g.isEmpty()) throw a.exceptionOrNull()!!
+            return merge(a.getOrDefault(emptyList()), f, g).take(if (limit < 20) limit else limit * 2)
+        } finally { pool.shutdownNow() }
+    }
+
+    /** 同じ番組（フィード URL か「題名＋作者」が同じ）を 1 つにまとめる。先に来たものを残す。 */
+    private fun merge(vararg lists: List<PodcastShow>): List<PodcastShow> {
+        val seen = HashSet<String>()
+        val out = ArrayList<PodcastShow>()
+        fun norm(u: String) = u.lowercase().substringAfter("://").removePrefix("www.").trimEnd('/')
+        for (l in lists) for (p in l) {
+            val k1 = if (p.feedUrl.isNotEmpty()) "f:" + norm(p.feedUrl) else null
+            val k2 = "t:" + p.title.lowercase().trim() + "|" + p.author.lowercase().trim()
+            if ((k1 != null && k1 in seen) || k2 in seen) continue
+            k1?.let { seen += it }; seen += k2; out += p
+        }
+        return out
+    }
+
+    /** fyyd（ドイツの無料ポッドキャスト検索、登録不要）。 */
+    private fun searchFyyd(term: String, limit: Int): List<PodcastShow> {
+        val q = URLEncoder.encode(term, "UTF-8")
+        return fyydList("https://api.fyyd.de/0.2/search/podcast?term=$q&count=$limit")
+    }
+
+    private fun fyydList(url: String): List<PodcastShow> {
+        val d = JSONObject(String(get(url), Charsets.UTF_8)).optJSONArray("data") ?: return emptyList()
+        return (0 until d.length()).mapNotNull { i ->
+            val o = d.optJSONObject(i) ?: return@mapNotNull null
+            val feed = o.optString("xmlURL").ifEmpty { return@mapNotNull null }
+            PodcastShow(feed, o.optString("title").trim(), o.optString("author").takeIf { it != "null" }.orEmpty(),
+                o.optString("imgURL").ifEmpty { o.optString("thumbImageURL") }.ifEmpty { null })
+        }
+    }
+
+    /** gpodder.net（オープンソースのポッドキャスト同期サービスの公開ディレクトリ、登録不要）。 */
+    private fun searchGpodder(term: String, limit: Int): List<PodcastShow> {
+        val q = URLEncoder.encode(term, "UTF-8")
+        return gpodderList("https://gpodder.net/search.json?q=$q&scale_logo=256").take(limit)
+    }
+
+    private fun gpodderList(url: String): List<PodcastShow> {
+        val a = JSONArray(String(get(url), Charsets.UTF_8))
+        return (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i) ?: return@mapNotNull null
+            val feed = o.optString("url").ifEmpty { return@mapNotNull null }
+            PodcastShow(feed, o.optString("title").trim(), o.optString("author").takeIf { it != "null" }.orEmpty(),
+                o.optString("scaled_logo_url").ifEmpty { o.optString("logo_url") }.ifEmpty { null })
+        }.filter { it.title.isNotEmpty() }
+    }
+
+    /** ランキングの出どころ。Apple（国別）／fyyd（言語別の話題の番組）／gpodder.net（世界の購読数順）。 */
+    val chartSources = listOf("apple" to "Apple", "fyyd" to "fyyd", "gpodder" to "gpodder")
+    var chartSource by mutableStateOf("apple")
+        private set
+    fun chooseChartSource(src: String) { chartSource = src; settings?.edit()?.putString("chart_source", src)?.apply() }
+
+    private val otherCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<PodcastShow>>>()
+
+    /** Apple 以外のランキング（30 分キャッシュ）。fyyd は表示言語の番組（なければ全言語）。 */
+    fun otherCharts(src: String): List<PodcastShow> {
+        val lang = I18n.lang.substringBefore('-')
+        val key = "$src/$lang"
+        otherCache[key]?.let { (t, v) -> if (System.currentTimeMillis() - t < 30 * 60_000) return v }
+        val list = when (src) {
+            "fyyd" -> fyydList("https://api.fyyd.de/0.2/feature/podcast/hot?count=60&language=$lang").ifEmpty {
+                fyydList("https://api.fyyd.de/0.2/feature/podcast/hot?count=60")
+            }
+            else -> gpodderList("https://gpodder.net/toplist/60.json?scale_logo=256")
+        }
+        if (list.isEmpty()) throw IOException("No shows from $src right now.")
+        otherCache[key] = System.currentTimeMillis() to list
+        return list
+    }
+
+    /** Apple の番組検索（iTunes Search API）。 */
+    private fun searchApple(term: String, limit: Int): List<PodcastShow> {
         val q = URLEncoder.encode(term.trim(), "UTF-8")
         val json = JSONObject(String(get("https://itunes.apple.com/search?media=podcast&entity=podcast&country=${country()}&lang=${searchLang()}&limit=$limit&term=$q"), Charsets.UTF_8))
         val r = json.optJSONArray("results") ?: return emptyList()

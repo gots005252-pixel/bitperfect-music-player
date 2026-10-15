@@ -58,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.lazy.rememberLazyListState
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
@@ -77,6 +79,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
     val region = Podcasts.region
     val focus = LocalFocusManager.current
     val focusReq = remember { FocusRequester() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     LaunchedEffect(q, region) {
         if (q.trim().length < 2 || q.trim() == submitted) { suggestions = emptyList(); return@LaunchedEffect }
@@ -94,13 +97,23 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
         val fresh = withContext(Dispatchers.IO) { runCatching { Podcasts.topCharts(region) } }
         if (fresh.isSuccess || value == null) value = fresh
     }
+    val source = Podcasts.chartSource
+    val other by produceState<Result<List<PodcastShow>>?>(null, source, reload, I18n.lang) {
+        value = null
+        if (source != "apple") value = withContext(Dispatchers.IO) { runCatching { Podcasts.otherCharts(source) } }
+    }
+    // 検索結果の索引（曲・アルバムと同じ：横並びタブ＝文字の種類、縦並びタブ＝文字の区切り）
+    var resultScript by rememberSaveable { mutableStateOf("") }
+    val resultIdx = remember(results, resultScript, I18n.lang) {
+        results?.getOrNull()?.let { IndexedNames.build(it, { s -> s.title }, resultScript) }
+    }
+    val resultState = rememberLazyListState()
     LaunchedEffect(region) { genre = null }
     LaunchedEffect(searching) { if (searching) runCatching { focusReq.requestFocus() } }
     val submit = { if (q.isNotBlank()) { submitted = q.trim(); suggestions = emptyList(); focus.clearFocus() } }
     val closeSearch = { searching = false; q = ""; submitted = ""; suggestions = emptyList(); focus.clearFocus() }
 
-    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 16.dp)) {
-        item {
+    val header: @Composable () -> Unit = {
             if (!searching) ScreenTitle("Podcasts") {
                 TextButton(onClick = { regionSheet = true }) { Text("${Podcasts.flag(region)}  ${region.uppercase()}") }
                 IconButton(onClick = { searching = true }) { Icon(Icons.Search, "Search") }
@@ -115,7 +128,20 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                     shape = MaterialTheme.shapes.extraLarge,
                 )
             }
+    }
+    val idx = resultIdx
+    if (searching && suggestions.isEmpty() && submitted.isNotBlank() && idx != null && idx.items.isNotEmpty()) {
+        Column(Modifier.fillMaxSize()) {
+            header()
+            ScriptTabs(idx.scripts, idx.script) { resultScript = it; scope.launch { resultState.scrollToItem(0) } }
+            IndexedList(idx, resultState, header = 0) {
+                itemsIndexed(idx.items, key = { i, it -> "r$i/" + it.appleId + it.feedUrl }) { _, show -> ShowRow(show, nav) }
+            }
         }
+        return
+    }
+    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 16.dp)) {
+        item { header() }
         if (searching) {
             if (suggestions.isNotEmpty()) {
                 itemsIndexed(suggestions, key = { i, it -> "g$i/" + it.appleId + it.feedUrl }) { _, show -> ShowRow(show, nav, compact = true) }
@@ -126,22 +152,55 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                     r == null -> item { Loading() }
                     r.isFailure -> item { Hint("⚠ ${r.exceptionOrNull()?.message}") }
                     r.getOrThrow().isEmpty() -> item { Hint("No results") }
-                    else -> itemsIndexed(r.getOrThrow(), key = { i, it -> "r$i/" + it.appleId + it.feedUrl }) { _, show -> ShowRow(show, nav) }
+                    else -> item { Loading() }
                 }
             }
             return@LazyColumn
         }
         // Your shows
         if (Podcasts.subs.isNotEmpty()) {
-            item { GroupLabel("Your shows") }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { GroupLabel("Your shows") }
+                    TextButton(onClick = { nav.go(Route.PodcastSubsR) }, Modifier.padding(end = 8.dp)) { Text(I18n.f("All ({0})", Podcasts.subs.size)) }
+                }
+            }
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     itemsIndexed(Podcasts.subs.toList(), key = { i, it -> "p$i/" + it.feedUrl }) { _, show -> ArtTile(show, nav, Modifier.width(112.dp)) }
                 }
             }
         }
-        // Top charts
-        item { GroupLabel(I18n.f("Top in {0}", Podcasts.regionName(region))) }
+        // Top charts（出どころを選べる：Apple＝国別、fyyd＝言語別の話題、gpodder＝世界の購読数）
+        item { GroupLabel(if (source == "apple") I18n.f("Top in {0}", Podcasts.regionName(region)) else tr("Popular shows")) }
+        item {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Podcasts.chartSources.forEach { (id, name) ->
+                    FilterChip(selected = source == id, onClick = { Podcasts.chooseChartSource(id) }, label = { androidx.compose.material3.Text(name) })
+                }
+                InfoButton("Sources", tr("Apple: top shows in the selected region.") + "\n" + tr("fyyd: shows people are listening to now, in your language.") + "\n" + tr("gpodder: most-subscribed shows worldwide.") + "\n\n" + tr("Search looks in all three. You can also paste an RSS feed URL into search."))
+            }
+        }
+        if (source != "apple") {
+            val o = other
+            when {
+                o == null -> item { Loading() }
+                o.isFailure -> item {
+                    Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                        Text("⚠ " + tr("Couldn’t load the charts."), style = MaterialTheme.typography.bodyMedium)
+                        Text(o.exceptionOrNull()?.message ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { reload++ }) { Text("Retry") }
+                    }
+                }
+                else -> items(o.getOrThrow().withIndex().toList().chunked(3), key = { row -> "o${row.first().index}/" + row.first().value.feedUrl }) { row ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach { (i, show) -> ArtTile(show, nav, Modifier.weight(1f), rank = i + 1) }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            return@LazyColumn
+        }
         val c = charts
         when {
             c == null -> item { Loading() }
@@ -200,6 +259,25 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                     }
                 }
             }
+        }
+    }
+}
+
+/** 登録した番組の一覧（曲・アルバムと同じ索引：横並びタブ＝文字の種類、縦並びタブ＝文字の区切り）。 */
+@Composable
+fun PodcastSubs(nav: LibNav) {
+    var script by rememberSaveable { mutableStateOf("") }
+    val subs = Podcasts.subs.toList()
+    val idx = remember(subs, script, I18n.lang) { IndexedNames.build(subs, { it.title }, script) }
+    val listState = rememberLazyListState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    Column(Modifier.fillMaxSize()) {
+        DetailTop(nav)
+        Text("Your shows", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(countLabel(subs.size, "item"), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ScriptTabs(idx.scripts, idx.script) { script = it; scope.launch { listState.scrollToItem(0) } }
+        IndexedList(idx, listState, header = 0) {
+            itemsIndexed(idx.items, key = { i, it -> "s$i/" + it.feedUrl }) { _, show -> ShowRow(show, nav) }
         }
     }
 }

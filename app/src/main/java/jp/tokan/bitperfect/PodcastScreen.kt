@@ -365,6 +365,8 @@ fun ScreenTitle(title: String, actions: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         FitText(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         actions()
+        // 設定は各画面の右上の歯車から
+        LocalOpenSettings.current?.let { open -> IconButton(onClick = open) { Icon(Icons.Settings, "Settings") } }
     }
 }
 

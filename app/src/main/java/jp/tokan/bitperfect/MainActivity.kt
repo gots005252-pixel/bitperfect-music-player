@@ -171,7 +171,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                         Section.entries.forEach { sec ->
                             NavigationBarItem(
                                 selected = section == sec, onClick = { openSection(sec) },
-                                icon = { Icon(when (sec) { Section.MUSIC -> Icons.Note; Section.PODCASTS -> Icons.Podcast; Section.RADIO -> Icons.Radio; Section.CD -> Icons.Disc; Section.SETTINGS -> Icons.Settings }, null) },
+                                icon = { Icon(when (sec) { Section.MUSIC -> Icons.Note; Section.PODCASTS -> Icons.Podcast; Section.RADIO -> Icons.Radio; Section.CD -> Icons.Disc }, null) },
                                 label = { FitText(sec.label) },
                             )
                         }
@@ -182,14 +182,14 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
         ) { pad ->
             Column(Modifier.fillMaxSize().padding(pad)) {
                 holder.SaveableStateProvider(if (route == Route.Home) "Home/$section" else route.toString()) { when (val r = route) {
-                    Route.Home -> when (section) {
+                    Route.Home -> androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { go(Route.SettingsR) }) { when (section) {
                         Section.MUSIC -> MusicHome(lib, lvm, nav)
                         Section.PODCASTS -> PodcastHome(nav, podList)
                         Section.RADIO -> RadioHome(nav, radioList)
                         Section.CD -> CdScreen(lib, lvm, nav)
-                        Section.SETTINGS -> SettingsScreen(s, pvm, lib, lvm, nav, setList)
-                    }
+                    } }
                     Route.Search -> SearchScreen(lvm, lib, nav)
+                    Route.SettingsR -> Column(Modifier.fillMaxSize()) { DetailTop(nav); SettingsScreen(s, pvm, lib, lvm, nav, setList) }
                     is Route.AlbumR -> AlbumDetail(lib.albums.firstOrNull { it.id == r.id && it.title == r.title } ?: lib.albums.firstOrNull { it.id == r.id }, nav)
                     is Route.ArtistR -> ArtistDetail(lib.artists.firstOrNull { it.name == r.name }, nav)
                     is Route.ArtistSongsR -> lib.artists.firstOrNull { it.name == r.name }.let { a ->

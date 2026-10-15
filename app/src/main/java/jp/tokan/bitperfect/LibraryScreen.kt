@@ -74,12 +74,16 @@ sealed interface Route {
     data class DlnaR(val location: String, val id: String, val title: String) : Route
     data class PodcastR(val feedUrl: String, val title: String, val appleId: String = "") : Route
     data object RipR : Route
+    data object SettingsR : Route
     data class BurnR(val playlistId: Long) : Route // プレイリストから音楽 CD を作る
     data class PodcastListR(val kind: String) : Route // "subs"＝登録番組、"charts"＝ランキングを名前順で
 }
 
 /** Top-level sections (bottom navigation). */
-enum class Section(val label: String) { MUSIC("Music"), PODCASTS("Podcasts"), RADIO("Radio"), CD("CD"), SETTINGS("Settings") }
+enum class Section(val label: String) { MUSIC("Music"), CD("CD"), RADIO("Radio"), PODCASTS("Podcasts") }
+
+/** 各画面の見出しの右上に出す設定（歯車）ボタンの動作。null なら出さない。 */
+val LocalOpenSettings = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /** Operations used by the library screens. */
 class LibNav(

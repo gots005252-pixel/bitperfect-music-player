@@ -98,7 +98,6 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
             if (s.toc != null && s.phase != RipState.Phase.RIPPING) {
                 IconButton(onClick = { Ripper.eject() }) { Icon(Icons.Eject, "Eject") }
             }
-            IconButton(onClick = { settings = true }, enabled = s.phase != RipState.Phase.RIPPING) { Icon(Icons.Tune, "Import settings") }
         }
         if (s.driveName.isNotEmpty()) Text(s.driveName, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         when (s.phase) {

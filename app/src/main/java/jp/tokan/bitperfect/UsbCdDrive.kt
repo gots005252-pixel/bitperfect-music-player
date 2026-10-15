@@ -55,7 +55,8 @@ class UsbCdDrive private constructor(
     companion object {
         private const val ACTION_PERMISSION = "jp.tokan.bitperfect.USB_CD_PERMISSION"
         const val SECTOR = 2352
-        private const val CHUNK_SECTORS = 26 // 1 回の転送 61,152 バイト（多くのドライブの上限 64KB 以内）
+        private const val CHUNK_BIG = 52    // 1 回の転送 122,304 バイト（USB の CD ドライブの多くが受け付ける上限 120KB 程度）
+        private const val CHUNK_SMALL = 26  // 受け付けないドライブ向け（61,152 バイト、64KB 以内）
 
         /** 接続中の USB マスストレージ（Bulk-Only）機器。CD ドライブかどうかは開いて INQUIRY で確かめる。 */
         fun candidates(ctx: Context): List<UsbDevice> {
@@ -209,10 +210,13 @@ class UsbCdDrive private constructor(
      * READ CD：音楽セクタを読む（2352 バイト/セクタ、16bit リトルエンディアンのステレオ）。
      * [count] セクタを [dst] へ。読めない箇所は CdException。
      */
+    // 1 回に読むセクタ数。大きいほど往復が減って速い。断られたら小さくする（以後そのまま）
+    @Volatile private var chunk = CHUNK_BIG
+
     fun readAudio(lba: Int, count: Int, dst: ByteArray, off: Int = 0) {
         var done = 0
         while (done < count) {
-            val n = minOf(CHUNK_SECTORS, count - done)
+            val n = minOf(chunk, count - done)
             val l = lba + done
             val cdb = byteArrayOf(
                 0xBE.toByte(), 0x04, // 期待するセクタ種別：CD-DA
@@ -220,7 +224,15 @@ class UsbCdDrive private constructor(
                 (n shr 16).toByte(), (n shr 8).toByte(), n.toByte(),
                 0x10, 0, 0, // ユーザーデータのみ（サブチャンネルなし）
             )
-            commandInto(cdb, dst, off + done * SECTOR, n * SECTOR, timeoutMs = 20000)
+            try {
+                commandInto(cdb, dst, off + done * SECTOR, n * SECTOR, timeoutMs = 20000)
+            } catch (e: IOException) {
+                // 大きな転送を受け付けないドライブ：小さくして同じ場所をもう一度（通信が切れた場合はそのまま上へ）
+                if (chunk > CHUNK_SMALL && n > CHUNK_SMALL && !(e is CdException && e.kind == CdException.Kind.DISCONNECTED)) {
+                    chunk = CHUNK_SMALL; recover(); continue
+                }
+                throw e
+            }
             done += n
         }
     }
@@ -372,7 +384,7 @@ class UsbCdDrive private constructor(
         // 書き込み（パソコン → ドライブ）のデータ
         if (out) {
             while (got < len) {
-                val want = minOf(16384, len - got)
+                val want = if (scratch == null) len - got else minOf(16384, len - got)
                 val n = if (scratch == null) conn.bulkTransfer(epOut, dst, off + got, want, timeoutMs)
                 else { System.arraycopy(dst, off + got, scratch, 0, want); conn.bulkTransfer(epOut, scratch, want, timeoutMs) }
                 if (n <= 0) { stalled = true; break }
@@ -382,7 +394,7 @@ class UsbCdDrive private constructor(
             got = len // 受信の繰り返しは行わない
         }
         while (got < len) {
-            val want = minOf(16384, len - got) // 古い Android は 1 回 16KB まで
+            val want = if (scratch == null) len - got else minOf(16384, len - got) // Android 9 以降は一度に、古い Android は 16KB ずつ
             val n = if (scratch == null) {
                 conn.bulkTransfer(epIn, dst, off + got, want, timeoutMs)
             } else {

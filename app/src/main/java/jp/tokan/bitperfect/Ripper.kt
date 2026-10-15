@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -217,6 +218,7 @@ object Ripper {
         job = scope.launch {
             _state.update { it.copy(phase = RipState.Phase.RIPPING, results = emptyMap(), perTrack = emptyMap(), progress = 0f, message = null, saved = 0, trackPos = 0, trackCount = tracks.size, etaSec = -1) }
             RipService.start(app) // 画面を消しても・別のアプリに切り替えても止めない
+            appCtx = app; active = dr
             if (quiet) dr.setSpeed(8 * 176) else dr.setSpeed(0xFFFF) // 8 倍速 ＝ 静か
             val passes = if (verify) 2 else 1
             val totalSectors = tracks.sumOf { it.sectors }.toLong() * passes
@@ -242,6 +244,7 @@ object Ripper {
             }
             val s = _state.value
             val saving = ArrayList<kotlinx.coroutines.Deferred<Unit>>()
+            var stoppedByDisconnect = false
             for (t in tracks) {
                 if (!isActive) break
                 try {
@@ -255,19 +258,85 @@ object Ripper {
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
                     _state.update { it.copy(message = e.message, results = it.results + (t.number to RipResult.FAILED)) }
-                    if (e is CdException && e.kind == CdException.Kind.DISCONNECTED) { CdDriveHub.invalidate(); break }
+                    if (e is CdException && e.kind == CdException.Kind.DISCONNECTED) { CdDriveHub.invalidate(); stoppedByDisconnect = true; break }
                 }
             }
             if (saving.any { it.isActive }) _state.update { it.copy(step = "Saving", progress = 1f) }
             saving.forEach { it.await() }
-            _state.update { it.copy(phase = RipState.Phase.DONE, step = "", progress = 1f) }
+            _state.update { st ->
+                // 途中で止まったら、まだ終わっていない曲だけを選んだ状態にして「取り込む」で続きから再開できるように
+                val ok = st.results.filterValues { it != RipResult.FAILED }.keys
+                val remaining = tracks.map { it.number }.filter { it !in ok }.toSet()
+                st.copy(phase = RipState.Phase.DONE, step = "", progress = 1f,
+                    selected = if (stoppedByDisconnect && remaining.isNotEmpty()) remaining else st.selected,
+                    message = if (stoppedByDisconnect) "Connection to the drive was lost. Reconnect it and tap “Import again” to continue with the remaining tracks." else st.message)
+            }
             onSaved()
-            if (ejectWhenDone) runCatching { dr.eject() }
+            if (ejectWhenDone) runCatching { (active ?: dr).eject() }
         }
     }
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private val encoder = Dispatchers.Default.limitedParallelism(1)
+    // 圧縮・保存は専用の低い優先度のスレッドで（同時に音楽・ラジオを再生しても音切れさせず、取り込みも止めない）
+    private val encoder = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread({ android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); r.run() }, "rip-encoder")
+    }.asCoroutineDispatcher()
+
+    // 取り込み中のドライブ（通信が切れてつなぎ直したら差し替わる）
+    @Volatile private var active: UsbCdDrive? = null
+    private var appCtx: Context? = null
+
+    /**
+     * 通信が切れたとき：ドライブが戻るのを最大 3 分待ってつなぎ直し、同じディスクか確かめてから続きを読む。
+     * 読み終えた部分は一時ファイルに残っているので、切れた位置から再開できる。
+     */
+    private suspend fun reconnect(toc: CdToc): UsbCdDrive {
+        val ctx = appCtx ?: throw CdException("Lost connection to the CD drive", CdException.Kind.DISCONNECTED)
+        CdDriveHub.invalidate()
+        val prevStep = _state.value.step
+        _state.update { it.copy(step = "Reconnecting") }
+        val deadline = System.currentTimeMillis() + 180_000
+        while (System.currentTimeMillis() < deadline) {
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException()
+            val r = CdDriveHub.acquire(ctx) { _state.update { it.copy(step = "Allow access to the drive") } }
+            if (r is CdDriveHub.Result.Ok) {
+                val d = r.drive
+                try {
+                    var waited = 0
+                    while (true) {
+                        try { d.testUnitReady(); break } catch (e: CdException) {
+                            if (e.kind == CdException.Kind.DISCONNECTED) throw e
+                            if (e.kind == CdException.Kind.NO_DISC) throw CdException("The disc was removed")
+                            if (waited > 60_000) throw e
+                            delay(1000); waited += 1000
+                        }
+                    }
+                    val t2 = d.readToc()
+                    if (t2.leadout != toc.leadout || t2.tracks.size != toc.tracks.size) throw CdException("A different disc is in the drive")
+                    if (quiet) d.setSpeed(8 * 176) else d.setSpeed(0xFFFF)
+                    drive = d; device = d.device; active = d
+                    _state.update { it.copy(step = prevStep, driveName = d.name) }
+                    return d
+                } catch (e: CdException) {
+                    if (e.kind != CdException.Kind.DISCONNECTED) throw e
+                    CdDriveHub.invalidate()
+                }
+            }
+            delay(1500)
+        }
+        throw CdException("The drive did not come back", CdException.Kind.DISCONNECTED)
+    }
+
+    /** 読む（通信が切れたら、つなぎ直して同じ場所をもう一度）。 */
+    private suspend fun readResilient(toc: CdToc, lba: Int, n: Int, dst: ByteArray): Int {
+        while (true) {
+            val d = active ?: reconnect(toc)
+            try { return readClamped(d, toc, lba, n, dst) } catch (e: CdException) {
+                if (e.kind != CdException.Kind.DISCONNECTED) throw e
+                active = null
+                reconnect(toc)
+            }
+        }
+    }
 
     /** 1 トラックを読んで一時ファイル（PCM）にする。 */
     private suspend fun ripTrack(ctx: Context, dr: UsbCdDrive, toc: CdToc, t: CdTrack, advance: (Int, String, Int) -> Unit): Triple<RipResult, File, Int> {
@@ -287,7 +356,7 @@ object Ripper {
             while (pos < count) {
                 if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException()
                 val n = minOf(BATCH, count - pos)
-                errors += readClamped(dr, toc, first + pos, n, bytes)
+                errors += readResilient(toc, first + pos, n, bytes)
                 out.write(bytes, 0, n * UsbCdDrive.SECTOR)
                 crcs += crc(bytes, n * UsbCdDrive.SECTOR)
                 pos += n
@@ -298,13 +367,13 @@ object Ripper {
         var unresolved = false
         if (verify) {
             // 2 回目：読み直して照合（ドライブのキャッシュを避けるため、短い曲は先に別の場所を読む）
-            if (t.sectors < 4000) flushCache(dr, toc, t)
+            if (t.sectors < 4000) active?.let { runCatching { flushCache(it, toc, t) } }
             java.io.RandomAccessFile(raw, "rw").use { f ->
                 var pos = 0; var b = 0
                 while (pos < count) {
                     if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException()
                     val n = minOf(BATCH, count - pos)
-                    readClamped(dr, toc, first + pos, n, bytes)
+                    readResilient(toc, first + pos, n, bytes)
                     val c = crc(bytes, n * UsbCdDrive.SECTOR)
                     if (c != crcs[b]) {
                         // 食い違い：何度か読み直し、同じ内容が 2 回出たものを採用
@@ -312,8 +381,8 @@ object Ripper {
                         var agreed: Long? = seen.entries.firstOrNull { it.value >= 2 }?.key
                         var tries = 0
                         while (agreed == null && tries < 8) {
-                            flushCache(dr, toc, t)
-                            readClamped(dr, toc, first + pos, n, bytes)
+                            active?.let { runCatching { flushCache(it, toc, t) } }
+                            readResilient(toc, first + pos, n, bytes)
                             val c2 = crc(bytes, n * UsbCdDrive.SECTOR)
                             seen[c2] = (seen[c2] ?: 0) + 1
                             if (seen[c2]!! >= 2) agreed = c2

@@ -88,7 +88,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     // 最上位の区分（下部ナビ）：音楽・ポッドキャスト・設定
     var section by rememberSaveable { mutableStateOf(Section.MUSIC) }
     val openSection: (Section) -> Unit = { sec -> while (stack.size > 1) pop(); section = sec }
-    val podList = rememberLazyListState(); val setList = rememberLazyListState()
+    val podList = rememberLazyListState(); val setList = rememberLazyListState(); val radioList = rememberLazyListState()
     val activity = LocalContext.current as? android.app.Activity
     // トップで「戻る」：音楽以外なら音楽へ、音楽ならアプリを閉じず裏へ回す（再生は続く）
     BackHandler {
@@ -171,7 +171,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                         Section.entries.forEach { sec ->
                             NavigationBarItem(
                                 selected = section == sec, onClick = { openSection(sec) },
-                                icon = { Icon(when (sec) { Section.MUSIC -> Icons.Note; Section.PODCASTS -> Icons.Podcast; Section.SETTINGS -> Icons.Settings }, null) },
+                                icon = { Icon(when (sec) { Section.MUSIC -> Icons.Note; Section.PODCASTS -> Icons.Podcast; Section.RADIO -> Icons.Radio; Section.SETTINGS -> Icons.Settings }, null) },
                                 label = { Text(sec.label) },
                             )
                         }
@@ -185,6 +185,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     Route.Home -> when (section) {
                         Section.MUSIC -> MusicHome(lib, lvm, nav)
                         Section.PODCASTS -> PodcastHome(nav, podList)
+                        Section.RADIO -> RadioHome(nav, radioList)
                         Section.SETTINGS -> SettingsScreen(s, pvm, lib, lvm, nav, setList)
                     }
                     Route.Search -> SearchScreen(lvm, lib, nav)

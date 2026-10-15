@@ -32,6 +32,7 @@ data class Track(
     val durationMs: Long = 0,
     val artUrl: String? = null,           // DLNA などネットワークの曲のジャケット URL
     val podcast: Boolean = false,         // ポッドキャストのエピソード（再生位置を記憶・曲全体の解析はしない）
+    val live: Boolean = false,            // ネットラジオ（終わりのない生放送。シーク・曲全体の解析はしない）
 ) {
     val isRemote: Boolean get() = uri.scheme == "http" || uri.scheme == "https"
     val displayTitle: String get() = title ?: fileName.substringBeforeLast('.')

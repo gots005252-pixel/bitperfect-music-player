@@ -77,6 +77,7 @@ object PcmSources {
      * startMs > 0 なら、その位置から読み出す（シーク）。
      */
     fun open(context: Context, uri: Uri, startMs: Long = 0): PcmSource {
+        if (Radio.isLive(uri)) return LiveSource(uri.toString())
         val wav = try { WavReader.parse(context, uri) } catch (_: IOException) { null }
         if (wav != null && wav.pcmFormat().toAudioFormat() != null) return WavSource(context, uri, wav, startMs)
         return CodecSource(context, uri, startMs)

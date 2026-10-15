@@ -120,7 +120,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.More, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (t != null && !t.podcast) DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { menu = false; actions.addToPlaylist(t) })
+                    if (t != null && !t.podcast && !t.live) DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { menu = false; actions.addToPlaylist(t) })
                     if (t != null && !t.isRemote) DropdownMenuItem(text = { Text("Go to album") }, onClick = { menu = false; onAlbum(t) })
                     DropdownMenuItem(text = { Text("Playback details") }, onClick = { menu = false; showDetails = true })
                 }
@@ -131,6 +131,8 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
         Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)) {
             Text(t?.displayTitle ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (t != null) {
+                // ネットラジオ：いま流れている曲名（放送局が送ってくる場合）
+                if (t.live) Radio.nowTitle.value?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 Text(t.displayArtist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onArtist(t.groupArtist) })
             }
         }
@@ -226,7 +228,7 @@ private fun SeekBar(s: UiState, onSeek: (Long) -> Unit) {
         Row {
             Text(fmtTime(if (dragging != null) (value * dur).toLong() else s.positionMs), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            Text(if (s.durationMs > 0) fmtTime(s.durationMs) else "--:--", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (s.current?.live == true) "● LIVE" else if (s.durationMs > 0) fmtTime(s.durationMs) else "--:--", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

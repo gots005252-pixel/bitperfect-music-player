@@ -169,6 +169,7 @@ class PlayerEngine private constructor(private val app: Application) {
         Loudness.deleteOldStore(ctx)
         I18n.init(ctx)
         Podcasts.init(ctx)
+        Radio.init(ctx)
         if (LocalNet.granted(ctx)) discoverRenderers() // 再生機器（AV アンプ等）を起動時に裏で探しておく（許可済みのときだけ）
         monitor.start()
     }
@@ -381,6 +382,7 @@ class PlayerEngine private constructor(private val app: Application) {
 
     fun seekTo(ms: Long) {
         val s = _state.value
+        if (s.current?.live == true) return // 生放送はシークできない
         val target = ms.coerceIn(0, maxOf(0, s.durationMs - 500))
         renderer?.let { r ->
             if (castPcm) { playIndex(s.index, target); return } // WAV 送出中は、その位置から送り直す
@@ -420,6 +422,7 @@ class PlayerEngine private constructor(private val app: Application) {
             it.copy(index = i, playState = PlayState.LOADING, positionMs = startMs, durationMs = maxOf(0, track.durationMs),
                 banner = null, sourceShort = null, fxInfo = null, route = "Loading", routeOk = null)
         }
+        if (track.live) Radio.nowTitle.value = null
         renderer?.let { r -> loadJob = scope.launch { castStart(r, track, startMs) }; return }
         loadJob = scope.launch {
             launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
@@ -448,7 +451,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 if ((st.bandOpt || st.normalize) && !track.isRemote) withContext(Dispatchers.Default) { quickPrime(fx, track, p.output, dur) }
                 fx.finishPrime()
                 // ポッドキャストは曲全体の解析をしない（もう一度まるごと通信することになるため）。連続可変で整える
-                if (st.normalize && st.wholeTrack && !track.podcast) {
+                if (st.normalize && st.wholeTrack && !track.podcast && !track.live) {
                     val cached = Loudness.cached(ctx, track.uri, dur)
                     if (cached != null) applyWhole(fx, cached, smooth = false) else needWhole = true
                 }

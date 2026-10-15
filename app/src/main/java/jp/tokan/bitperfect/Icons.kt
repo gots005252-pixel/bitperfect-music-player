@@ -46,6 +46,12 @@ object Icons {
         curveTo(cx + r, cy + k, cx + k, cy + r, cx, cy + r); curveTo(cx - k, cy + r, cx - r, cy + k, cx - r, cy)
         curveTo(cx - r, cy - k, cx - k, cy - r, cx, cy - r); curveTo(cx + k, cy - r, cx + r, cy - k, cx + r, cy); close()
     }
+    // ラジオ（本体・スピーカー・アンテナ）
+    val Radio = icon("radio") {
+        moveTo(3f, 9f); lineTo(21f, 9f); lineTo(21f, 20f); lineTo(3f, 20f); close()
+        circle(8.5f, 14.5f, 3f); rect(13.5f, 12f, 19f, 13.5f); rect(13.5f, 15.5f, 19f, 17f)
+        moveTo(6f, 8f); lineTo(17.5f, 3.2f); lineTo(18.1f, 4.6f); lineTo(9.2f, 8.3f); close()
+    }
     // CD（円盤・中心の穴）
     val Disc = icon("disc") { circle(12f, 12f, 10f); circle(12f, 12f, 3.2f); circle(12f, 12f, 1.3f) }
     // 取り出し

@@ -231,7 +231,15 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
         }
     }
 
-    if (regionSheet) ModalBottomSheet(onDismissRequest = { regionSheet = false }) {
+    if (regionSheet) RegionSheet { regionSheet = false }
+}
+
+/** 国・地域の選択（ポッドキャストとラジオで共通）。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RegionSheet(onDismiss: () -> Unit) {
+    val region = Podcasts.region
+    ModalBottomSheet(onDismissRequest = onDismiss) {
         SheetTitle("Region")
         // 世界の地域ごとに、国旗＋国名のタイルを 3 列の格子で並べる（一覧性重視）
         LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 32.dp)) {
@@ -244,7 +252,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                             Column(
                                 Modifier.weight(1f).clip(MaterialTheme.shapes.medium)
                                     .background(if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                    .clickable { Podcasts.chooseRegion(cc); regionSheet = false }
+                                    .clickable { Podcasts.chooseRegion(cc); onDismiss() }
                                     .padding(vertical = 10.dp, horizontal = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {

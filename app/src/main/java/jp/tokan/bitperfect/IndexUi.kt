@@ -47,7 +47,8 @@ class IndexedNames<T>(
             if (all.size < MIN_ITEMS) return IndexedNames(all, emptyList(), "", emptyList())
             val keyed = all.map { it to TextIndex.key(name(it)) }
             val scripts = TextIndex.scriptsFor(keyed.map { it.second.script }.toSet())
-            // 文字の種類が 1 つだけなら、その種類を選んだ状態にする（横並びタブは出さない）
+            // 文字の種類が 1 つだけでも横並びタブは出す（曲・アルバム・アーティストで見た目をそろえる）。
+            // その場合「すべて」はその種類と同じ並び・同じ縦並びタブにする
             val sel = if (scripts.size == 1) scripts[0] else selected.takeIf { it in scripts } ?: ""
             if (sel.isEmpty()) {
                 // すべて：文字の種類ごとにまとめ、縦並びタブは文字の種類
@@ -60,12 +61,12 @@ class IndexedNames<T>(
                     val start = pos; pos += sorted.count { it.second.script == sc }
                     TextIndex.Section(if (sc == "#") "#" else label(sc), "", start, true)
                 }
-                return IndexedNames(sorted.map { it.first }, if (scripts.size > 1) scripts else emptyList(), "", secs)
+                return IndexedNames(sorted.map { it.first }, scripts, "", secs)
             }
             val cmp = TextIndex.comparator(sel)
             val sorted = keyed.filter { it.second.script == sel }.sortedWith { a, b -> cmp.compare(name(a.first), name(b.first)) }
             return IndexedNames(
-                sorted.map { it.first }, if (scripts.size > 1) scripts else emptyList(), sel,
+                sorted.map { it.first }, scripts, sel,
                 TextIndex.sections(sel, sorted.map { it.second.letter }),
             )
         }

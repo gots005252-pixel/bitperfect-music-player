@@ -31,7 +31,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
     var sheet by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { ScreenTitle("Settings") }
+        item { ScreenTitle("Settings", showTop = false) }
 
         item { GroupLabel("Output") }
         item {

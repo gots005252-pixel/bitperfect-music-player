@@ -86,7 +86,7 @@ fun BurnScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, initialPlaylis
 
     Column(Modifier.fillMaxSize()) {
         if (showBack) DetailTop(nav)
-        ScreenTitle(if (showBack) "Burn a CD" else "CD") {
+        ScreenTitle(if (showBack) "Burn a CD" else "CD", showTop = !showBack) {
             modeSwitch()
             if (!s.busy && s.disc != null) IconButton(onClick = { Burner.eject() }) { Icon(Icons.Eject, "Eject") }
             if (!s.busy) IconButton(onClick = { Burner.start(ctx) }) { Icon(Icons.Disc, "Check the disc again") }

@@ -115,9 +115,8 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
     val closeSearch = { searching = false; q = ""; submitted = ""; suggestions = emptyList(); focus.clearFocus() }
 
     val header: @Composable () -> Unit = {
-            if (!searching) ScreenTitle("Podcasts") {
+            if (!searching) ScreenTitle("Podcasts", onSearch = { searching = true }) {
                 TextButton(onClick = { regionSheet = true }) { Text("${Podcasts.flag(region)}  ${region.uppercase()}") }
-                IconButton(onClick = { searching = true }) { Icon(Icons.Search, "Search") }
             } else Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = closeSearch) { Icon(Icons.Back, "Close search") }
                 OutlinedTextField(
@@ -128,6 +127,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                     keyboardActions = KeyboardActions(onSearch = { submit() }),
                     shape = MaterialTheme.shapes.extraLarge,
                 )
+                TopActions(showSearch = false)
             }
     }
     val idx = resultIdx
@@ -361,12 +361,12 @@ private fun ArtTile(show: PodcastShow, nav: LibNav, modifier: Modifier, rank: In
 }
 
 @Composable
-fun ScreenTitle(title: String, actions: @Composable () -> Unit = {}) {
+fun ScreenTitle(title: String, onSearch: (() -> Unit)? = null, menu: List<Pair<String, () -> Unit>> = emptyList(), showTop: Boolean = true, actions: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         FitText(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         actions()
-        // 設定は各画面の右上の歯車から
-        LocalOpenSettings.current?.let { open -> IconButton(onClick = open) { Icon(Icons.Settings, "Settings") } }
+        // 右上の 3 つ（検索・メニュー・設定）はどの画面でも同じ位置に
+        if (showTop) TopActions(menu, onSearch)
     }
 }
 

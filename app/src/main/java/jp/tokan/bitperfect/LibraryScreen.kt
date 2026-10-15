@@ -85,8 +85,29 @@ sealed interface Route {
 /** Top-level sections (bottom navigation). */
 enum class Section(val label: String) { MUSIC("Music"), CD("CD"), RADIO("Radio"), PODCASTS("Podcasts") }
 
-/** 各画面の見出しの右上に出す設定（歯車）ボタンの動作。null なら出さない。 */
-val LocalOpenSettings = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+/** どの画面でも右上に出す 3 つのボタン（検索・メニュー・設定）の動作。 */
+class TopBar(val search: () -> Unit, val settings: () -> Unit, val menu: List<Pair<String, () -> Unit>>)
+val LocalTopBar = androidx.compose.runtime.staticCompositionLocalOf<TopBar?> { null }
+
+/**
+ * 右上の 3 つのボタン：検索・⋮（その画面の項目＋共通の項目）・設定（歯車）。
+ * onSearch を渡すとその画面の検索（ラジオ局・番組の検索など）、無ければ音楽の検索。showSearch=false で検索を出さない（検索中など）。
+ */
+@Composable
+fun TopActions(extra: List<Pair<String, () -> Unit>> = emptyList(), onSearch: (() -> Unit)? = null, showSearch: Boolean = true) {
+    val bar = LocalTopBar.current ?: return
+    var open by remember { mutableStateOf(false) }
+    if (showSearch) IconButton(onClick = onSearch ?: bar.search) { Icon(Icons.Search, "Search") }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.More, "Menu") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            extra.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
+            if (extra.isNotEmpty()) androidx.compose.material3.HorizontalDivider()
+            bar.menu.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
+        }
+    }
+    IconButton(onClick = bar.settings) { Icon(Icons.Settings, "Settings") }
+}
 
 /** Operations used by the library screens. */
 class LibNav(
@@ -121,7 +142,6 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     val albumsState = rememberLazyListState()
     val artistsState = rememberLazyListState()
     val playlistsState = rememberLazyListState()
-    var menu by remember { mutableStateOf(false) }
     var newPlaylist by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // 曲名・アーティスト名の索引：横並びタブ＝文字の種類、縦並びタブ＝文字の順に 5〜9 区切り
@@ -134,18 +154,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     val songs = songIdx.items
     val artists = artistIdx.items
     Column(Modifier.fillMaxSize()) {
-        ScreenTitle("Music") {
-            IconButton(onClick = { nav.go(Route.Search) }) { Icon(Icons.Search, "Search") }
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.More, "Menu") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Open files…") }, onClick = { menu = false; nav.openFiles() })
-                    DropdownMenuItem(text = { Text("Rescan library") }, onClick = { menu = false; vm.refresh() })
-                    DropdownMenuItem(text = { Text("Edit tags…") }, onClick = { menu = false; nav.go(Route.TagSelectR("all", "", tr("All songs"))) })
-                    DropdownMenuItem(text = { Text("Unify artist names…") }, onClick = { menu = false; nav.go(Route.ArtistUnifyR) })
-                }
-            }
-        }
+        ScreenTitle("Music")
         // 並び：アーティスト・アルバム・曲・プレイリスト（等幅のタブ）。中身の番号（0 曲・1 アルバム・2 アーティスト・3 プレイリスト）は従来どおり
         val order = listOf(2, 1, 0, 3)
         androidx.compose.material3.TabRow(selectedTabIndex = order.indexOf(tab), containerColor = Color.Transparent, divider = {}) {
@@ -282,16 +291,10 @@ private fun PlayShuffleRow(label: String, tracks: List<Track>, nav: LibNav) {
 
 @Composable
 fun DetailTop(nav: LibNav, menu: List<Pair<String, () -> Unit>> = emptyList()) {
-    var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = nav.back) { Icon(Icons.Back, "Back") }
         Spacer(Modifier.weight(1f))
-        if (menu.isNotEmpty()) Box {
-            IconButton(onClick = { open = true }) { Icon(Icons.More, "Menu") }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                menu.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
-            }
-        }
+        TopActions(menu)
     }
 }
 
@@ -398,6 +401,7 @@ fun SearchScreen(vm: LibraryViewModel, lib: LibState, nav: LibNav) {
                 q, { q = it }, Modifier.weight(1f).focusRequester(focus), placeholder = { Text("Songs, artists, albums") }, singleLine = true,
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent),
             )
+            TopActions(showSearch = false)
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             if (artists.isNotEmpty()) {

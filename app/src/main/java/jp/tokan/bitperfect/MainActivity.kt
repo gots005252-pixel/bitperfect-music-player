@@ -155,20 +155,24 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(s.toast) { s.toast?.let { snackbar.showSnackbar(it); pvm.consumeToast() } }
 
-    if (route == Route.NowPlaying) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-            NowPlayingScreen(
-                s, art, pvm, actions, onClose = back,
-                onArtist = { if (s.current?.isRemote != true) { pop(); go(Route.ArtistR(it)) } },
-                onAlbum = { t -> if (!t.isRemote) { pop(); go(Route.AlbumR(t.albumId, t.displayAlbum)) } },
-            )
-            SnackbarHost(snackbar, Modifier.padding(16.dp).align(Alignment.BottomCenter))
-        }
-    } else {
+    // どの画面でも右上に出す 3 つ（検索・メニュー・設定）
+    val topBar = TopBar(
+        search = { go(Route.Search) },
+        settings = { go(Route.SettingsR) },
+        menu = listOf(
+            "Open files…" to nav.openFiles,
+            "Rescan library" to { lvm.refresh() },
+            "Edit tags…" to { go(Route.TagSelectR("all", "", tr("All songs"))) },
+            "Unify artist names…" to { go(Route.ArtistUnifyR) },
+        ),
+    )
+
+    // 下の 4 つ（音楽・CD・ラジオ・ポッドキャスト）は再生画面を含めて常に表示
+    androidx.compose.runtime.CompositionLocalProvider(LocalTopBar provides topBar) {
         Scaffold(
             bottomBar = {
                 Column {
-                    MiniPlayer(s, art, pvm) { go(Route.NowPlaying) }
+                    if (route != Route.NowPlaying) MiniPlayer(s, art, pvm) { go(Route.NowPlaying) }
                     NavigationBar {
                         Section.entries.forEach { sec ->
                             NavigationBarItem(
@@ -184,12 +188,17 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
         ) { pad ->
             Column(Modifier.fillMaxSize().padding(pad)) {
                 holder.SaveableStateProvider(if (route == Route.Home) "Home/$section" else route.toString()) { when (val r = route) {
-                    Route.Home -> androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { go(Route.SettingsR) }) { when (section) {
+                    Route.Home -> when (section) {
                         Section.MUSIC -> MusicHome(lib, lvm, nav)
                         Section.PODCASTS -> PodcastHome(nav, podList)
                         Section.RADIO -> RadioHome(nav, radioList)
                         Section.CD -> CdScreen(lib, lvm, nav)
-                    } }
+                    }
+                    Route.NowPlaying -> NowPlayingScreen(
+                        s, art, pvm, actions, onClose = back,
+                        onArtist = { if (s.current?.isRemote != true) { pop(); go(Route.ArtistR(it)) } },
+                        onAlbum = { t -> if (!t.isRemote) { pop(); go(Route.AlbumR(t.albumId, t.displayAlbum)) } },
+                    )
                     Route.Search -> SearchScreen(lvm, lib, nav)
                     Route.SettingsR -> Column(Modifier.fillMaxSize()) { DetailTop(nav); SettingsScreen(s, pvm, lib, lvm, nav, setList) }
                     is Route.AlbumR -> AlbumDetail(lib.albums.firstOrNull { it.id == r.id && it.title == r.title } ?: lib.albums.firstOrNull { it.id == r.id }, nav)
@@ -220,7 +229,6 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     }
                     Route.TagEditR -> TagEditScreen(lib, lvm, nav, pvm::notify)
                     Route.ArtistUnifyR -> ArtistUnifyScreen(lib, lvm, nav, pvm::notify)
-                    Route.NowPlaying -> Unit
                 } }
             }
         }

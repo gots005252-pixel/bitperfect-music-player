@@ -106,7 +106,6 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     var showQueue by remember { mutableStateOf(false) }
     var showSound by remember { mutableStateOf(false) }
     var showOutput by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
     val t = s.current
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -117,14 +116,13 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                 Icon(Icons.Speaker, "Output", tint = if (s.castName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
             }
             IconButton(onClick = { showQueue = true }) { Icon(Icons.Queue, "Queue") }
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.More, "More") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (t != null && !t.podcast && !t.live) DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { menu = false; actions.addToPlaylist(t) })
-                    if (t != null && !t.isRemote) DropdownMenuItem(text = { Text("Go to album") }, onClick = { menu = false; onAlbum(t) })
-                    DropdownMenuItem(text = { Text("Playback details") }, onClick = { menu = false; showDetails = true })
-                }
-            }
+            // 右上の 3 つ（検索・メニュー・設定）。メニューにはこの画面の項目を先に並べる
+            TopActions(listOfNotNull(
+                ("Add to playlist" to { actions.addToPlaylist(t!!) }).takeIf { t != null && !t.podcast && !t.live },
+                ("Go to album" to { onAlbum(t!!) }).takeIf { t != null && !t.isRemote },
+                ("Edit tags…" to { actions.editTags?.invoke(t!!) ?: Unit }).takeIf { t != null && actions.editTags != null && TagEditor.editable(t) },
+                "Playback details" to { showDetails = true },
+            ))
         }
         AlbumArt(t?.albumId ?: 0, Modifier.padding(horizontal = 28.dp, vertical = 8.dp).fillMaxWidth().aspectRatio(1f), 20.dp, bitmap = art)
 

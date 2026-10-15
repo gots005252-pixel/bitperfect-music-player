@@ -86,9 +86,8 @@ fun RadioHome(nav: LibNav, state: LazyListState) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        if (!searching) ScreenTitle("Radio") {
+        if (!searching) ScreenTitle("Radio", onSearch = { searching = true }) {
             TextButton(onClick = { regionSheet = true }) { androidx.compose.material3.Text("${Podcasts.flag(region)}  ${region.uppercase()}") }
-            IconButton(onClick = { searching = true }) { Icon(Icons.Search, "Search") }
         } else Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { searching = false; q = ""; submitted = ""; focus.clearFocus() }) { Icon(Icons.Back, "Close search") }
             OutlinedTextField(
@@ -99,6 +98,7 @@ fun RadioHome(nav: LibNav, state: LazyListState) {
                 keyboardActions = KeyboardActions(onSearch = { if (q.isNotBlank()) { submitted = q.trim(); focus.clearFocus() } }),
                 shape = MaterialTheme.shapes.extraLarge,
             )
+            TopActions(showSearch = false)
         }
 
         if (searching) {

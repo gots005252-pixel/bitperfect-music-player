@@ -53,11 +53,9 @@ fun CdScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav) {
     val ripping by Ripper.state.collectAsState()
     val burning by Burner.state.collectAsState()
     val locked = ripping.phase == RipState.Phase.RIPPING || burning.busy // 動作中は切り替えない（ドライブを共有するため）
+    // 見出しの行に並べる切り替え（取り込み／作成）
     val switch: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = mode == "rip", enabled = !locked, onClick = { mode = "rip" }, label = { FitText("Import (rip)") })
-            FilterChip(selected = mode == "burn", enabled = !locked, onClick = { mode = "burn" }, label = { FitText("Burn a CD") })
-        }
+        Segmented(listOf("rip" to tr("Import (rip)"), "burn" to tr("Burn a CD")), mode, Modifier.width(184.dp), enabled = !locked) { mode = it }
     }
     if (mode == "rip") RipScreen(nav, switch) { lvm.refresh() }
     else BurnScreen(lib, lvm, nav, null, showBack = false, modeSwitch = switch)
@@ -89,10 +87,10 @@ fun BurnScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, initialPlaylis
     Column(Modifier.fillMaxSize()) {
         if (showBack) DetailTop(nav)
         ScreenTitle(if (showBack) "Burn a CD" else "CD") {
+            modeSwitch()
             if (!s.busy && s.disc != null) IconButton(onClick = { Burner.eject() }) { Icon(Icons.Eject, "Eject") }
             if (!s.busy) IconButton(onClick = { Burner.start(ctx) }) { Icon(Icons.Disc, "Check the disc again") }
         }
-        modeSwitch()
         if (s.driveName.isNotEmpty()) Text(s.driveName, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
             // ドライブ・ディスクの状態

@@ -89,21 +89,18 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
     val withSettings: @Composable (@Composable () -> Unit) -> Unit = { guide ->
         RipSettingsList(verify, quiet, { verify = it; Ripper.verify = it }, { quiet = it; Ripper.quiet = it }) {
             item { guide() }
-            item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
-            item { GroupLabel("Import settings") }
+            item { HorizontalDivider() }
         }
     }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("CD") {
+            modeSwitch()
             if (s.toc != null && s.phase != RipState.Phase.RIPPING) {
                 IconButton(onClick = { Ripper.eject() }) { Icon(Icons.Eject, "Eject") }
-                IconButton(onClick = { Ripper.start(ctx) }) { Icon(Icons.Disc, "Read again") }
             }
             IconButton(onClick = { settings = true }, enabled = s.phase != RipState.Phase.RIPPING) { Icon(Icons.Tune, "Import settings") }
         }
-        modeSwitch()
         if (s.driveName.isNotEmpty()) Text(s.driveName, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(8.dp))
         when (s.phase) {
             RipState.Phase.IDLE, RipState.Phase.LOADING -> withSettings {
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -251,15 +248,8 @@ private fun RipSettingsList(
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun ChipRow(options: List<Pair<String, String>>, selected: String, label: String? = null, onSelect: (String) -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(
-        Modifier.fillMaxWidth().padding(start = 70.dp, end = 16.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center,
-    ) {
-        if (label != null) Text(label, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-        options.forEach { (id, text) ->
-            FilterChip(selected = id == selected, onClick = { onSelect(id) }, label = { FitText(text) })
-        }
-    }
+    // 1 行の区切りボタン（折り返さない・幅いっぱいに等分）。label は上の行の見出しで分かるので表示しない
+    Segmented(options, selected, Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp), onSelect = onSelect)
 }
 
 private fun formatTitle(f: String) = when (f) { "aac" -> "AAC (.m4a)"; "mp3" -> "MP3"; "wav" -> "WAV"; else -> "FLAC (lossless)" }
@@ -288,14 +278,16 @@ private fun Center(content: @Composable () -> Unit) {
 
 @Composable
 internal fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, lines: List<String>, button: String, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    // 1 行にまとめた案内：絵記号・見出し（＋1 行目の説明）・ⓘ（説明の全文）・ボタン
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Pictogram(icon)
-        Spacer(Modifier.height(12.dp))
-        FitText(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(8.dp))
-        lines.forEach { Text("• " + tr(it), Modifier.fillMaxWidth().padding(vertical = 2.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        Spacer(Modifier.height(16.dp))
-        OutlinedButton(onClick = onClick) { Text(button) }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            FitText(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            lines.firstOrNull()?.let { FitText(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        if (lines.isNotEmpty()) InfoButton(tr(title), lines.joinToString("\n\n") { "• " + tr(it) })
+        TextButton(onClick = onClick) { FitText(button) }
     }
 }
 

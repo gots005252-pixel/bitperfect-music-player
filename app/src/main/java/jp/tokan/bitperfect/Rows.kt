@@ -2,6 +2,9 @@ package jp.tokan.bitperfect
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -123,4 +126,35 @@ fun FitText(
             if (r.hasVisualOverflow && scale > 0.7f && size.isSpecified) scale = (scale - 0.06f).coerceAtLeast(0.7f) else ready = true
         },
     )
+}
+
+/**
+ * 区切りボタン（横一列・等分・折り返さない）。選択肢の文字は 1 行に収まるよう自動で縮める。
+ */
+@Composable
+fun Segmented(options: List<Pair<String, String>>, selected: String, modifier: Modifier = Modifier, enabled: Boolean = true, onSelect: (String) -> Unit) {
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+    Row(
+        modifier.fillMaxWidth().height(36.dp).clip(shape)
+            .border(1.dp, MaterialTheme.colorScheme.outline, shape),
+    ) {
+        options.forEachIndexed { i, (id, label) ->
+            val on = id == selected
+            Box(
+                Modifier.weight(1f).fillMaxHeight()
+                    .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    .clickable(enabled = enabled) { onSelect(id) }.padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                FitText(label, style = MaterialTheme.typography.labelLarge, translate = false,
+                    fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.SemiBold else null,
+                    color = when {
+                        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        on -> MaterialTheme.colorScheme.onSecondaryContainer
+                        else -> MaterialTheme.colorScheme.onSurface
+                    })
+            }
+            if (i < options.lastIndex) Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outline))
+        }
+    }
 }

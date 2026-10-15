@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -78,6 +79,50 @@ object CoverArt {
         val out = ArrayList<Candidate>()
         for (i in 0 until (jobs.maxOfOrNull { it.size } ?: 0)) jobs.forEach { l -> l.getOrNull(i)?.let { out += it } }
         out.distinctBy { it.fullUrl }
+    }
+
+    // 問い合わせの間隔（Apple は 1 分に 20 回ほど、MusicBrainz は 1 秒に 1 回まで）
+    private val lastCall = HashMap<String, Long>()
+    private fun throttle(key: String, gapMs: Long) {
+        synchronized(lastCall) {
+            val wait = (lastCall[key] ?: 0L) + gapMs - System.currentTimeMillis()
+            if (wait > 0) Thread.sleep(wait)
+            lastCall[key] = System.currentTimeMillis()
+        }
+    }
+
+    /** 比べるための形：全角半角・大文字小文字・記号・空白の違いをなくす。 */
+    private fun norm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC).lowercase()
+        .replace(Regex("[\\s\\p{P}\\p{S}]"), "")
+        .replace(Regex("(remaster(ed)?|deluxe|edition|盤|限定|初回)"), "")
+
+    /** 候補がアルバム名・アーティスト名にどれだけ合うか（0＝合わない）。 */
+    fun score(c: Candidate, album: String, artist: String): Int {
+        val ct = norm(c.title); val at = norm(album)
+        if (ct.isEmpty() || at.isEmpty()) return 0
+        var s = when { ct == at -> 4; ct.startsWith(at) || at.startsWith(ct) -> 2; ct.contains(at) || at.contains(ct) -> 1; else -> return 0 }
+        val ca = norm(c.artist); val aa = norm(artist)
+        if (aa.isNotEmpty()) s += when { ca == aa -> 3; ca.contains(aa) || aa.contains(ca) -> 2; else -> 0 }
+        return s
+    }
+
+    /**
+     * まとめて付けるとき用：一番合う候補を 1 つ（無ければ null）。
+     * 混み合わないよう 1 サービスずつ順に問い合わせ、十分に合う候補が見つかったらそこで止める。
+     */
+    fun best(album: String, artist: String): Candidate? {
+        var top: Candidate? = null; var topScore = 0
+        val sources = listOf<Pair<String, () -> List<Candidate>>>(
+            "deezer" to { throttle("deezer", 250); deezer(album, artist) },
+            "apple" to { throttle("apple", 3100); apple(album, artist) },
+            "mb" to { throttle("mb", 1100); musicBrainz(album, artist) },
+        )
+        for ((_, f) in sources) {
+            val list = runCatching(f).getOrDefault(emptyList())
+            for (c in list) { val sc = score(c, album, artist); if (sc > topScore) { top = c; topScore = sc } }
+            if (topScore >= 6) break // アルバム名・アーティスト名とも一致
+        }
+        return top?.takeIf { topScore >= 4 || (artist.isBlank() && topScore >= 2) }
     }
 
     private fun apple(album: String, artist: String): List<Candidate> {
@@ -248,3 +293,139 @@ fun CoverScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> Unit) {
 private fun resultMessageCover(r: TagEditor.Result): String =
     if (r.failed.isEmpty()) I18n.f("Cover art updated for {0}", countLabel(r.ok, "song"))
     else I18n.f("Updated {0}; {1} failed: {2}", countLabel(r.ok, "song"), r.failed.size, r.failed.first().let { "${it.first.displayTitle} (${it.second})" })
+
+// ---------------------------------------------------------------- まとめて付ける
+
+private class BatchItem(val key: String, val album: String, val artist: String, val tracks: List<Track>) {
+    var candidate by mutableStateOf<CoverArt.Candidate?>(null)
+    var state by mutableStateOf(0) // 0 未検索・1 検索中・2 見つかった・3 見つからない
+    var on by mutableStateOf(true)
+}
+
+/**
+ * 保存済みの曲にジャケット画像をまとめて付ける。
+ * 画像の無いアルバム（または全アルバム）について、アルバム名・アーティスト名が一致する画像を自動で探し、
+ * 一覧で確かめてから（外したり、タップして選び直したり）まとめて埋め込む。
+ */
+@Composable
+fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: (String) -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var all by rememberSaveable { mutableStateOf(false) } // false＝画像の無いアルバムだけ
+    var items by remember { mutableStateOf<List<BatchItem>?>(null) }
+    var checked by remember { mutableStateOf(0 to 0) } // 画像の有無を調べた数
+    var noName by remember { mutableStateOf(0) }
+    var searching by remember { mutableStateOf(false) }
+    val saver = rememberTagSaver(lvm) { r -> Library.forgetArt(); notify(I18n.f("Cover art updated for {0}", countLabel(r.ok, "song")) + if (r.failed.isEmpty()) "" else " / " + I18n.f("{0} failed", r.failed.size)) }
+
+    // 対象のアルバムを決める（画像の有無は端末のサムネイルで判断）
+    LaunchedEffect(lib.albums, all) {
+        items = null
+        val albums = lib.albums.map { a -> a to a.tracks.filter(TagEditor::editable) }.filter { it.second.isNotEmpty() }
+        noName = albums.count { it.first.title == Track.UNKNOWN_ALBUM }
+        val named = albums.filter { it.first.title != Track.UNKNOWN_ALBUM }
+        val out = ArrayList<BatchItem>()
+        withContext(Dispatchers.IO) {
+            named.forEachIndexed { i, (a, ts) ->
+                checked = i + 1 to named.size
+                if (all || Library.albumThumb(ctx, a.id, 96) == null) out += BatchItem("${a.id}/${a.title}", a.title, a.artist.takeIf { it != Track.UNKNOWN_ARTIST }.orEmpty(), ts)
+            }
+        }
+        items = out
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        DetailTop(nav)
+        Text("Add cover art to saved songs", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Finds the cover whose album and artist names match, so you can check them before embedding. Tap an album to choose a different image.",
+            Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Segmented(listOf("missing" to "Albums without cover art", "all" to "All albums"), if (all) "all" else "missing",
+            Modifier.fillMaxWidth().padding(16.dp, 8.dp), enabled = !searching && !saver.busy) { all = it == "all" }
+        val list = items
+        if (list == null) {
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator()
+                Text(I18n.f("Checking albums… {0} / {1}", checked.first, checked.second), Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+            }
+            return@Column
+        }
+        val found = list.count { it.state == 2 }
+        val chosen = list.filter { it.on && it.candidate != null }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(listOfNotNull(
+                countLabel(list.size, "album"),
+                if (list.any { it.state >= 2 }) I18n.f("{0} found", found) else null,
+                if (noName > 0) I18n.f("{0} without an album name (skipped)", noName) else null,
+            ).joinToString(" · "), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (list.isEmpty()) { Text("Every album already has cover art.", Modifier.padding(20.dp)); return@Column }
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
+            items(list.size, key = { list[it].key }) { i ->
+                val it0 = list[i]
+                Row(Modifier.fillMaxWidth().clickable { TagSession.tracks = it0.tracks; nav.go(Route.CoverR) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(it0.on && it0.candidate != null, { v -> it0.on = v }, enabled = it0.candidate != null)
+                    Box(Modifier.padding(end = 10.dp).size(52.dp)) {
+                        val c = it0.candidate
+                        if (c != null) {
+                            val bm by produceState<Bitmap?>(null, c.thumbUrl) { value = withContext(Dispatchers.IO) { CoverArt.thumb(c.thumbUrl) } }
+                            bm?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop) }
+                        } else AlbumArt(0, Modifier.fillMaxSize(), 6.dp)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        androidx.compose.material3.Text(it0.album, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        androidx.compose.material3.Text(it0.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        androidx.compose.material3.Text(when (it0.state) {
+                            1 -> tr("Searching…")
+                            2 -> it0.candidate!!.let { c -> "${c.source}: ${c.title} / ${c.artist}" }
+                            3 -> tr("Not found — tap to search yourself")
+                            else -> ""
+                        }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
+                            color = if (it0.state == 3) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
+        SaveProgress(saver)
+        Surface(tonalElevation = 3.dp) {
+            Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.OutlinedButton(
+                    enabled = !saver.busy, modifier = Modifier.weight(1f),
+                    onClick = {
+                        if (searching) { searching = false; return@OutlinedButton }
+                        searching = true
+                        scope.launch {
+                            for (it0 in list) {
+                                if (!searching) break
+                                if (it0.state == 2) continue
+                                it0.state = 1
+                                val c = withContext(Dispatchers.IO) { runCatching { CoverArt.best(it0.album, it0.artist) }.getOrNull() }
+                                it0.candidate = c; it0.state = if (c != null) 2 else 3
+                            }
+                            searching = false
+                        }
+                    },
+                ) { FitText(if (searching) "Stop" else "Search all") }
+                Button(
+                    enabled = !searching && !saver.busy && chosen.isNotEmpty(), modifier = Modifier.weight(1f),
+                    onClick = {
+                        val byTrack = HashMap<Track, BatchItem>()
+                        chosen.forEach { b -> b.tracks.forEach { t -> byTrack[t] = b } }
+                        // 画像はアルバムごとに 1 回だけ取りに行く（曲はアルバム順に並べて書く）
+                        var cacheKey: String? = null; var cache: ByteArray? = null
+                        saver.startLazy(chosen.flatMap { it.tracks }) { t ->
+                            val b = byTrack.getValue(t)
+                            if (cacheKey != b.key) {
+                                cacheKey = b.key
+                                val c = b.candidate!!
+                                cache = runCatching { (CoverArt.download(c.fullUrl) ?: CoverArt.download(c.thumbUrl))?.let(CoverArt::prepare) }.getOrNull()
+                            }
+                            TagChange(cover = cache ?: throw java.io.IOException(tr("Couldn’t download the image")))
+                        }
+                    },
+                ) { FitText(I18n.f("Embed in {0}", countLabel(chosen.size, "album"))) }
+            }
+        }
+    }
+}
+

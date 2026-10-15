@@ -81,6 +81,7 @@ sealed interface Route {
     data object TagEditR : Route      // 選んだ曲のタグ編集（対象は TagSession）
     data object ArtistUnifyR : Route  // アーティスト名の統一
     data object CoverR : Route        // ジャケット画像をネットから（対象は TagSession）
+    data object CoverBatchR : Route   // 保存済みの曲にジャケット画像をまとめて付ける
 }
 
 /** Top-level sections (bottom navigation). */

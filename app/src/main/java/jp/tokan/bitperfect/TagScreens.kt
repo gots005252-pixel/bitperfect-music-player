@@ -56,13 +56,15 @@ import kotlinx.coroutines.withContext
 // ---------------------------------------------------------------- 書き込み（許可の確認 → 書き込み → 一覧の読み直し）
 
 /** 許可を求めてから書き込む仕組み。run(jobs) で開始。 */
-internal class TagSaver(val start: (List<Pair<Track, TagChange>>) -> Unit, val busy: Boolean, val done: Int, val total: Int)
+internal class TagSaver(val startLazy: (List<Track>, suspend (Track) -> TagChange?) -> Unit, val busy: Boolean, val done: Int, val total: Int) {
+    fun start(jobs: List<Pair<Track, TagChange>>) { val m = jobs.toMap(); startLazy(jobs.map { it.first }) { m[it] } }
+}
 
 @Composable
 internal fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Result) -> Unit): TagSaver {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pending by remember { mutableStateOf<List<Pair<Track, TagChange>>?>(null) }
+    var pending by remember { mutableStateOf<Pair<List<Track>, suspend (Track) -> TagChange?>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(0) }
     var total by remember { mutableStateOf(0) }
@@ -76,12 +78,12 @@ internal fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Resu
     proceed = {
         val jobs = pending
         if (jobs != null) scope.launch {
-            when (val g = TagEditor.needsGrant(ctx, jobs.map { it.first.uri })) {
+            when (val g = TagEditor.needsGrant(ctx, jobs.first.map { it.uri })) {
                 is TagEditor.Grant.Intent -> intentLauncher.launch(IntentSenderRequest.Builder(g.sender).build())
                 is TagEditor.Grant.Permission -> permLauncher.launch(g.name)
                 null -> {
-                    total = jobs.size; done = 0
-                    val r = TagEditor.apply(ctx, jobs) { n -> done = n }
+                    total = jobs.first.size; done = 0
+                    val r = TagEditor.apply(ctx, jobs.first, jobs.second) { n -> done = n }
                     pending = null; busy = false
                     lvm.refresh()
                     onFinished(r)
@@ -89,7 +91,7 @@ internal fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Resu
             }
         }
     }
-    return TagSaver({ jobs -> if (!busy) { pending = jobs; busy = true; proceed() } }, busy, done, total)
+    return TagSaver({ list, change -> if (!busy) { pending = list to change; busy = true; proceed() } }, busy, done, total)
 }
 
 @Composable

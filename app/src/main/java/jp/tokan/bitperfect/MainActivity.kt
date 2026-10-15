@@ -164,6 +164,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
             "Rescan library" to { lvm.refresh() },
             "Edit tags…" to { go(Route.TagSelectR("all", "", tr("All songs"))) },
             "Unify artist names…" to { go(Route.ArtistUnifyR) },
+            "Add cover art to saved songs…" to { go(Route.CoverBatchR) },
         ),
     )
 
@@ -230,6 +231,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     Route.TagEditR -> TagEditScreen(lib, lvm, nav, pvm::notify)
                     Route.ArtistUnifyR -> ArtistUnifyScreen(lib, lvm, nav, pvm::notify)
                     Route.CoverR -> CoverScreen(lvm, nav, pvm::notify)
+                    Route.CoverBatchR -> CoverBatchScreen(lib, lvm, nav, pvm::notify)
                 } }
             }
         }

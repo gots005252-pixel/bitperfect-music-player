@@ -110,15 +110,22 @@ object TagEditor {
     data class Result(val ok: Int, val failed: List<Pair<Track, String>>)
 
     /** 曲ごとの変更を書き込む。progress(終わった数)。 */
-    suspend fun apply(ctx: Context, jobs: List<Pair<Track, TagChange>>, progress: (Int) -> Unit): Result = withContext(Dispatchers.IO) {
+    suspend fun apply(ctx: Context, jobs: List<Pair<Track, TagChange>>, progress: (Int) -> Unit): Result {
+        val m = jobs.toMap()
+        return apply(ctx, jobs.map { it.first }, { m[it] }, progress)
+    }
+
+    /** 曲ごとの変更をその都度作りながら書き込む（画像を 1 枚ずつ取りに行くときなど）。change が null の曲は飛ばす。 */
+    suspend fun apply(ctx: Context, tracks: List<Track>, change: suspend (Track) -> TagChange?, progress: (Int) -> Unit): Result = withContext(Dispatchers.IO) {
         val cr = ctx.contentResolver
         val inF = File(ctx.cacheDir, "tag_in.bin")
         val outF = File(ctx.cacheDir, "tag_out.bin")
         var ok = 0
         val failed = ArrayList<Pair<Track, String>>()
         val paths = ArrayList<String>()
-        jobs.forEachIndexed { i, (t, ch) ->
+        tracks.forEachIndexed { i, t ->
             try {
+                val ch = change(t) ?: throw java.io.IOException("skipped")
                 if (ch.isEmpty) { ok++; return@forEachIndexed }
                 cr.openInputStream(t.uri)!!.use { inp -> inF.outputStream().use { inp.copyTo(it, 1 shl 16) } }
                 TagRewrite.rewrite(inF, outF, ch)

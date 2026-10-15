@@ -77,6 +77,9 @@ sealed interface Route {
     data object SettingsR : Route
     data class BurnR(val playlistId: Long) : Route // プレイリストから音楽 CD を作る
     data class PodcastListR(val kind: String) : Route // "subs"＝登録番組、"charts"＝ランキングを名前順で
+    data class TagSelectR(val scope: String, val key: String, val title: String) : Route // タグを編集する曲を選ぶ（all / album / artist / playlist）
+    data object TagEditR : Route      // 選んだ曲のタグ編集（対象は TagSession）
+    data object ArtistUnifyR : Route  // アーティスト名の統一
 }
 
 /** Top-level sections (bottom navigation). */
@@ -138,6 +141,8 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Open files…") }, onClick = { menu = false; nav.openFiles() })
                     DropdownMenuItem(text = { Text("Rescan library") }, onClick = { menu = false; vm.refresh() })
+                    DropdownMenuItem(text = { Text("Edit tags…") }, onClick = { menu = false; nav.go(Route.TagSelectR("all", "", tr("All songs"))) })
+                    DropdownMenuItem(text = { Text("Unify artist names…") }, onClick = { menu = false; nav.go(Route.ArtistUnifyR) })
                 }
             }
         }
@@ -293,7 +298,10 @@ fun DetailTop(nav: LibNav, menu: List<Pair<String, () -> Unit>> = emptyList()) {
 @Composable
 fun AlbumDetail(album: Album?, nav: LibNav) {
     Column(Modifier.fillMaxSize()) {
-        DetailTop(nav, album?.let { listOf("Add all to playlist…" to { nav.addAllToPlaylist(it.tracks) }) } ?: emptyList())
+        DetailTop(nav, album?.let { listOf(
+            "Add all to playlist…" to { nav.addAllToPlaylist(it.tracks) },
+            "Edit tags…" to { nav.go(Route.TagSelectR("album", "${it.id}/${it.title}", it.title)) },
+        ) } ?: emptyList())
         if (album == null) return@Column Text("Album not found", Modifier.padding(24.dp))
         val multiDisc = album.tracks.map { it.discNo }.distinct().size > 1
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -328,7 +336,10 @@ fun AlbumDetail(album: Album?, nav: LibNav) {
 @Composable
 fun ArtistDetail(artist: Artist?, nav: LibNav) {
     Column(Modifier.fillMaxSize()) {
-        DetailTop(nav)
+        DetailTop(nav, artist?.let { listOf(
+            "Edit tags…" to { nav.go(Route.TagSelectR("artist", it.name, it.name)) },
+            "Unify artist names…" to { nav.go(Route.ArtistUnifyR) },
+        ) } ?: emptyList())
         if (artist == null) return@Column Text("Artist not found", Modifier.padding(24.dp))
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             item {

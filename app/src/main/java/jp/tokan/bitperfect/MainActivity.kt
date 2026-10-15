@@ -130,6 +130,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
         playNext = { pvm.playNext(listOf(it)) },
         enqueue = { pvm.enqueue(listOf(it)) },
         addToPlaylist = { addTarget = listOf(it) },
+        editTags = { TagSession.tracks = listOf(it); go(Route.TagEditR) },
     )
     val nav = LibNav(
         go = go, back = back,
@@ -195,7 +196,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     is Route.ArtistR -> ArtistDetail(lib.artists.firstOrNull { it.name == r.name }, nav)
                     is Route.ArtistSongsR -> lib.artists.firstOrNull { it.name == r.name }.let { a ->
                         TrackListDetail(a?.name ?: r.name, tr("All songs"), a?.tracks ?: emptyList(), nav,
-                            menu = a?.let { listOf("Add all to playlist…" to { addTarget = it.tracks }) } ?: emptyList())
+                            menu = a?.let { listOf("Add all to playlist…" to { addTarget = it.tracks }, "Edit tags…" to { go(Route.TagSelectR("artist", it.name, it.name)) }) } ?: emptyList())
                     }
                     is Route.PlaylistR -> {
                         val p = lib.playlists.firstOrNull { it.id == r.id }
@@ -206,6 +207,19 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     Route.RipR -> RipScreen(nav) { lvm.refresh() }
                     is Route.PodcastListR -> PodcastList(r.kind, nav)
                     is Route.BurnR -> BurnScreen(lib, lvm, nav, r.playlistId, showBack = true)
+                    is Route.TagSelectR -> {
+                        val tracks = remember(r, lib.tracks, lib.playlists) {
+                            when (r.scope) {
+                                "album" -> lib.albums.firstOrNull { "${it.id}/${it.title}" == r.key }?.tracks ?: emptyList()
+                                "artist" -> lib.artists.firstOrNull { it.name == r.key }?.tracks ?: emptyList()
+                                "playlist" -> lib.playlists.firstOrNull { it.id.toString() == r.key }?.let(lvm::tracksOf) ?: emptyList()
+                                else -> lib.tracks
+                            }
+                        }
+                        TagSelectScreen(r.title, tracks, preselect = r.scope != "all", nav)
+                    }
+                    Route.TagEditR -> TagEditScreen(lib, lvm, nav, pvm::notify)
+                    Route.ArtistUnifyR -> ArtistUnifyScreen(lib, lvm, nav, pvm::notify)
                     Route.NowPlaying -> Unit
                 } }
             }
@@ -233,6 +247,7 @@ private fun PlaylistDetail(p: Playlist, lvm: LibraryViewModel, nav: LibNav, onRe
         p.name, "Playlist", tracks, nav,
         menu = listOf(
             "Burn to CD" to { nav.go(Route.BurnR(p.id)) },
+            "Edit tags…" to { nav.go(Route.TagSelectR("playlist", p.id.toString(), p.name)) },
             "Rename" to onRename,
             "Delete playlist" to { onDeleted(); lvm.deletePlaylist(p.id) },
         ),

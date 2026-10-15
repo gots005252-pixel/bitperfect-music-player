@@ -61,8 +61,19 @@ object MusicBrainz {
         // この Disc ID を含む盤を優先。日本語表示なら日本盤（JP）を優先
         val list = (0 until releases.length()).map { releases.getJSONObject(it) }
         fun hasDisc(r: JSONObject) = r.optJSONArray("media")?.let { m -> (0 until m.length()).any { i -> m.getJSONObject(i).optJSONArray("discs")?.let { d -> (0 until d.length()).any { d.getJSONObject(it).optString("id") == id } } == true } } == true
-        val pref = if (I18n.lang == "ja") "JP" else ""
-        val rel = list.sortedWith(compareByDescending<JSONObject> { hasDisc(it) }.thenByDescending { it.optString("country") == pref }).first()
+        val ja = I18n.lang == "ja"
+        val pref = if (ja) "JP" else ""
+        // 「Pseudo-Release」は別の文字（ローマ字など）に書き直した版。本来の盤を優先し、日本語表示なら日本語の文字で書かれた盤を優先
+        fun script(r: JSONObject) = r.optJSONObject("text-representation")?.optString("script").orEmpty()
+        val rel = list.sortedWith(
+            compareByDescending<JSONObject> { hasDisc(it) }
+                .thenByDescending { !it.optString("status").equals("Pseudo-Release", true) }
+                .thenByDescending { ja && script(it) in setOf("Jpan", "Hira", "Kana", "Hani", "Hrkt") }
+                .thenByDescending { it.optString("country") == pref }
+                .thenByDescending { !(ja && script(it) == "Latn") }
+        ).first()
+        names.clear()
+        if (ja) japaneseNames(rel, list)
         val media = rel.optJSONArray("media") ?: JSONArray()
         val audioCount = toc.tracks.count { it.audio }
         var medium: JSONObject? = null
@@ -100,9 +111,45 @@ object MusicBrainz {
         }.getOrNull()
     }
 
+    /** アーティスト ID → 表示に使う名前（日本語表示のとき、ローマ字の表記を日本語の表記に置き換える）。 */
+    private val names = HashMap<String, String>()
+    private val japanese = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}]")
+
+    /**
+     * クレジットがローマ字のアーティストについて、日本語の名前を調べる。
+     * アーティスト本来の名前が日本語ならそれを、無ければ日本語（ja）の別名を使う。1 秒 1 回の決まりを守って問い合わせる。
+     */
+    private fun japaneseNames(rel: JSONObject, all: List<JSONObject>) {
+        val ids = LinkedHashMap<String, String>() // ID → クレジット上の名前
+        fun collect(a: JSONArray?) { if (a != null) for (i in 0 until a.length()) { val o = a.getJSONObject(i); o.optJSONObject("artist")?.optString("id")?.takeIf { it.isNotEmpty() }?.let { ids.putIfAbsent(it, o.optString("name")) } } }
+        collect(rel.optJSONArray("artist-credit"))
+        rel.optJSONArray("media")?.let { m -> for (i in 0 until m.length()) m.getJSONObject(i).optJSONArray("tracks")?.let { t -> for (j in 0 until t.length()) collect(t.getJSONObject(j).optJSONArray("artist-credit")) } }
+        var asked = 0
+        for ((id, credited) in ids) {
+            if (japanese.containsMatchIn(credited)) continue
+            // 同じディスクの別の盤で日本語のクレジットがあればそれを使う（問い合わせ不要）
+            val other = all.asSequence().flatMap { r -> sequenceOf(r.optJSONArray("artist-credit")) }.filterNotNull()
+                .flatMap { a -> (0 until a.length()).asSequence().map { a.getJSONObject(it) } }
+                .firstOrNull { it.optJSONObject("artist")?.optString("id") == id && japanese.containsMatchIn(it.optString("name")) }?.optString("name")
+            if (other != null) { names[id] = other; continue }
+            if (asked >= 5) continue
+            if (asked++ > 0) Thread.sleep(1100)
+            val a = runCatching { get("https://musicbrainz.org/ws/2/artist/$id?inc=aliases&fmt=json") }.getOrNull() ?: continue
+            val name = a.optString("name")
+            val alias = a.optJSONArray("aliases")?.let { al -> (0 until al.length()).map { al.getJSONObject(it) } }
+                ?.filter { it.optString("locale").startsWith("ja") && it.optString("type") != "Search hint" }
+                ?.sortedByDescending { it.optBoolean("primary") }?.firstOrNull()?.optString("name")
+            when {
+                japanese.containsMatchIn(name) -> names[id] = name
+                alias != null && japanese.containsMatchIn(alias) -> names[id] = alias
+            }
+        }
+    }
+
     private fun credit(a: JSONArray?): String {
         if (a == null) return ""
-        return (0 until a.length()).joinToString("") { val o = a.getJSONObject(it); o.optString("name") + o.optString("joinphrase") }
+        return (0 until a.length()).joinToString("") { val o = a.getJSONObject(it)
+            (o.optJSONObject("artist")?.optString("id")?.let { names[it] } ?: o.optString("name")) + o.optString("joinphrase") }
     }
 
     private fun open(url: String): HttpURLConnection {

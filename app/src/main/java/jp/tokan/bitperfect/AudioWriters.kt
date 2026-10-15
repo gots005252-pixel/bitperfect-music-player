@@ -272,7 +272,7 @@ object Mp4Faststart {
     }
 
     /** moov の中の stco / co64（音声の位置表）を delta だけずらす。32bit を超えるなら false。 */
-    private fun shiftChunkOffsets(b: ByteArray, from: Int, to: Int, delta: Long): Boolean {
+    internal fun shiftChunkOffsets(b: ByteArray, from: Int, to: Int, delta: Long): Boolean {
         var p = from
         val bb = java.nio.ByteBuffer.wrap(b)
         while (p + 8 <= to) {

@@ -159,14 +159,14 @@ object Ripper {
         val audio = toc.tracks.filter { it.audio }
         val base = RipState(
             phase = RipState.Phase.READY, driveName = dr.name, toc = toc,
-            album = cdTitles[0] ?: "", artist = cdPerformers[0] ?: "",
+            album = cdTitles[0] ?: "", artist = NameRules.apply(NameRules.load(ctx), cdPerformers[0] ?: ""),
             titles = audio.associate { it.number to (cdTitles[it.number] ?: "") },
             selected = audio.map { it.number }.toSet(),
             step = "Looking up the album…",
         )
         _state.value = base
         cover = null
-        val info = runCatching { MusicBrainz.lookup(toc) }
+        val info = runCatching { MusicBrainz.lookup(toc)?.let { NameRules.apply(ctx, it) } }
         val i = info.getOrNull()
         if (i != null) {
             _state.update {

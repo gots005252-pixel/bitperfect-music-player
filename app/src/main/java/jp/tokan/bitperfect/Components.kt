@@ -74,6 +74,7 @@ class TrackActions(
     val playNext: (Track) -> Unit,
     val enqueue: (Track) -> Unit,
     val addToPlaylist: (Track) -> Unit,
+    val editTags: ((Track) -> Unit)? = null,
 )
 
 /** 曲の1行。leading は曲番号やジャケット。extraMenu で画面固有の項目（プレイリストから削除など）を足せる。 */
@@ -113,6 +114,7 @@ fun TrackRow(
                 item("Add to queue") { actions.enqueue(t) }
                 item("Add to playlist…") { actions.addToPlaylist(t) }
                 extraMenu.forEach { (label, f) -> item(label, f) }
+                actions.editTags?.takeIf { TagEditor.editable(t) }?.let { e -> item("Edit tags…") { e(t) } }
             }
         }
     }

@@ -40,9 +40,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -115,7 +117,8 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
             RipState.Phase.NOT_CD_DRIVE -> withSettings { Guide(Icons.Warn, "This USB device isn't a CD drive", listOf("Connect a USB CD/DVD drive, then search again."), "Search again") { Ripper.start(ctx) } }
             RipState.Phase.NO_DISC -> withSettings { Guide(Icons.Disc, "Insert a music CD", listOf("The disc is read automatically once it's in the drive."), "Read disc") { Ripper.start(ctx) } }
             RipState.Phase.ERROR -> withSettings { Guide(Icons.Warn, "Couldn't read the disc", listOfNotNull(s.message, tr("Check the cable and the drive's power, then try again.")), "Try again") { Ripper.start(ctx) } }
-            else -> Disc(s, verify, quiet, offsetShown, onSettings = { settings = true }, onEdit = { editing = it }, onStart = ::startRip)
+            else -> Disc(s, verify, quiet, offsetShown, onSettings = { settings = true },
+                onVerify = { verify = it; Ripper.verify = it }, onQuiet = { quiet = it; Ripper.quiet = it }, onEdit = { editing = it }, onStart = ::startRip)
         }
     }
 
@@ -151,8 +154,13 @@ private fun RipSettingsSheet(verify: Boolean, quiet: Boolean, onVerify: (Boolean
 @Composable
 private fun RipSettingsList(
     verify: Boolean, quiet: Boolean, onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    expandable: Boolean = false,      // true：見出し行を押すと設定を開閉（ディスク読み込み後の画面）
+    enabled: Boolean = true,
+    footer: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {},
     header: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
+    var open by rememberSaveable { mutableStateOf(false) }
     var cover by remember { mutableStateOf(Ripper.embedCover) }
     var fmt by remember { mutableStateOf(Ripper.format) }
     var flacLevel by remember { mutableStateOf(Ripper.flacLevel) }
@@ -163,8 +171,24 @@ private fun RipSettingsList(
     var offset by remember { mutableStateOf(Ripper.readOffset) }
     var offsetText by remember { mutableStateOf(Ripper.readOffset.toString()) }
     run {
-        LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+        LazyColumn(modifier, contentPadding = PaddingValues(bottom = if (expandable) 12.dp else 32.dp)) {
             header()
+            if (expandable) item {
+                // 見出し：今の設定の要約。押すとこの場で設定が開く
+                SettingRow(
+                    Icons.Tune, "Import settings",
+                    listOfNotNull(
+                        formatShort(), tr(if (verify) "Verify" else "Read once (faster)"), tr("Quiet drive").takeIf { quiet },
+                        offset.takeIf { it != 0 }?.let { (if (it > 0) "+" else "") + it + " " + tr("offset") },
+                    ).joinToString(" · "),
+                    active = enabled,
+                    onClick = if (enabled) ({ open = !open }) else null,
+                ) {
+                    Icon(Icons.Down, if (open) "Close" else "Open", Modifier.size(24.dp).graphicsLayer { rotationZ = if (open && enabled) 180f else 0f },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (!expandable || (open && enabled)) {
             item { GroupLabel("Format") }
             item {
                 SettingRow(
@@ -239,6 +263,8 @@ private fun RipSettingsList(
                     eject = it; Ripper.ejectWhenDone = it
                 }
             }
+            }
+            footer()
         }
     }
 }
@@ -293,41 +319,14 @@ internal fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title:
 @Composable
 private fun Disc(
     s: RipState, verify: Boolean, quiet: Boolean,
-    offset: Int, onSettings: () -> Unit, onEdit: (Int) -> Unit, onStart: () -> Unit,
+    offset: Int, onSettings: () -> Unit, onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit, onEdit: (Int) -> Unit, onStart: () -> Unit,
 ) {
     val toc = s.toc ?: return
     val audio = toc.tracks.filter { it.audio }
     val busy = s.phase == RipState.Phase.RIPPING
     Column(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
-            // アルバム情報（編集できる）
-            item {
-                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val src = when {
-                        s.step.isNotEmpty() && s.phase == RipState.Phase.READY -> tr(s.step)
-                        s.info?.source != null -> tr("Names from") + " " + s.info.source
-                        s.lookupFailed -> tr("Not found online — enter the names")
-                        else -> ""
-                    }
-                    if (src.isNotEmpty()) Text(src, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    OutlinedTextField(s.album, { Ripper.edit(album = it) }, label = { FitText("Album") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(s.artist, { Ripper.edit(artist = it) }, label = { FitText("Artist") }, singleLine = true, enabled = !busy, modifier = Modifier.weight(1f))
-                        OutlinedTextField(s.year, { Ripper.edit(year = it.filter(Char::isDigit).take(4)) }, label = { FitText("Year") }, singleLine = true, enabled = !busy, modifier = Modifier.width(96.dp))
-                    }
-                }
-            }
-            // 設定の要約（押すと設定画面）
-            item {
-                SettingRow(
-                    Icons.Tune, "Import settings",
-                    listOfNotNull(
-                        formatShort(), tr(if (verify) "Verify" else "Read once (faster)"), tr("Quiet drive").takeIf { quiet },
-                        offset.takeIf { it != 0 }?.let { (if (it > 0) "+" else "") + it + " " + tr("offset") },
-                    ).joinToString(" · "),
-                    onClick = if (busy) null else onSettings,
-                ) { Chevron() }
-            }
+        // アルバム情報 → 取り込みの設定（その場で開閉）→ 曲の一覧
+        RipSettingsList(verify, quiet, onVerify, onQuiet, Modifier.weight(1f), expandable = true, enabled = !busy, footer = {
             item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
             item {
                 val all = audio.all { it.number in s.selected }
@@ -349,6 +348,24 @@ private fun Disc(
                             s.results[t.number] != null -> Icon(Icons.Check, "Done", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                             busy && s.current == t.number -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                         }
+                    }
+                }
+            }
+                }) {
+
+            item {
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val src = when {
+                        s.step.isNotEmpty() && s.phase == RipState.Phase.READY -> tr(s.step)
+                        s.info?.source != null -> tr("Names from") + " " + s.info.source
+                        s.lookupFailed -> tr("Not found online — enter the names")
+                        else -> ""
+                    }
+                    if (src.isNotEmpty()) Text(src, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    OutlinedTextField(s.album, { Ripper.edit(album = it) }, label = { FitText("Album") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(s.artist, { Ripper.edit(artist = it) }, label = { FitText("Artist") }, singleLine = true, enabled = !busy, modifier = Modifier.weight(1f))
+                        OutlinedTextField(s.year, { Ripper.edit(year = it.filter(Char::isDigit).take(4)) }, label = { FitText("Year") }, singleLine = true, enabled = !busy, modifier = Modifier.width(96.dp))
                     }
                 }
             }

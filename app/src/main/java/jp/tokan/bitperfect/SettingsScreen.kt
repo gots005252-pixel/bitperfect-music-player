@@ -110,9 +110,9 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
 }
 
 @Composable
-fun GroupLabel(text: String) = Text(
-    tr(text).uppercase(), Modifier.padding(start = 20.dp, top = 20.dp, bottom = 4.dp),
-    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
+fun GroupLabel(text: String) = FitText(
+    tr(text).uppercase(), Modifier.padding(start = 20.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
+    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, translate = false,
 )
 
 @Composable

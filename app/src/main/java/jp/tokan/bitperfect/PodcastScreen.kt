@@ -35,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -178,7 +179,7 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                 Podcasts.chartSources.forEach { (id, name) ->
                     FilterChip(selected = source == id, onClick = { Podcasts.chooseChartSource(id) }, label = { androidx.compose.material3.Text(name) })
                 }
-                FilterChip(selected = false, onClick = { nav.go(Route.PodcastListR("charts")) }, label = { Text("By name") })
+                FilterChip(selected = false, onClick = { nav.go(Route.PodcastListR("charts")) }, label = { FitText("By name") })
                 InfoButton("Sources", tr("Apple: top shows in the selected region.") + "\n" + tr("fyyd: shows people are listening to now, in your language.") + "\n" + tr("gpodder: most-subscribed shows worldwide.") + "\n\n" + tr("Search looks in all three. You can also paste an RSS feed URL into search."))
             }
         }
@@ -217,8 +218,8 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
                 val genres = all.map { it.genre }.filter { it.isNotEmpty() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
                 item {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = genre == null, onClick = { genre = null }, label = { Text("All") })
-                        genres.forEach { g -> FilterChip(selected = genre == g, onClick = { genre = if (genre == g) null else g }, label = { Text(g) }) }
+                        FilterChip(selected = genre == null, onClick = { genre = null }, label = { FitText("All") })
+                        genres.forEach { g -> FilterChip(selected = genre == g, onClick = { genre = if (genre == g) null else g }, label = { FitText(g) }) }
                     }
                 }
                 val shown = (if (genre == null) all else all.filter { it.genre == genre }).withIndex().toList()
@@ -235,62 +236,70 @@ fun PodcastHome(nav: LibNav, state: LazyListState) {
     if (regionSheet) RegionSheet { regionSheet = false }
 }
 
-/** 国・地域の選択（ポッドキャストとラジオで共通）。横並びタブ＝世界の 9 地域、縦並びタブ＝国名の頭文字。 */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 国・地域の選択（ポッドキャストとラジオで共通）。全画面を使い、スクロールをなるべく生じさせない。
+ * 上：世界の 9 地域（3 列 × 3 段）、下：その地域の国（画面の高さに収まるよう列数を自動で決める格子）。
+ */
 @Composable
 fun RegionSheet(onDismiss: () -> Unit) {
     val region = Podcasts.region
-    var area by remember { mutableStateOf(Podcasts.regionGroups.firstOrNull { region in it.second }?.first ?: "") }
-    val groups = remember(I18n.lang) {
+    var area by remember { mutableStateOf(Podcasts.regionGroups.firstOrNull { region in it.second }?.first ?: Podcasts.regionGroups.first().first) }
+    val countries = remember(area, I18n.lang) {
         val col = java.text.Collator.getInstance(I18n.locale())
-        Podcasts.regionGroups.map { (g, cs) -> g to cs.sortedWith { x, y -> col.compare(Podcasts.regionName(x), Podcasts.regionName(y)) } }
+        Podcasts.regionGroups.first { it.first == area }.second.sortedWith { x, y -> col.compare(Podcasts.regionName(x), Podcasts.regionName(y)) }
     }
-    val idx = remember(groups, area) { IndexedNames.byGroups(groups, area) { cc -> nameHead(Podcasts.regionName(cc)) } }
-    val listState = rememberLazyListState()
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    // 選んでいる国が見えるように
-    LaunchedEffect(idx) { idx.items.indexOf(region).takeIf { it > 3 }?.let { listState.scrollToItem(it - 2) } }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        SheetTitle("Region")
-        // 9 つの地域を 3 列の格子で（横にスクロールしなくても全部見える）
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            idx.scripts.chunked(3).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    row.forEach { g ->
-                        val on = g == idx.script
-                        Box(
-                            Modifier.weight(1f).height(48.dp).clip(MaterialTheme.shapes.small)
-                                .background(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                .clickable { area = g; scope.launch { listState.scrollToItem(0) } }
-                                .padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(g, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().padding(bottom = 8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onDismiss) { Icon(Icons.Close, "Close") }
+                    FitText("Region", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                }
+                // 9 つの地域（3 列の格子）
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Podcasts.regionGroups.map { it.first }.chunked(3).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { g ->
+                                val on = g == area
+                                Box(
+                                    Modifier.weight(1f).height(44.dp).clip(MaterialTheme.shapes.small)
+                                        .background(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                        .clickable { area = g }.padding(horizontal = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    FitText(g, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
-                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Box(Modifier.fillMaxWidth().height(400.dp)) {
-            IndexedList(idx, listState, header = 0) {
-                items(idx.items, key = { it }) { cc ->
-                    val sel = cc == region
-                    Row(
-                        Modifier.fillMaxWidth().clickable { Podcasts.chooseRegion(cc); onDismiss() }.padding(horizontal = 20.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                // 国の格子：残りの高さに全部入る列数（3〜5 列）。入りきらないときだけスクロール
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp)) {
+                    val cellH = 54.dp
+                    val rowsFit = maxOf(1, (maxHeight / cellH).toInt())
+                    val cols = ((countries.size + rowsFit - 1) / rowsFit).coerceIn(3, 5)
+                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                        androidx.compose.foundation.lazy.grid.GridCells.Fixed(cols), Modifier.fillMaxSize(),
                     ) {
-                        androidx.compose.material3.Text(Podcasts.flag(cc), style = MaterialTheme.typography.titleLarge)
-                        Spacer(Modifier.width(14.dp))
-                        androidx.compose.material3.Text(
-                            Podcasts.regionName(cc), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                        if (sel) Icon(Icons.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        items(countries.size, key = { countries[it] }) { i ->
+                            val cc = countries[i]
+                            val sel = cc == region
+                            Column(
+                                Modifier.height(cellH).padding(2.dp).clip(MaterialTheme.shapes.small)
+                                    .background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                    .clickable { Podcasts.chooseRegion(cc); onDismiss() },
+                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+                            ) {
+                                androidx.compose.material3.Text(Podcasts.flag(cc), style = MaterialTheme.typography.titleMedium)
+                                FitText(Podcasts.regionName(cc), Modifier.padding(horizontal = 2.dp), style = MaterialTheme.typography.labelSmall, translate = false,
+                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
                     }
                 }
             }
@@ -355,7 +364,7 @@ private fun ArtTile(show: PodcastShow, nav: LibNav, modifier: Modifier, rank: In
 @Composable
 fun ScreenTitle(title: String, actions: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        FitText(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         actions()
     }
 }

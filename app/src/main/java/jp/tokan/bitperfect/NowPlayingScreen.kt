@@ -254,8 +254,8 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
             onChange = vm::setNormalize,
         )
         if (s.normalize) Row(Modifier.fillMaxWidth().padding(start = 70.dp, end = 16.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { Text("Per track") })
-            FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { Text("Adaptive") })
+            FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { FitText("Per track") })
+            FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { FitText("Adaptive") })
         }
         SwitchRow(
             Icons.Band, "Band optimization", null, s.bandOpt,

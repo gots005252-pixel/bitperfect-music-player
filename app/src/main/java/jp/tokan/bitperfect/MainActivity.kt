@@ -172,7 +172,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                             NavigationBarItem(
                                 selected = section == sec, onClick = { openSection(sec) },
                                 icon = { Icon(when (sec) { Section.MUSIC -> Icons.Note; Section.PODCASTS -> Icons.Podcast; Section.RADIO -> Icons.Radio; Section.CD -> Icons.Disc; Section.SETTINGS -> Icons.Settings }, null) },
-                                label = { Text(sec.label) },
+                                label = { FitText(sec.label) },
                             )
                         }
                     }

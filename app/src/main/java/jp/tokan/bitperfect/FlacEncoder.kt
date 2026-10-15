@@ -20,6 +20,8 @@ class FlacEncoder(
     private val channels: Int = 2,
     tags: List<Pair<String, String>> = emptyList(),
     picture: Picture? = null,
+    /** 圧縮の強さ：0 = 速い（固定予測のみ）、1 = 標準、2 = 最高（LPC の次数をすべて試す。遅い）。音は同じ。 */
+    private val level: Int = 1,
 ) : AutoCloseable {
     class Picture(val mime: String, val data: ByteArray, val width: Int = 0, val height: Int = 0)
 
@@ -168,9 +170,9 @@ class FlacEncoder(
             }
         }
         // LPC（自己相関 → レビンソン・ダービン → 係数の量子化）
-        if (n > 32) {
+        if (n > 32 && level > 0) {
             val lpc = Lpc.analyze(x, n, 12)
-            for (order in intArrayOf(4, 8, 12)) {
+            for (order in if (level >= 2) (1..12).toList().toIntArray() else intArrayOf(4, 8, 12)) {
                 if (order >= n) continue
                 val q = Lpc.quantize(lpc, order, 15) ?: continue
                 val res = Lpc.residual(x, n, q.coefs, q.shift) ?: continue

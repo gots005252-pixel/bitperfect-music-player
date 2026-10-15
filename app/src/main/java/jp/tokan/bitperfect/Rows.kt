@@ -25,6 +25,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,10 +77,10 @@ fun SettingRow(
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                FitText(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge)
                 if (info != null) InfoButton(info.first, info.second)
             }
-            if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sub != null) FitText(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         trailing()
     }
@@ -92,3 +94,33 @@ fun SwitchRow(icon: ImageVector, title: String, sub: String?, checked: Boolean, 
 
 @Composable
 fun Chevron() = Icon(Icons.Chevron, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+
+/**
+ * 1 行に収める文字表示：はみ出すときは文字を少しずつ小さくし（最小 70%）、それでも入らなければ「…」で省略する。
+ * 改行でレイアウトが崩れるのを防ぐため、ボタン・タブ・チップ・見出しなどに使う。
+ */
+@Composable
+fun FitText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: androidx.compose.ui.text.TextStyle = androidx.compose.material3.LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+    fontWeight: androidx.compose.ui.text.font.FontWeight? = null,
+    textAlign: androidx.compose.ui.text.style.TextAlign? = null,
+    translate: Boolean = true,
+) {
+    val shown = if (translate) tr(text) else text
+    var scale by remember(shown, style) { mutableStateOf(1f) }
+    var ready by remember(shown, style) { mutableStateOf(false) }
+    val size = if (style.fontSize.isSpecified) style.fontSize else androidx.compose.ui.unit.TextUnit.Unspecified
+    androidx.compose.material3.Text(
+        shown,
+        modifier.drawWithContent { if (ready) drawContent() },
+        color = color, fontWeight = fontWeight, textAlign = textAlign, maxLines = 1, softWrap = false,
+        overflow = if (scale <= 0.7f) TextOverflow.Ellipsis else TextOverflow.Clip,
+        style = if (size.isSpecified) style.copy(fontSize = size * scale) else style,
+        onTextLayout = { r ->
+            if (r.hasVisualOverflow && scale > 0.7f && size.isSpecified) scale = (scale - 0.06f).coerceAtLeast(0.7f) else ready = true
+        },
+    )
+}

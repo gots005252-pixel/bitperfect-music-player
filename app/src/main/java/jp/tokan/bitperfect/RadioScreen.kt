@@ -112,9 +112,9 @@ fun RadioHome(nav: LibNav, state: LazyListState) {
             }
         } else {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = view == "popular", onClick = { view = "popular" }, label = { Text("Popular") })
-                FilterChip(selected = view == "favorites", onClick = { view = "favorites" }, label = { Text(I18n.f("Favorites ({0})", Radio.favorites.size)) })
-                FilterChip(selected = view == "az", onClick = { view = "az" }, label = { Text("By name") })
+                FilterChip(selected = view == "popular", onClick = { view = "popular" }, label = { FitText("Popular") })
+                FilterChip(selected = view == "favorites", onClick = { view = "favorites" }, label = { FitText(I18n.f("Favorites ({0})", Radio.favorites.size)) })
+                FilterChip(selected = view == "az", onClick = { view = "az" }, label = { FitText("By name") })
                 InfoButton("Radio", tr("Live internet radio from the open Radio Browser directory (radio-browser.info). Stations that stream MP3 or AAC are shown.") +
                     "\n\n" + tr("Playback uses this app's own decoder, so it goes to your USB DAC the same way as your music."))
             }
@@ -170,8 +170,8 @@ private fun Indexed(
     Column {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Sort by", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FilterChip(selected = !byRegion, onClick = { onByRegion(false); scope.launch { st.scrollToItem(0) } }, label = { Text("Name") })
-            FilterChip(selected = byRegion, onClick = { onByRegion(true); scope.launch { st.scrollToItem(0) } }, label = { Text("Region") })
+            FilterChip(selected = !byRegion, onClick = { onByRegion(false); scope.launch { st.scrollToItem(0) } }, label = { FitText("Name") })
+            FilterChip(selected = byRegion, onClick = { onByRegion(true); scope.launch { st.scrollToItem(0) } }, label = { FitText("Region") })
         }
         ScriptTabs(idx.scripts, idx.script) {
             if (byRegion) area = it else onScript(it)

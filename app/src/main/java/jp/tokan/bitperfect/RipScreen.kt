@@ -25,6 +25,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -156,6 +157,10 @@ private fun RipSettingsList(
     header: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     var cover by remember { mutableStateOf(Ripper.embedCover) }
+    var fmt by remember { mutableStateOf(Ripper.format) }
+    var flacLevel by remember { mutableStateOf(Ripper.flacLevel) }
+    var aacKbps by remember { mutableStateOf(Ripper.aacKbps) }
+    var mp3Mode by remember { mutableStateOf(Ripper.mp3Mode) }
     var withArtist by remember { mutableStateOf(Ripper.nameWithArtist) }
     var eject by remember { mutableStateOf(Ripper.ejectWhenDone) }
     var offset by remember { mutableStateOf(Ripper.readOffset) }
@@ -166,9 +171,30 @@ private fun RipSettingsList(
             item { GroupLabel("Format") }
             item {
                 SettingRow(
-                    Icons.Note, "FLAC (lossless)", "Same as the CD, about half the size",
-                    info = "FLAC (lossless)" to "The music is compressed without losing anything: decoding gives back exactly the data on the CD. Files are saved to Music/Tokan Player/Artist/Album.",
+                    Icons.Note, formatTitle(fmt), formatSub(fmt, flacLevel, aacKbps, mp3Mode),
+                    info = "Format" to tr("FLAC: lossless. Decodes to exactly the data on the CD, about half the size of WAV. Best for keeping your collection.") + "\n\n" +
+                        tr("AAC (.m4a): small files with very good sound; 256 kbps is hard to tell from the CD. Plays on phones, cars and iTunes.") + "\n\n" +
+                        tr("MP3: plays almost everywhere, including older car stereos. Choose 320 kbps or V0 for good sound.") + "\n\n" +
+                        tr("WAV: the CD data uncompressed. Largest files; some players can't show its tags.") + "\n\n" +
+                        tr("Files are saved to Music/Tokan Player/Artist/Album."),
                 )
+            }
+            item {
+                ChipRow(listOf("flac" to "FLAC", "aac" to "AAC", "mp3" to "MP3", "wav" to "WAV"), fmt) { fmt = it; Ripper.format = it }
+            }
+            item {
+                when (fmt) {
+                    "flac" -> ChipRow(listOf("0" to tr("Fast"), "1" to tr("Standard"), "2" to tr("Smallest")), flacLevel.toString(), label = "Compression") {
+                        flacLevel = it.toInt(); Ripper.flacLevel = flacLevel
+                    }
+                    "aac" -> ChipRow(listOf(128, 160, 192, 256, 320).map { "$it" to "$it" }, aacKbps.toString(), label = "kbps") {
+                        aacKbps = it.toInt(); Ripper.aacKbps = aacKbps
+                    }
+                    "mp3" -> ChipRow(listOf("128", "192", "256", "320", "V2", "V0").map { it to it }, mp3Mode, label = "kbps / VBR") {
+                        mp3Mode = it; Ripper.mp3Mode = it
+                    }
+                    else -> {}
+                }
             }
             item {
                 SwitchRow(Icons.Disc, "Embed cover art", if (cover) "Album art saved inside each file" else "No artwork in files", cover,
@@ -220,6 +246,40 @@ private fun RipSettingsList(
     }
 }
 
+/** 横並びの選択肢（1 行に収まらなければ横に流す）。[label] は左端の小さな見出し。 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ChipRow(options: List<Pair<String, String>>, selected: String, label: String? = null, onSelect: (String) -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.fillMaxWidth().padding(start = 70.dp, end = 16.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center,
+    ) {
+        if (label != null) Text(label, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        options.forEach { (id, text) ->
+            FilterChip(selected = id == selected, onClick = { onSelect(id) }, label = { FitText(text) })
+        }
+    }
+}
+
+private fun formatTitle(f: String) = when (f) { "aac" -> "AAC (.m4a)"; "mp3" -> "MP3"; "wav" -> "WAV"; else -> "FLAC (lossless)" }
+
+/** 形式の説明と、CD 1 時間ぶんのおおよその大きさ。 */
+private fun formatSub(f: String, level: Int, aac: Int, mp3: String): String {
+    val mbPerHour = when (f) {
+        "aac" -> aac * 450 / 1000
+        "mp3" -> when (mp3) { "V0" -> 110; "V2" -> 85; else -> (mp3.toIntOrNull() ?: 320) * 450 / 1000 }
+        "wav" -> 635
+        else -> when (level) { 0 -> 370; 2 -> 340; else -> 350 }
+    }
+    val kind = when (f) { "aac", "mp3" -> tr("Compressed (lossy)"); "wav" -> tr("Uncompressed"); else -> tr("Same as the CD") }
+    return kind + " · " + I18n.f("about {0} MB per hour", mbPerHour)
+}
+
+private fun formatShort(): String = when (Ripper.format) {
+    "aac" -> "AAC ${Ripper.aacKbps}k"; "mp3" -> "MP3 " + Ripper.mp3Mode.let { if (it.startsWith("V")) it else "${it}k" }
+    "wav" -> "WAV"; else -> "FLAC"
+}
+
 @Composable
 private fun Center(content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) { content() }
@@ -230,7 +290,7 @@ private fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title: 
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Pictogram(icon)
         Spacer(Modifier.height(12.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        FitText(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
         lines.forEach { Text("• " + tr(it), Modifier.fillMaxWidth().padding(vertical = 2.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Spacer(Modifier.height(16.dp))
@@ -258,10 +318,10 @@ private fun Disc(
                         else -> ""
                     }
                     if (src.isNotEmpty()) Text(src, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    OutlinedTextField(s.album, { Ripper.edit(album = it) }, label = { Text("Album") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(s.album, { Ripper.edit(album = it) }, label = { FitText("Album") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(s.artist, { Ripper.edit(artist = it) }, label = { Text("Artist") }, singleLine = true, enabled = !busy, modifier = Modifier.weight(1f))
-                        OutlinedTextField(s.year, { Ripper.edit(year = it.filter(Char::isDigit).take(4)) }, label = { Text("Year") }, singleLine = true, enabled = !busy, modifier = Modifier.width(96.dp))
+                        OutlinedTextField(s.artist, { Ripper.edit(artist = it) }, label = { FitText("Artist") }, singleLine = true, enabled = !busy, modifier = Modifier.weight(1f))
+                        OutlinedTextField(s.year, { Ripper.edit(year = it.filter(Char::isDigit).take(4)) }, label = { FitText("Year") }, singleLine = true, enabled = !busy, modifier = Modifier.width(96.dp))
                     }
                 }
             }
@@ -270,7 +330,7 @@ private fun Disc(
                 SettingRow(
                     Icons.Tune, "Import settings",
                     listOfNotNull(
-                        "FLAC", tr(if (verify) "Verify" else "Read once (faster)"), tr("Quiet drive").takeIf { quiet },
+                        formatShort(), tr(if (verify) "Verify" else "Read once (faster)"), tr("Quiet drive").takeIf { quiet },
                         offset.takeIf { it != 0 }?.let { (if (it > 0) "+" else "") + it + " " + tr("offset") },
                     ).joinToString(" · "),
                     onClick = if (busy) null else onSettings,

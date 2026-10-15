@@ -128,7 +128,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
             }
         }
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp, containerColor = Color.Transparent, divider = {}) {
-            TABS.forEachIndexed { i, label -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) }) }
+            TABS.forEachIndexed { i, label -> Tab(selected = tab == i, onClick = { tab = i }, text = { FitText(label) }) }
         }
         if (!lib.hasPermission && tab != 3) {
             PermissionCard(nav)

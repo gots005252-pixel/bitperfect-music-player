@@ -83,6 +83,22 @@ object Ripper {
     var ejectWhenDone: Boolean
         get() = prefs?.getBoolean("rip_eject", false) ?: false
         set(v) { prefs?.edit()?.putBoolean("rip_eject", v)?.apply() }
+    /** 保存形式：flac / aac / mp3 / wav。 */
+    var format: String
+        get() = prefs?.getString("rip_format", "flac") ?: "flac"
+        set(v) { prefs?.edit()?.putString("rip_format", v)?.apply() }
+    /** FLAC の圧縮：0 速い / 1 標準 / 2 最高（どれも音は同じ）。 */
+    var flacLevel: Int
+        get() = prefs?.getInt("rip_flac_level", 1) ?: 1
+        set(v) { prefs?.edit()?.putInt("rip_flac_level", v)?.apply() }
+    /** AAC のビットレート（kbps）。 */
+    var aacKbps: Int
+        get() = prefs?.getInt("rip_aac_kbps", 256) ?: 256
+        set(v) { prefs?.edit()?.putInt("rip_aac_kbps", v)?.apply() }
+    /** MP3：「320」「256」「192」「128」＝固定ビットレート、「V0」「V2」＝可変ビットレート。 */
+    var mp3Mode: String
+        get() = prefs?.getString("rip_mp3", "320") ?: "320"
+        set(v) { prefs?.edit()?.putString("rip_mp3", v)?.apply() }
     private var prefs: android.content.SharedPreferences? = null
 
     /** 画面を開く前に設定だけ読みたいとき。 */
@@ -325,17 +341,37 @@ object Ripper {
             }
             add("MUSICBRAINZ_DISCID" to runCatching { MusicBrainz.discId(toc) }.getOrDefault(""))
         }
-        val flac = File(ctx.cacheDir, "rip_${t.number}.flac")
-        FlacEncoder(flac, tags = tags, picture = cover?.takeIf { embedCover }?.let { FlacEncoder.Picture("image/jpeg", it) }).use { enc ->
+        val fmt = format
+        val ext = when (fmt) { "aac" -> "m4a"; "mp3" -> "mp3"; "wav" -> "wav"; else -> "flac" }
+        val rt = RipTags(title, trackArtist, s.album, s.artist, t.number, audioTracks.size,
+            s.info?.discNumber ?: 0, s.info?.discTotal ?: 0, s.year, cover?.takeIf { embedCover }, tags)
+        val out = File(ctx.cacheDir, "rip_${t.number}.$ext")
+        // 形式ごとの書き手（どれも 16bit / 44.1kHz / ステレオの PCM を受け取る）
+        val write: (ByteArray, Int, Int) -> Unit
+        val finish: () -> Unit
+        when (fmt) {
+            "aac" -> { val e = AacEncoder(out, 44100, 2, aacKbps * 1000, rt); write = e::write; finish = e::close }
+            "mp3" -> {
+                val vbr = mp3Mode.startsWith("V")
+                val e = Mp3Encoder(out, 44100, 2, if (vbr) 0 else mp3Mode.toIntOrNull() ?: 320, if (vbr) mp3Mode.drop(1).toIntOrNull() ?: 0 else 0, rt)
+                write = e::write; finish = e::close
+            }
+            "wav" -> { val e = WavWriter(out).also { it.tags = rt }; write = e::write; finish = e::close }
+            else -> {
+                val e = FlacEncoder(out, tags = tags, picture = rt.cover?.let { FlacEncoder.Picture("image/jpeg", it) }, level = flacLevel)
+                write = { b, o, n -> e.write(b, o, n) }; finish = e::close
+            }
+        }
+        try {
             raw.inputStream().buffered(1 shl 20).use { inp ->
                 skipFully(inp, skip.toLong())
                 var left = t.sectors.toLong() * UsbCdDrive.SECTOR
                 val b = ByteArray(1 shl 16)
-                while (left > 0) { val n = inp.read(b, 0, minOf(b.size.toLong(), left).toInt()); if (n <= 0) break; enc.write(b, 0, n); left -= n }
+                while (left > 0) { val n = inp.read(b, 0, minOf(b.size.toLong(), left).toInt()); if (n <= 0) break; write(b, 0, n); left -= n }
             }
-        }
-        try { save(ctx, flac, s.artist, s.album,
-            if (nameWithArtist && trackArtist.isNotBlank()) "%02d %s - %s.flac".format(t.number, trackArtist, title) else "%02d %s.flac".format(t.number, title)) } finally { flac.delete() }
+        } finally { finish() }
+        val base = if (nameWithArtist && trackArtist.isNotBlank()) "%02d %s - %s".format(t.number, trackArtist, title) else "%02d %s".format(t.number, title)
+        try { save(ctx, out, s.artist, s.album, base, ext) } finally { out.delete() }
     }
 
     /** ディスクの範囲外（先頭より前・最後より後）は無音とし、範囲内だけ読む。 */
@@ -389,16 +425,17 @@ object Ripper {
 
     private fun safe(s: String) = s.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_").trim().trimEnd('.').ifEmpty { "Unknown" }.take(80)
 
-    /** 「Music/Tokan Player/アーティスト/アルバム/NN 曲名.flac」に保存し、ライブラリに載せる。 */
+    /** 「Music/Tokan Player/アーティスト/アルバム/NN 曲名.拡張子」に保存し、ライブラリに載せる。 */
     @android.annotation.SuppressLint("NewApi", "InlinedApi")
-    private fun save(ctx: Context, src: File, artist: String, album: String, fileName: String) {
+    private fun save(ctx: Context, src: File, artist: String, album: String, baseName: String, ext: String) {
+        val mime = when (ext) { "m4a" -> "audio/mp4"; "mp3" -> "audio/mpeg"; "wav" -> "audio/x-wav"; else -> "audio/flac" }
         val dir = listOf("Tokan Player", safe(artist.ifBlank { "Unknown artist" }), safe(album.ifBlank { "Unknown album" }))
-        val name = safe(fileName.removeSuffix(".flac")) + ".flac"
+        val name = safe(baseName) + "." + ext
         if (Build.VERSION.SDK_INT >= 29) {
             val cr = ctx.contentResolver
             val v = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, name)
-                put(MediaStore.Audio.Media.MIME_TYPE, "audio/flac")
+                put(MediaStore.Audio.Media.MIME_TYPE, mime)
                 put(MediaStore.Audio.Media.RELATIVE_PATH, (listOf(Environment.DIRECTORY_MUSIC) + dir).joinToString("/") + "/")
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
@@ -414,7 +451,7 @@ object Ripper {
             d.mkdirs()
             val f = File(d, name)
             src.copyTo(f, overwrite = true)
-            MediaScannerConnection.scanFile(ctx, arrayOf(f.absolutePath), arrayOf("audio/flac"), null)
+            MediaScannerConnection.scanFile(ctx, arrayOf(f.absolutePath), arrayOf(mime), null)
         }
     }
 

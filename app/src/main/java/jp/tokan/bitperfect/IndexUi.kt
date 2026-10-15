@@ -113,7 +113,7 @@ fun ScriptTabs(scripts: List<String>, selected: String, onSelect: (String) -> Un
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         scripts.forEach { sc ->
-            FilterChip(selected = selected == sc, onClick = { onSelect(sc) }, label = { Text(IndexedNames.label(sc)) })
+            FilterChip(selected = selected == sc, onClick = { onSelect(sc) }, label = { FitText(IndexedNames.label(sc)) })
         }
     }
 }
@@ -154,11 +154,11 @@ fun <T> IndexedList(idx: IndexedNames<T>, state: LazyListState, header: Int, con
                             else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            androidx.compose.material3.Text(
-                                label, fontSize = if (label.length > 3) 12.sp else 14.sp, textAlign = TextAlign.Center, maxLines = 1,
-                                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, color = fg,
+                            FitText(
+                                label, style = MaterialTheme.typography.bodyMedium.copy(fontSize = if (label.length > 3) 12.sp else 14.sp), textAlign = TextAlign.Center,
+                                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, color = fg, translate = false,
                             )
-                            if (sub.isNotEmpty()) androidx.compose.material3.Text(sub, fontSize = 10.sp, maxLines = 1, color = fg.copy(alpha = 0.7f))
+                            if (sub.isNotEmpty()) FitText(sub, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = fg.copy(alpha = 0.7f), translate = false)
                         }
                     }
                 }

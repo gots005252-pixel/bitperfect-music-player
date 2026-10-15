@@ -134,7 +134,7 @@ fun AddToPlaylistDialog(
         title = { Text(if (count > 1) I18n.f("Add {0} songs to playlist", count) else "Add to playlist") },
         text = {
             if (creating) {
-                OutlinedTextField(name, { name = it }, label = { Text("New playlist name") }, singleLine = true)
+                OutlinedTextField(name, { name = it }, label = { FitText("New playlist name") }, singleLine = true)
             } else {
                 LazyColumn {
                     item {

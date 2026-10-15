@@ -11,6 +11,9 @@
     <!-- バックグラウンド再生（通知付きの常駐） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- CD の取り込み・書き込みを、画面を消しても続ける（USB の CD ドライブを使う常駐処理） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- DLNA（同じ Wi-Fi 内のメディアサーバー）からの再生 -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -48,5 +51,9 @@
             android:name=".PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <service
+            android:name=".RipService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice|dataSync" />
     </application>
 </manifest>

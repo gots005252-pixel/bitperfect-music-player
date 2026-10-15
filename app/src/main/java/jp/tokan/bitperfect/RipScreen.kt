@@ -375,14 +375,32 @@ private fun Disc(
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (s.phase) {
                     RipState.Phase.RIPPING -> {
-                        LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
+                        val saving = s.step == "Saving"
+                        // 1 行目：いまの曲（何曲目・何をしているか・その曲の %）
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                listOf(I18n.f("Track {0}", s.current), tr(s.step), if (s.speed > 0) "%.1f×".format(s.speed) else "").filter { it.isNotEmpty() }.joinToString(" · "),
-                                Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                            FitText(
+                                if (saving) I18n.f("Saving files ({0} / {1})", s.saved, s.trackCount)
+                                else listOf(I18n.f("Track {0} / {1}", s.trackPos, s.trackCount), tr(s.step)).filter { it.isNotBlank() }.joinToString(" · "),
+                                Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, translate = false,
+                            )
+                            if (!saving) FitText("${(s.trackProgress * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium, translate = false)
+                        }
+                        if (!saving) LinearProgressIndicator(progress = { s.trackProgress }, modifier = Modifier.fillMaxWidth().height(3.dp))
+                        // 2 行目：全体（%・残り時間・速さ）
+                        LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth().height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FitText(
+                                listOfNotNull(
+                                    I18n.f("Overall {0}%", (s.progress * 100).toInt()),
+                                    if (s.etaSec >= 0 && !saving) I18n.f("about {0} left", etaText(s.etaSec)) else null,
+                                    if (s.speed > 0 && !saving) "%.1f×".format(s.speed) else null,
+                                    if (s.saved > 0 && !saving) I18n.f("{0} saved", s.saved) else null,
+                                ).joinToString(" · "),
+                                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, translate = false,
                             )
                             TextButton(onClick = { Ripper.cancel() }) { Text("Cancel") }
                         }
+                        FitText("Continues in the background — you can switch apps or turn the screen off.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     RipState.Phase.DONE -> {
                         val bad = s.results.count { it.value == RipResult.ERRORS || it.value == RipResult.FAILED }

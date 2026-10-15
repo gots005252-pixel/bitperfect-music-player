@@ -78,21 +78,12 @@ object Burner {
 
     private suspend fun connect(ctx: Context) {
         _state.value = BurnState(phase = BurnState.Phase.LOADING, step = "Looking for a CD drive…")
-        val devs = UsbCdDrive.candidates(ctx)
-        if (devs.isEmpty()) { closeDrive(); _state.value = BurnState(phase = BurnState.Phase.NO_DRIVE); return }
-        var opened = drive?.takeIf { d -> devs.any { it.deviceName == d.device.deviceName } }
-        if (opened == null) {
-            closeDrive()
-            for (d in devs) {
-                if (!UsbCdDrive.hasPermission(ctx, d)) {
-                    _state.value = BurnState(phase = BurnState.Phase.NEED_PERMISSION)
-                    if (!UsbCdDrive.requestPermission(ctx, d)) continue
-                }
-                opened = UsbCdDrive.open(ctx, d)
-                if (opened != null) break
-            }
+        val dr = when (val r = CdDriveHub.acquire(ctx) { _state.value = BurnState(phase = BurnState.Phase.NEED_PERMISSION) }) {
+            is CdDriveHub.Result.Ok -> r.drive
+            CdDriveHub.Result.NoDrive -> { drive = null; _state.value = BurnState(phase = BurnState.Phase.NO_DRIVE); return }
+            CdDriveHub.Result.Denied -> { _state.value = BurnState(phase = BurnState.Phase.NEED_PERMISSION); return }
+            CdDriveHub.Result.NotCd -> { _state.value = BurnState(phase = BurnState.Phase.NOT_CD_DRIVE); return }
         }
-        val dr = opened ?: run { _state.value = BurnState(phase = BurnState.Phase.NOT_CD_DRIVE); return }
         drive = dr
         val canWrite = dr.canWriteCdR()
         var waited = 0
@@ -133,7 +124,7 @@ object Burner {
         job?.cancel(); closeDrive(); _state.value = BurnState()
     }
 
-    private fun closeDrive() { runCatching { drive?.close() }; drive = null }
+    private fun closeDrive() { drive = null } // ドライブ自体は CdDriveHub が持つ
 
     // ---- 書き込み ----
 
@@ -142,6 +133,7 @@ object Burner {
         val dr = drive ?: return
         if (tracks.isEmpty()) return
         job = scope.launch {
+            RipService.start(app) // 画面を消しても・別のアプリに切り替えても止めない
             val files = ArrayList<File>()
             try {
                 // 1. 準備（デコード・変換）

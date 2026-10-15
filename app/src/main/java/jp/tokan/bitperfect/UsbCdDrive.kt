@@ -17,6 +17,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.withLock
 
 /** CD の 1 トラック（TOC の内容）。lba は開始セクタ、sectors は長さ。 */
 data class CdTrack(val number: Int, val lba: Int, val sectors: Int, val audio: Boolean) {
@@ -106,9 +107,19 @@ class UsbCdDrive private constructor(
             // OS のストレージ用ドライバが掴んでいても、切り離して使う（force = true）
             if (!conn.claimInterface(intf, true)) { conn.close(); return null }
             val drive = UsbCdDrive(conn, intf, epIn, epOut, d)
-            return try {
-                if (!drive.inquiry()) { drive.close(); null } else drive
-            } catch (e: Exception) { drive.close(); null }
+            // 接続直後・許可直後は OS のストレージ用ドライバがまだドライブとやり取りしていることがあり、
+            // 途中のデータが残っていると最初の命令が失敗する。通信を初期化し、少し待ってから何度か確かめる
+            var lastErr: Exception? = null
+            repeat(4) { attempt ->
+                try {
+                    drive.recover()
+                    Thread.sleep(if (attempt == 0) 300L else 700L)
+                    return if (drive.inquiry()) drive else { drive.close(); null }
+                } catch (e: Exception) { lastErr = e }
+            }
+            drive.close()
+            if (lastErr != null) android.util.Log.w("UsbCdDrive", "open failed", lastErr)
+            return null
         }
     }
 
@@ -129,16 +140,31 @@ class UsbCdDrive private constructor(
 
     /** ディスクが読める状態か。読めなければ理由を CdException で。 */
     fun testUnitReady() {
-        try {
-            command(ByteArray(6), 0, timeoutMs = 5000)
-        } catch (e: ScsiError) {
-            throw when (e.asc) {
-                0x3A -> CdException("No disc", CdException.Kind.NO_DISC)
-                0x04, 0x28, 0x29 -> CdException("Drive is getting ready", CdException.Kind.NOT_READY)
-                else -> CdException("Drive not ready (${e.describe()})", CdException.Kind.NOT_READY)
+        // ディスクを入れ替えた直後は「状態が変わった」（UNIT ATTENTION）が 1〜2 回返るので、すぐ聞き直す
+        repeat(3) {
+            try { command(ByteArray(6), 0, timeoutMs = 5000); return } catch (e: ScsiError) {
+                if (e.senseKey == 6) return@repeat
+                throw unitError(e)
             }
         }
+        try {
+            command(ByteArray(6), 0, timeoutMs = 5000)
+        } catch (e: ScsiError) { throw unitError(e) }
     }
+
+    private fun unitError(e: ScsiError): CdException = when (e.asc) {
+        0x3A -> CdException("No disc", CdException.Kind.NO_DISC)
+        0x04, 0x28, 0x29 -> CdException("Drive is getting ready", CdException.Kind.NOT_READY)
+        else -> CdException("Drive not ready (${e.describe()})", CdException.Kind.NOT_READY)
+    }
+
+    /** 通信の立て直し（Bulk-Only のリセットと停止解除。残っている応答も読み捨てる）。 */
+    fun recover() {
+        reset()
+        val junk = ByteArray(512)
+        repeat(4) { if (conn.bulkTransfer(epIn, junk, junk.size, 50) <= 0) return }
+    }
+
 
     /** READ TOC（形式 0）：トラックの開始位置と、音楽かデータか。 */
     fun readToc(): CdToc {
@@ -432,4 +458,48 @@ object CdText {
         }
         return titles to performers
     }
+}
+
+/**
+ * USB の CD ドライブを 1 つだけ開いて、取り込み（Ripper）と書き込み（Burner）で共有する。
+ * 画面を切り替えるたびに開き直すと、そのたびに OS のドライバと奪い合いになり失敗しやすいため、
+ * 一度開いたら抜かれるまで開いたままにする。
+ */
+object CdDriveHub {
+    sealed class Result {
+        class Ok(val drive: UsbCdDrive) : Result()
+        object NoDrive : Result()
+        object Denied : Result()
+        object NotCd : Result()
+    }
+
+    private var drive: UsbCdDrive? = null
+    private val mutex = kotlinx.coroutines.sync.Mutex()
+
+    /** ドライブを得る（必要なら使用許可を求めて開く）。[onAsking] は許可の確認を出す直前に呼ぶ。 */
+    suspend fun acquire(ctx: Context, onAsking: () -> Unit): Result = mutex.withLock {
+        run {
+            val devs = UsbCdDrive.candidates(ctx)
+            if (devs.isEmpty()) { closeHeld(); return Result.NoDrive }
+            drive?.let { d -> if (devs.any { it.deviceName == d.device.deviceName }) return Result.Ok(d) else closeHeld() }
+            var permitted = false
+            for (d in devs) {
+                if (!UsbCdDrive.hasPermission(ctx, d)) {
+                    onAsking()
+                    if (!UsbCdDrive.requestPermission(ctx, d)) continue
+                    // 許可した直後は OS 側の初期化と重なりやすいので少し待つ
+                    kotlinx.coroutines.delay(1000)
+                }
+                permitted = true
+                val opened = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { UsbCdDrive.open(ctx, d) }
+                if (opened != null) { drive = opened; return Result.Ok(opened) }
+            }
+            if (permitted) Result.NotCd else Result.Denied
+        }
+    }
+
+    /** 通信が切れたとき：閉じて、次は開き直す。 */
+    fun invalidate() { closeHeld() }
+
+    private fun closeHeld() { runCatching { drive?.close() }; drive = null }
 }

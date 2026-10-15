@@ -39,6 +39,11 @@ data class RipState(
     val progress: Float = 0f,      // 全体の進み具合 0〜1
     val speed: Float = 0f,         // 読み取り速度（等倍＝1）
     val step: String = "",         // "Reading" / "Verifying" / "Saving"
+    val trackPos: Int = 0,         // 何曲目か（1〜）
+    val trackCount: Int = 0,       // 取り込む曲数
+    val trackProgress: Float = 0f, // いまの曲の進み具合 0〜1
+    val etaSec: Int = -1,          // 残りのおおよその秒数（不明なら -1）
+    val saved: Int = 0,            // 保存まで終わった曲数
     val results: Map<Int, RipResult> = emptyMap(),
     val message: String? = null,
 ) {
@@ -120,22 +125,14 @@ object Ripper {
         val cur = _state.value
         if (cur.phase == RipState.Phase.RIPPING) return
         _state.value = RipState(phase = RipState.Phase.LOADING, step = "Looking for a CD drive…")
-        val devs = UsbCdDrive.candidates(ctx)
-        if (devs.isEmpty()) { closeDrive(); _state.value = RipState(phase = RipState.Phase.NO_DRIVE); return }
-        var opened: UsbCdDrive? = drive?.takeIf { d -> devs.any { it.deviceName == d.device.deviceName } }
-        if (opened == null) {
-            closeDrive()
-            for (d in devs) {
-                if (!UsbCdDrive.hasPermission(ctx, d)) {
-                    _state.value = RipState(phase = RipState.Phase.NEED_PERMISSION)
-                    if (!UsbCdDrive.requestPermission(ctx, d)) continue
-                    _state.value = RipState(phase = RipState.Phase.LOADING, step = "Looking for a CD drive…")
-                }
-                opened = UsbCdDrive.open(ctx, d)
-                if (opened != null) break
-            }
+        // ドライブは取り込み・書き込みで共有（一度開いたら抜かれるまで開いたまま）。
+        // 使用許可が出るまでは何も読まない（許可前に読みに行って失敗するのを防ぐ）
+        val dr = when (val r = CdDriveHub.acquire(ctx) { _state.value = RipState(phase = RipState.Phase.NEED_PERMISSION) }) {
+            is CdDriveHub.Result.Ok -> r.drive
+            CdDriveHub.Result.NoDrive -> { drive = null; _state.value = RipState(phase = RipState.Phase.NO_DRIVE); return }
+            CdDriveHub.Result.Denied -> { _state.value = RipState(phase = RipState.Phase.NEED_PERMISSION); return }
+            CdDriveHub.Result.NotCd -> { _state.value = RipState(phase = RipState.Phase.NOT_CD_DRIVE); return }
         }
-        val dr = opened ?: run { _state.value = RipState(phase = RipState.Phase.NOT_CD_DRIVE); return }
         drive = dr; device = dr.device
         _state.value = RipState(phase = RipState.Phase.LOADING, driveName = dr.name, step = "Reading the disc…")
         // ディスクが回り始めるまで待つ（最大 30 秒）
@@ -146,6 +143,7 @@ object Ripper {
                 if (waited >= 30000) { _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, message = e.message); return }
                 delay(1000); waited += 1000
             } catch (e: Exception) {
+                if (e is CdException && e.kind == CdException.Kind.DISCONNECTED) CdDriveHub.invalidate()
                 _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, message = e.message); return
             }
         }
@@ -203,7 +201,8 @@ object Ripper {
         job?.cancel(); closeDrive(); _state.value = RipState()
     }
 
-    private fun closeDrive() { runCatching { drive?.close() }; drive = null; device = null }
+    // ドライブ自体は CdDriveHub が持つ（ここでは手放すだけ。閉じない）
+    private fun closeDrive() { drive = null; device = null }
 
     // ---- 取り込み ----
 
@@ -215,15 +214,29 @@ object Ripper {
         val tracks = toc.tracks.filter { it.audio && it.number in s0.selected }
         if (tracks.isEmpty()) return
         job = scope.launch {
-            _state.update { it.copy(phase = RipState.Phase.RIPPING, results = emptyMap(), progress = 0f, message = null) }
+            _state.update { it.copy(phase = RipState.Phase.RIPPING, results = emptyMap(), progress = 0f, message = null, saved = 0, trackPos = 0, trackCount = tracks.size, etaSec = -1) }
+            RipService.start(app) // 画面を消しても・別のアプリに切り替えても止めない
             if (quiet) dr.setSpeed(8 * 176) else dr.setSpeed(0xFFFF) // 8 倍速 ＝ 静か
-            val totalSectors = tracks.sumOf { it.sectors }.toLong() * (if (verify) 2 else 1)
+            val passes = if (verify) 2 else 1
+            val totalSectors = tracks.sumOf { it.sectors }.toLong() * passes
             var doneSectors = 0L
+            var trackDone = 0L
+            var lastTrack = -1
             val t0 = System.nanoTime()
             fun advance(n: Int, step: String, track: Int) {
-                doneSectors += n
+                if (track != lastTrack) { lastTrack = track; trackDone = 0 }
+                doneSectors += n; trackDone += n
                 val sec = (System.nanoTime() - t0) / 1e9
-                _state.update { it.copy(progress = doneSectors.toFloat() / totalSectors, speed = if (sec > 0) (doneSectors / 75.0 / sec).toFloat() else 0f, step = step, current = track) }
+                val per = tracks.firstOrNull { it.number == track }?.sectors?.toLong()?.times(passes) ?: 1L
+                val rate = if (sec > 3) doneSectors / sec else 0.0 // セクタ／秒
+                _state.update {
+                    it.copy(
+                        progress = doneSectors.toFloat() / totalSectors, speed = if (sec > 0) (doneSectors / 75.0 / sec).toFloat() else 0f,
+                        step = step, current = track, trackPos = tracks.indexOfFirst { t -> t.number == track } + 1, trackCount = tracks.size,
+                        trackProgress = (trackDone.toFloat() / per).coerceAtMost(1f),
+                        etaSec = if (rate > 0) ((totalSectors - doneSectors) / rate).toInt() else -1,
+                    )
+                }
             }
             val s = _state.value
             val saving = ArrayList<kotlinx.coroutines.Deferred<Unit>>()
@@ -236,11 +249,11 @@ object Ripper {
                         val r = try { encodeAndSave(app, raw, skip, toc, t, s); readResult } catch (e: Exception) {
                             _state.update { it.copy(message = e.message) }; RipResult.FAILED
                         } finally { raw.delete() }
-                        _state.update { it.copy(results = it.results + (t.number to r)) }
+                        _state.update { it.copy(results = it.results + (t.number to r), saved = it.saved + 1) }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
                     _state.update { it.copy(message = e.message, results = it.results + (t.number to RipResult.FAILED)) }
-                    if (e is CdException && e.kind == CdException.Kind.DISCONNECTED) break
+                    if (e is CdException && e.kind == CdException.Kind.DISCONNECTED) { CdDriveHub.invalidate(); break }
                 }
             }
             if (saving.any { it.isActive }) _state.update { it.copy(step = "Saving", progress = 1f) }

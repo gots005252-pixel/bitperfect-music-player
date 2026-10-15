@@ -69,13 +69,18 @@ object CoverArt {
 
     private const val UA = "TokanPlayer/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
 
+    private val primaryCountry get() = if (I18n.lang == "ja") "jp" else "us"
+    private val otherCountry get() = if (I18n.lang == "ja") "us" else "jp"
+
+    /** 画面で選ぶとき用：各サービスの候補を交互に並べる（どこか 1 つに偏らない）。 */
     suspend fun search(album: String, artist: String): List<Candidate> = coroutineScope {
+        val a = CoverMatch.cleanTitle(album)
         val jobs = listOf(
-            async(Dispatchers.IO) { runCatching { apple(album, artist) }.getOrDefault(emptyList()) },
-            async(Dispatchers.IO) { runCatching { deezer(album, artist) }.getOrDefault(emptyList()) },
-            async(Dispatchers.IO) { runCatching { musicBrainz(album, artist) }.getOrDefault(emptyList()) },
+            async(Dispatchers.IO) { runCatching { apple("$artist $a", primaryCountry) }.getOrDefault(emptyList()) },
+            async(Dispatchers.IO) { runCatching { deezer(a, artist) + deezerLoose("$artist $a") }.getOrDefault(emptyList()) },
+            async(Dispatchers.IO) { runCatching { musicBrainz(a, artist) }.getOrDefault(emptyList()) },
+            async(Dispatchers.IO) { runCatching { apple("$artist $a", otherCountry) }.getOrDefault(emptyList()) },
         ).awaitAll()
-        // 各サービスの上位を交互に並べる（どこか 1 つに偏らない）
         val out = ArrayList<Candidate>()
         for (i in 0 until (jobs.maxOfOrNull { it.size } ?: 0)) jobs.forEach { l -> l.getOrNull(i)?.let { out += it } }
         out.distinctBy { it.fullUrl }
@@ -91,66 +96,69 @@ object CoverArt {
         }
     }
 
-    /** 比べるための形：全角半角・大文字小文字・記号・空白の違いをなくす。 */
-    private fun norm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC).lowercase()
-        .replace(Regex("[\\s\\p{P}\\p{S}]"), "")
-        .replace(Regex("(remaster(ed)?|deluxe|edition|盤|限定|初回)"), "")
-
-    /** 候補がアルバム名・アーティスト名にどれだけ合うか（0＝合わない）。 */
-    fun score(c: Candidate, album: String, artist: String): Int {
-        val ct = norm(c.title); val at = norm(album)
-        if (ct.isEmpty() || at.isEmpty()) return 0
-        var s = when { ct == at -> 4; ct.startsWith(at) || at.startsWith(ct) -> 2; ct.contains(at) || at.contains(ct) -> 1; else -> return 0 }
-        val ca = norm(c.artist); val aa = norm(artist)
-        if (aa.isNotEmpty()) s += when { ca == aa -> 3; ca.contains(aa) || aa.contains(ca) -> 2; else -> 0 }
-        return s
-    }
+    data class Match(val candidate: Candidate, val strong: Boolean)
 
     /**
-     * まとめて付けるとき用：一番合う候補を 1 つ（無ければ null）。
-     * 混み合わないよう 1 サービスずつ順に問い合わせ、十分に合う候補が見つかったらそこで止める。
+     * まとめて付けるとき用：一番合う候補（無ければ null）。strong=false は「要確認」。
+     * 探し方を少しずつ広げ、確かな候補が見つかった時点で止める：
+     *  1. Deezer（アルバム名＋アーティスト名、名前の統一ルールにある別表記でも）
+     *  2. Apple（日本のストア→もう一方）
+     *  3. Deezer（ふつうの言葉で）
+     *  4. Apple（そのアーティストの全アルバムから名前の近いもの）
+     *  5. MusicBrainz ＋ Cover Art Archive（画像があるものだけ）
      */
-    fun best(album: String, artist: String): Candidate? {
-        var top: Candidate? = null; var topScore = 0
-        val sources = listOf<Pair<String, () -> List<Candidate>>>(
-            "deezer" to { throttle("deezer", 250); deezer(album, artist) },
-            "apple" to { throttle("apple", 3100); apple(album, artist) },
-            "mb" to { throttle("mb", 1100); musicBrainz(album, artist) },
-        )
-        for ((_, f) in sources) {
-            val list = runCatching(f).getOrDefault(emptyList())
-            for (c in list) { val sc = score(c, album, artist); if (sc > topScore) { top = c; topScore = sc } }
-            if (topScore >= 6) break // アルバム名・アーティスト名とも一致
+    fun best(album: String, artist: String, rules: Map<String, String>): Match? {
+        val a = CoverMatch.cleanTitle(album)
+        val names = (listOf(artist) + rules.filterValues { it == artist }.keys.take(2)).filter { it.isNotBlank() }.ifEmpty { listOf("") }
+        var top: Candidate? = null; var topLevel = CoverMatch.Level.NONE; var topScore = 0.0
+        fun consider(list: List<Candidate>): Boolean {
+            for (c in list) {
+                val (lv, sc) = CoverMatch.level(c.title, c.artist, album, artist, rules)
+                if (lv > topLevel || (lv == topLevel && lv != CoverMatch.Level.NONE && sc > topScore)) { top = c; topLevel = lv; topScore = sc }
+            }
+            return topLevel == CoverMatch.Level.STRONG
         }
-        // アーティスト名が分かっているときは、アーティストも合うものだけ（「Best」など同名の別の盤を避ける）
-        return top?.takeIf { if (artist.isNotBlank()) topScore >= 5 else topScore >= 2 }
+        val steps = ArrayList<() -> List<Candidate>>()
+        names.forEach { n -> steps += { throttle("deezer", 250); deezer(a, n) } }
+        steps += { throttle("apple", 3100); apple("${names.first()} $a".trim(), primaryCountry) }
+        steps += { throttle("apple", 3100); apple("${names.first()} $a".trim(), otherCountry) }
+        steps += { throttle("deezer", 250); deezerLoose(a) }
+        if (artist.isNotBlank()) steps += { throttle("apple", 3100); appleArtistAlbums(artist, primaryCountry) }
+        steps += { throttle("mb", 1100); musicBrainz(a, artist).filter { c -> throttle("caa", 300); runCatching { headOk(c.thumbUrl) }.getOrDefault(false) } }
+        for (step in steps) if (consider(runCatching(step).getOrDefault(emptyList()))) break
+        return top?.let { if (topLevel == CoverMatch.Level.NONE) null else Match(it, topLevel == CoverMatch.Level.STRONG) }
     }
 
-    private fun apple(album: String, artist: String): List<Candidate> {
-        val country = if (I18n.lang == "ja") "jp" else "us"
-        val q = enc("$artist $album".trim())
-        val j = json("https://itunes.apple.com/search?term=$q&entity=album&limit=8&country=$country") ?: return emptyList()
+    private fun appleList(url: String): List<Candidate> {
+        val j = json(url) ?: return emptyList()
         val r = j.optJSONArray("results") ?: return emptyList()
         return (0 until r.length()).map { r.getJSONObject(it) }.mapNotNull { o ->
-            val a = o.optString("artworkUrl100").ifEmpty { return@mapNotNull null }
+            val art = o.optString("artworkUrl100").ifEmpty { return@mapNotNull null }
             Candidate("Apple", o.optString("collectionName"), o.optString("artistName"),
-                a.replace("100x100bb", "300x300bb"), a.replace("100x100bb", "1000x1000bb"))
+                art.replace("100x100bb", "300x300bb"), art.replace("100x100bb", "1000x1000bb"))
         }
     }
 
-    private fun deezer(album: String, artist: String): List<Candidate> {
-        val q = enc(if (artist.isNotBlank()) "artist:\"$artist\" album:\"$album\"" else album)
-        val j = json("https://api.deezer.com/search/album?q=$q&limit=8") ?: return emptyList()
+    private fun apple(term: String, country: String) =
+        appleList("https://itunes.apple.com/search?term=${enc(term)}&entity=album&limit=10&country=$country")
+
+    /** そのアーティストのアルバム（最大 200）。 */
+    private fun appleArtistAlbums(artist: String, country: String) =
+        appleList("https://itunes.apple.com/search?term=${enc(artist)}&entity=album&attribute=artistTerm&limit=200&country=$country")
+
+    private fun deezerList(q: String): List<Candidate> {
+        val j = json("https://api.deezer.com/search/album?q=${enc(q)}&limit=10") ?: return emptyList()
         val r = j.optJSONArray("data") ?: return emptyList()
-        val list = (0 until r.length()).map { r.getJSONObject(it) }
-        // 条件が厳しすぎて見つからなければ、ふつうの言葉で探し直す
-        val l2 = if (list.isEmpty() && artist.isNotBlank()) json("https://api.deezer.com/search/album?q=${enc("$artist $album")}&limit=8")
-            ?.optJSONArray("data")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } } ?: emptyList() else list
-        return l2.mapNotNull { o ->
+        return (0 until r.length()).map { r.getJSONObject(it) }.mapNotNull { o ->
             val xl = o.optString("cover_xl").ifEmpty { return@mapNotNull null }
             Candidate("Deezer", o.optString("title"), o.optJSONObject("artist")?.optString("name").orEmpty(), o.optString("cover_medium").ifEmpty { xl }, xl)
         }
     }
+
+    private fun deezer(album: String, artist: String): List<Candidate> =
+        if (artist.isBlank()) deezerList(album) else deezerList("artist:\"${artist.replace("\"", "")}\" album:\"${album.replace("\"", "")}\"")
+
+    private fun deezerLoose(q: String) = deezerList(q)
 
     private fun musicBrainz(album: String, artist: String): List<Candidate> {
         fun esc(s: String) = s.replace("\"", "")
@@ -165,6 +173,12 @@ object CoverArt {
             Candidate("MusicBrainz", o.optString("title"), who,
                 "https://coverartarchive.org/release/$id/front-250", "https://coverartarchive.org/release/$id/front-1200")
         }
+    }
+
+    /** 画像があるか（中身は読まない）。 */
+    private fun headOk(url: String): Boolean {
+        val c = open(url)
+        return try { c.requestMethod = "HEAD"; c.responseCode == 200 } finally { c.disconnect() }
     }
 
     /** 画像のバイト列。見つからなければ null。 */
@@ -233,12 +247,30 @@ fun CoverScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> Unit) {
     var picked by remember { mutableStateOf<CoverArt.Candidate?>(null) }
     val broken = remember { mutableStateListOf<String>() } // 画像を読めなかった候補
     val saver = rememberTagSaver(lvm) { r -> Library.forgetArt(); notify(resultMessageCover(r)); if (r.failed.isEmpty()) nav.back() }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    // 端末の画像（Google や Amazon の画像検索でブラウザから保存したものなど）を使う。写真の選択画面なので権限は要らない
+    val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            val img = withContext(Dispatchers.IO) { runCatching { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let(CoverArt::prepare) }.getOrNull() }
+            if (img == null) notify(tr("Couldn’t read the image")) else saver.start(tracks.map { it to TagChange(cover = img) })
+        }
+    }
+    fun openWeb(url: String) = runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
 
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav)
         Text("Get cover art", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(I18n.f("The chosen image is embedded in {0}.", countLabel(tracks.size, "song")), Modifier.padding(horizontal = 20.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // 見つからないとき：ブラウザで Google・Amazon の画像を探して保存し、「端末の画像」で選ぶ
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            val q = java.net.URLEncoder.encode("$artist $album".trim(), "UTF-8")
+            androidx.compose.material3.TextButton(onClick = { openWeb("https://www.google.com/search?tbm=isch&q=$q") }, Modifier.weight(1f)) { FitText("Google Images") }
+            androidx.compose.material3.TextButton(onClick = { openWeb((if (I18n.lang == "ja") "https://www.amazon.co.jp" else "https://www.amazon.com") + "/s?i=popular&k=$q") }, Modifier.weight(1f)) { FitText("Amazon") }
+            androidx.compose.material3.TextButton(enabled = tracks.isNotEmpty() && !saver.busy, onClick = {
+                pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }, modifier = Modifier.weight(1f)) { FitText("Image on phone") }
+        }
         Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(album, { album = it }, Modifier.weight(1f), label = { FitText("Album") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { query = album.trim() to artist.trim() }))
@@ -301,6 +333,7 @@ private class BatchItem(val key: String, val album: String, val artist: String, 
     var candidate by mutableStateOf<CoverArt.Candidate?>(null)
     var state by mutableStateOf(0) // 0 未検索・1 検索中・2 見つかった・3 見つからない
     var on by mutableStateOf(true)
+    var weak by mutableStateOf(false) // 確かでない一致（最初はチェックを外す）
 }
 
 /**
@@ -317,6 +350,7 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
     var checked by remember { mutableStateOf(0 to 0) } // 画像の有無を調べた数
     var noName by remember { mutableStateOf(0) }
     var searching by remember { mutableStateOf(false) }
+    val rules = remember { NameRules.load(ctx) }
     val saver = rememberTagSaver(lvm) { r -> Library.forgetArt(); notify(I18n.f("Cover art updated for {0}", countLabel(r.ok, "song")) + if (r.failed.isEmpty()) "" else " / " + I18n.f("{0} failed", r.failed.size)) }
 
     // 対象のアルバムを決める（画像の有無は端末のサムネイルで判断）
@@ -378,11 +412,11 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
                         androidx.compose.material3.Text(it0.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         androidx.compose.material3.Text(when (it0.state) {
                             1 -> tr("Searching…")
-                            2 -> it0.candidate!!.let { c -> "${c.source}: ${c.title} / ${c.artist}" }
+                            2 -> it0.candidate!!.let { c -> (if (it0.weak) tr("Check:") + " " else "") + "${c.source}: ${c.title} / ${c.artist}" }
                             3 -> tr("Not found — tap to search yourself")
                             else -> ""
                         }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
-                            color = if (it0.state == 3) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                            color = if (it0.state == 3) MaterialTheme.colorScheme.error else if (it0.weak) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -400,8 +434,9 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
                                 if (!searching) break
                                 if (it0.state == 2) continue
                                 it0.state = 1
-                                val c = withContext(Dispatchers.IO) { runCatching { CoverArt.best(it0.album, it0.artist) }.getOrNull() }
-                                it0.candidate = c; it0.state = if (c != null) 2 else 3
+                                val m = withContext(Dispatchers.IO) { runCatching { CoverArt.best(it0.album, it0.artist, rules) }.getOrNull() }
+                                it0.candidate = m?.candidate; it0.weak = m?.strong == false; it0.on = m?.strong == true
+                                it0.state = if (m != null) 2 else 3
                             }
                             searching = false
                         }

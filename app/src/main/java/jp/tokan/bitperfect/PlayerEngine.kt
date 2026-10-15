@@ -112,6 +112,7 @@ class PlayerEngine private constructor(private val app: Application) {
     private var finishedUri: Uri? = null
     private var renderer: DlnaRenderer? = null      // 送り先のアンプ（null = このスマホ）
     private val castIo = Dispatchers.IO.limitedParallelism(1) // アンプへの命令は順番どおりに
+    private var castRetryPcm: android.net.Uri? = null    // 元のファイルで始まらなかった曲：WAV で送り直す
     private var castPcm = false                    // アンプ非対応の形式をデコードして WAV で送っている（シークは送り直し）
     private var castBaseMs = 0L                    // WAV で途中から送ったときの開始位置
     private var castNoSeek: DlnaRenderer? = null    // シークを受け付けないアンプ（途中からの再生は WAV で送る）          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
@@ -748,7 +749,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 // アンプが受け付ける形式の表記に合わせる（古い機器は表記違いを拒否する）
                 val sinks = runCatching { Renderers.sinkProtocols(r) }.getOrDefault(emptyList())
                 // シーク非対応のアンプで途中から始めるときは、その位置からデコードした WAV で送る
-                val forcePcm = startMs > 0 && castNoSeek?.avTransport == r.avTransport
+                val forcePcm = (startMs > 0 && castNoSeek?.avTransport == r.avTransport) || castRetryPcm == track.uri
                 var f = if (forcePcm) null else Renderers.chooseFormat(sinks, m)
                 var pcm = false
                 if (f == null) {
@@ -815,6 +816,13 @@ class PlayerEngine private constructor(private val app: Application) {
                 if (!sawPlaying && ts != "PLAYING") {
                     waited++
                     if (waited == 3 && ts == "STOPPED") withContext(castIo) { runCatching { Renderers.play(r) } }
+                    // 元のファイルで始まらない：一度だけ、スマホでデコードした WAV で送り直す（多くのアンプが確実に再生できる形式）
+                    if (waited == 6 && !castPcm && castRetryPcm != track.uri) {
+                        addMessage("${r.name} did not start with the original file (state: $ts). Resending as decoded WAV.")
+                        castRetryPcm = track.uri
+                        playIndex(_state.value.index, startMs)
+                        return@launch
+                    }
                     if (waited == 10) {
                         addMessage("${r.name} did not start playing (state: $ts). If the log has no “Amp requested” line, the amp never fetched the file.", banner = true)
                         _state.update { it.copy(playState = PlayState.PAUSED) }

@@ -156,7 +156,11 @@ object LocalServer {
         val afd = try { appCtx.contentResolver.openAssetFileDescriptor(e.uri, "r") } catch (x: Exception) { log("→ cannot open file: ${x.message}"); null }
             ?: return status(out, "404 Not Found")
         afd.use {
-            val total = if (afd.length >= 0) afd.length else afd.parcelFileDescriptor.statSize
+            val fileTotal = if (afd.length >= 0) afd.length else afd.parcelFileDescriptor.statSize
+            // FLAC：大きなジャケット画像や余白（PADDING）の付いたファイルで止まるアンプがあるため、
+            // 曲情報（STREAMINFO・VORBIS_COMMENT）だけを残した頭に差し替えて送る（音のデータはそのまま）
+            val flacHead: Pair<ByteArray, Long>? = if (e.mime.contains("flac", true)) runCatching { slimFlacHeader(afd) }.getOrNull() else null
+            val total = if (flacHead != null) flacHead.first.size + (fileTotal - flacHead.second) else fileTotal
             val range = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter('=')?.trim()
             var start = 0L; var end = total - 1
             if (range != null && total > 0) {
@@ -178,10 +182,21 @@ object LocalServer {
             out.write(head.toString().toByteArray())
             log("→ ${if (range != null && total > 0) "206" else "200"} ${e.mime}, ${if (len >= 0) "$len bytes" else "unknown length"}")
             if (method == "HEAD") return out.flush()
+            var left0 = if (len >= 0) len else Long.MAX_VALUE
+            var fileStart = start
+            if (flacHead != null) {
+                // 仮想ファイル：[差し替えた頭][元ファイルの音声部分]
+                val h = flacHead.first
+                if (start < h.size) {
+                    val n = minOf((h.size - start), left0).toInt()
+                    out.write(h, start.toInt(), n); left0 -= n
+                    fileStart = flacHead.second
+                } else fileStart = flacHead.second + (start - h.size)
+            }
             FileInputStream(afd.fileDescriptor).use { fis ->
-                fis.channel.position(afd.startOffset + start)
+                fis.channel.position(afd.startOffset + fileStart)
                 val buf = ByteArray(64 * 1024)
-                var left = if (len >= 0) len else Long.MAX_VALUE
+                var left = left0
                 while (left > 0) {
                     val n = fis.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                     if (n <= 0) break
@@ -189,6 +204,41 @@ object LocalServer {
                 }
             }
             out.flush()
+        }
+    }
+
+    /**
+     * FLAC の頭（"fLaC" とメタデータ）を、STREAMINFO と VORBIS_COMMENT（64KB 未満）だけに作り直す。
+     * 戻り値：(新しい頭, 元ファイルでの音声データの開始位置)。FLAC でなければ例外。
+     */
+    private fun slimFlacHeader(afd: android.content.res.AssetFileDescriptor): Pair<ByteArray, Long> {
+        FileInputStream(afd.fileDescriptor).use { fis ->
+            val ch = fis.channel
+            ch.position(afd.startOffset)
+            val inp = java.io.DataInputStream(java.io.BufferedInputStream(fis, 1 shl 16))
+            val magic = ByteArray(4); inp.readFully(magic)
+            if (String(magic, Charsets.US_ASCII) != "fLaC") throw IOException("not FLAC")
+            val keep = ArrayList<Pair<Int, ByteArray>>()
+            var pos = 4L
+            while (true) {
+                val h = inp.readInt()
+                val last = h ushr 31 == 1
+                val type = (h ushr 24) and 0x7F
+                val len = h and 0xFFFFFF
+                pos += 4 + len
+                if (type == 0 || (type == 4 && len < 65536)) { val b = ByteArray(len); inp.readFully(b); keep += type to b }
+                else { var n = len.toLong(); while (n > 0) { val k = inp.skip(n); if (k <= 0) throw IOException("bad FLAC"); n -= k } }
+                if (last) break
+                if (pos > 64L * 1024 * 1024) throw IOException("bad FLAC")
+            }
+            if (keep.none { it.first == 0 }) throw IOException("no STREAMINFO")
+            val o = java.io.ByteArrayOutputStream()
+            o.write(magic)
+            keep.sortedBy { it.first }.forEachIndexed { i, (type, b) ->
+                val lastFlag = if (i == keep.lastIndex) 0x80 else 0
+                o.write(lastFlag or type); o.write(b.size shr 16); o.write(b.size shr 8); o.write(b.size); o.write(b)
+            }
+            return o.toByteArray() to pos
         }
     }
 

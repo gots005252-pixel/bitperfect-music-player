@@ -13,9 +13,16 @@ android {
         // Android 8.0 以上で動く。DAC 直結（BIT_PERFECT）は Android 14 以上でのみ有効（実行時に分岐）
         minSdk = 26
         targetSdk = 37
-        versionCode = 70
+        versionCode = 71
         versionName = "1.1"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") } // 古い 32bit 機・Chromebook にも入るように
+        // 起動時の広告（AdMob）。自分の ID は GitHub のリポジトリ変数 ADMOB_APP_ID・ADMOB_OPEN_AD_UNIT に入れる。
+        // 無ければ Google のテスト用 ID（テスト広告が出るだけで収益は発生しない）
+        val admobApp = System.getenv("ADMOB_APP_ID")?.takeIf { it.isNotBlank() } ?: "ca-app-pub-3940256099942544~3347511713"
+        val admobUnit = System.getenv("ADMOB_OPEN_AD_UNIT")?.takeIf { it.isNotBlank() } ?: "ca-app-pub-3940256099942544/9257395921"
+        manifestPlaceholders["admobAppId"] = admobApp
+        buildConfigField("String", "ADMOB_OPEN_AD_UNIT", "\"$admobUnit\"")
+        buildConfigField("boolean", "ADMOB_TEST", (admobApp.startsWith("ca-app-pub-3940256099942544")).toString())
     }
 
     // CI でビルドのたびに署名鍵が変わると上書きインストールできないため、固定鍵を使う（個人検証用）
@@ -49,7 +56,7 @@ android {
     }
     buildFeatures {
         compose = true
-        buildConfig = false
+        buildConfig = true
     }
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json")
@@ -73,4 +80,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
     // MP3 エンコーダー（LAME の Java 移植、LGPL-2.1）。CD 取り込みで MP3 を選んだときだけ使う
     implementation("de.sciss:jump3r:1.0.5")
+    // 起動時の広告（Google AdMob のアプリ起動広告）
+    implementation("com.google.android.gms:play-services-ads:25.5.0")
 }

@@ -168,6 +168,21 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         applyVolume()
         Loudness.deleteOldStore(ctx)
+        // 再生の記録：5 秒ごとに前回の再生（キュー・曲・位置）を覚え、同じ曲を 30 秒以上聴いたら再生回数を 1 増やす
+        scope.launch {
+            var lastUri: Uri? = null; var heard = 0; var counted = false
+            while (true) {
+                delay(5000)
+                val st = _state.value
+                val cur = st.current ?: continue
+                if (st.playState == PlayState.PLAYING || st.playState == PlayState.PAUSED) runCatching { PlayHistory.saveLast(ctx, st.queue, st.index, st.positionMs) }
+                if (cur.uri != lastUri) { lastUri = cur.uri; heard = 0; counted = false }
+                if (st.playState == PlayState.PLAYING && !cur.podcast && !cur.live) {
+                    heard += 5
+                    if (!counted && heard >= 30) { counted = true; runCatching { PlayHistory.count(ctx, cur.uri) } }
+                }
+            }
+        }
         I18n.init(ctx)
         Podcasts.init(ctx)
         Radio.init(ctx)
@@ -354,8 +369,17 @@ class PlayerEngine private constructor(private val app: Application) {
         }
     }
 
+    /** 前回の続きを再生する（起動時）。すでに再生中・キューがあるときは何もしない。 */
+    fun resumeLast(): Boolean {
+        if (_state.value.queue.isNotEmpty() || _state.value.playState != PlayState.IDLE) return false
+        val (q, i, pos) = PlayHistory.loadLast(ctx) ?: return false
+        playList(q, i, false, pos)
+        return true
+    }
+
     fun pause() {
         if (_state.value.playState != PlayState.PLAYING) return
+        _state.value.let { s -> runCatching { PlayHistory.saveLast(ctx, s.queue, s.index, s.positionMs) } }
         renderer?.let { r -> scope.launch(castIo) { runCatching { Renderers.pause(r) } } } ?: player.pause()
         _state.value.let { s -> s.current?.takeIf { it.podcast }?.let { Podcasts.savePosition(it.uri.toString(), s.positionMs) } }
         _state.update { it.copy(playState = PlayState.PAUSED) }

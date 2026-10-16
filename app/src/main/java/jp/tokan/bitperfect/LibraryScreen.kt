@@ -82,6 +82,7 @@ sealed interface Route {
     data object ArtistUnifyR : Route  // アーティスト名の統一
     data object CoverR : Route        // ジャケット画像をネットから（対象は TagSession）
     data object CoverBatchR : Route   // 保存済みの曲にジャケット画像をまとめて付ける
+    data class SmartR(val kind: String) : Route // 自動のプレイリスト（編集・CD 書き込み不可）
 }
 
 /** Top-level sections (bottom navigation). */
@@ -138,7 +139,7 @@ private fun tabLabel(i: Int): String {
 /** Music home: songs / albums / artists / playlists on this device. */
 @Composable
 fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
-    var tab by rememberSaveable { mutableStateOf(1) }
+    var tab by rememberSaveable { mutableStateOf(2) } // 最初はアーティストの一覧
     // Scroll position per tab (kept when returning from details or switching tabs)
     val songsState = rememberLazyListState()
     val albumsState = rememberLazyListState()
@@ -213,6 +214,15 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 item {
                     ListRow(lead = { IconBox(Icons.Add, accent = true) }, title = "New playlist", sub = "You can also use a song’s ⋮ → Add to playlist") { newPlaylist = true }
                 }
+                // 自動のプレイリスト（編集・CD 書き込みはできない）
+                item { Text("Automatic", Modifier.padding(start = 20.dp, top = 12.dp, bottom = 2.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
+                items(SmartLists.kinds, key = { "smart:$it" }) { k ->
+                    ListRow(lead = { IconBox(when (k) { "ranking" -> Icons.Queue; "shuffle" -> Icons.Shuffle; "recent" -> Icons.Album; "season" -> Icons.Globe; else -> Icons.Radio }, accent = true) },
+                        title = tr(SmartLists.title(k)), sub = tr(when (k) { "ranking" -> "By how often you play"; "shuffle" -> "Every song in random order"; "recent" -> "Newest release years first"; "season" -> "Matches today’s season and weather"; else -> "Matches today’s news" })) {
+                        nav.go(Route.SmartR(k))
+                    }
+                }
+                if (lib.playlists.isNotEmpty()) item { Text("Your playlists", Modifier.padding(start = 20.dp, top = 12.dp, bottom = 2.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
                 items(lib.playlists, key = { it.id }) { p ->
                     ListRow(lead = { IconBox(Icons.Queue) }, title = p.name, sub = countLabel(p.uris.size, "song")) { nav.go(Route.PlaylistR(p.id)) }
                 }
@@ -273,7 +283,7 @@ fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, accent: Boole
 }
 
 @Composable
-private fun PlayShuffleRow(label: String, tracks: List<Track>, nav: LibNav) {
+internal fun PlayShuffleRow(label: String, tracks: List<Track>, nav: LibNav) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FitText(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, translate = false)
         // 絵記号だけのボタン：ループ（押すたびに 切→全曲→1曲）・シャッフル・再生

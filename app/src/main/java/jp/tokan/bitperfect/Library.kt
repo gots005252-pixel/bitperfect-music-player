@@ -38,6 +38,8 @@ data class Track(
     val bitrate: Int = 0,                 // ビットレート（bps、分からなければ 0）
     val bits: Int = 0,                    // 量子化ビット数（分からなければ 0）
     val sampleRate: Int = 0,              // 標本化周波数（Hz、分からなければ 0）
+    val genre: String? = null,            // ジャンル（Android 11 から）
+    val added: Long = 0,                  // 端末に入った日時（秒）
 ) {
     val isRemote: Boolean get() = uri.scheme == "http" || uri.scheme == "https"
     val displayTitle: String get() = title ?: fileName.substringBeforeLast('.')
@@ -88,7 +90,8 @@ object Library {
             MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.YEAR,
             MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE,
         ) + (if (android.os.Build.VERSION.SDK_INT >= 30) arrayOf("bitrate") else emptyArray()) +
-            (if (android.os.Build.VERSION.SDK_INT >= 34) arrayOf("bits_per_sample", "samplerate") else emptyArray())
+            (if (android.os.Build.VERSION.SDK_INT >= 34) arrayOf("bits_per_sample", "samplerate") else emptyArray()) +
+            arrayOf(MediaStore.Audio.Media.DATE_ADDED) + (if (android.os.Build.VERSION.SDK_INT >= 30) arrayOf("genre") else emptyArray())
         val out = ArrayList<Track>()
         // 機種によって無い列があれば、無しで読み直す（一覧が出なくなるのを防ぐ）
         val cursor = try { ctx.contentResolver.query(base, cols, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null) }
@@ -114,6 +117,8 @@ object Library {
                     folder = c.getString(9) ?: "",
                     durationMs = dur,
                     bitrate = br.toInt(), bits = col("bits_per_sample").toInt(), sampleRate = col("samplerate").toInt(),
+                    genre = c.getColumnIndex("genre").takeIf { it >= 0 }?.let { clean(c.getString(it)) },
+                    added = col(MediaStore.Audio.Media.DATE_ADDED),
                 )
             }
         }

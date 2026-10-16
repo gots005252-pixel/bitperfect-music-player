@@ -64,6 +64,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // 起動時に 1 回だけ広告。閉じたら（出せなかったときも）前回の続きから自動で再生する
+        if (savedInstanceState == null) AdGate.showOnce(this) { player.resumeLast() }
     }
 }
 
@@ -232,6 +234,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     Route.ArtistUnifyR -> ArtistUnifyScreen(lib, lvm, nav, pvm::notify)
                     Route.CoverR -> CoverScreen(lvm, nav, pvm::notify)
                     Route.CoverBatchR -> CoverBatchScreen(lib, lvm, nav, pvm::notify)
+                    is Route.SmartR -> SmartListScreen(r.kind, lib, nav)
                 } }
             }
         }

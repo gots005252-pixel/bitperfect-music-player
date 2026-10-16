@@ -20,6 +20,9 @@ jobs:
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - name: Lint (API level check for old Android versions)
+        env:
+          ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID }}
+          ADMOB_OPEN_AD_UNIT: ${{ vars.ADMOB_OPEN_AD_UNIT }}
         run: |
           chmod +x gradlew
           set -o pipefail
@@ -32,6 +35,9 @@ jobs:
           done
           f=$(ls app/build/reports/lint-results-release.txt 2>/dev/null) && head -80 "$f" | while IFS= read -r line; do echo "::error::${line//%/%25}"; done || true
       - name: Build release APK (R8 minified)
+        env:
+          ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID }}
+          ADMOB_OPEN_AD_UNIT: ${{ vars.ADMOB_OPEN_AD_UNIT }}
         run: |
           chmod +x gradlew
           set -o pipefail

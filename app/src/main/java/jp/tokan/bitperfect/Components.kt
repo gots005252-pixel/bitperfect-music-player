@@ -52,7 +52,9 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AlbumArt(albumId: Long, modifier: Modifier, corner: Dp = 8.dp, bitmap: Bitmap? = null, artUrl: String? = null, track: android.net.Uri? = null) {
     val ctx = LocalContext.current
-    val thumb by produceState<Bitmap?>(bitmap, albumId, bitmap, artUrl, Library.artGen) {
+    // 読み込み済みならすぐ表示（スクロールで戻ったときに一瞬消えない）
+    val thumb by produceState(bitmap ?: if (artUrl == null) Library.peekArt(albumId, track, 320) else null, albumId, bitmap, artUrl, Library.artGen) {
+        if (value != null && bitmap == null && artUrl == null && Library.peekArt(albumId, track, 320) === value) return@produceState
         value = bitmap ?: withContext(Dispatchers.IO) {
             if (artUrl != null) Library.remoteArt(artUrl) else Library.albumArt(ctx, albumId, track, 320)
         }

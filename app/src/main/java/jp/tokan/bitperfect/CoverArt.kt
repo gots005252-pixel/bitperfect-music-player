@@ -130,7 +130,7 @@ object CoverArt {
 
     // 問い合わせの間隔（Apple は 1 分に 20 回ほど、MusicBrainz は 1 秒に 1 回まで）
     private val lastCall = HashMap<String, Long>()
-    private fun throttle(key: String, gapMs: Long) {
+    internal fun throttle(key: String, gapMs: Long) {
         synchronized(lastCall) {
             val wait = (lastCall[key] ?: 0L) + gapMs - System.currentTimeMillis()
             if (wait > 0) Thread.sleep(wait)
@@ -246,6 +246,10 @@ object CoverArt {
 
     /** MusicBrainz に登録されている、そのアーティストの別名（ローマ字・漢字・カナなど）。同じ人に限る。一度調べたら覚えておく。 */
     private val aliasCache = HashMap<String, List<String>>()
+    private val mbids = HashMap<String, String>()
+
+    /** MusicBrainz のアーティスト ID（同じ人と確かめられた場合だけ）。 */
+    fun mbid(artist: String): String? { aliases(artist); return synchronized(aliasCache) { mbids[artist] } }
     fun aliases(artist: String): List<String> {
         synchronized(aliasCache) { aliasCache[artist]?.let { return it } }
         throttle("mb", 1100)
@@ -259,7 +263,11 @@ object CoverArt {
             val sort = a.optString("sort-name").split(",").map { it.trim() }.reversed().joinToString(" ")
             val all = listOf(a.optString("name"), a.optString("sort-name"), sort) + al
             // 検索した名前がこのアーティストの名前か別名にある場合だけ（同名の別人を避けるため、最初の 1 人だけ）
-            if (all.any { CoverMatch.artistOk(it, listOf(artist)) && CoverMatch.artistOk(artist, listOf(it)) }) { out += all.filter { it.isNotBlank() }; break }
+            if (all.any { CoverMatch.artistOk(it, listOf(artist)) && CoverMatch.artistOk(artist, listOf(it)) }) {
+                out += all.filter { it.isNotBlank() }
+                synchronized(aliasCache) { mbids[artist] = a.optString("id") }
+                break
+            }
         }
         val r = out.distinct()
         synchronized(aliasCache) { aliasCache[artist] = r }
@@ -469,7 +477,7 @@ object CoverArt {
         }
     }
 
-    private fun json(url: String): JSONObject? {
+    internal fun json(url: String): JSONObject? {
         val c = open(url)
         return try { if (c.responseCode == 200) JSONObject(c.inputStream.bufferedReader().readText()) else null } finally { c.disconnect() }
     }

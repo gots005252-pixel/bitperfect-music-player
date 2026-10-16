@@ -192,13 +192,17 @@ object Library {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })?.also { embCache.put(k, it) }
     }
 
+    /** すでに読み込んである画像（すぐ表示できるもの）。 */
+    fun peekArt(albumId: Long, track: Uri?, px: Int): Bitmap? =
+        (if (track != null && albumId in changedAlbums) embCache.get("$px:$track") else null) ?: thumbCache.get(albumId) ?: track?.let { embCache.get("$px:$it") }
+
     /** アルバムの画像：差し替えたアルバムは曲の画像を優先、それ以外は端末の一覧の画像、無ければ曲の画像。 */
     fun albumArt(ctx: Context, albumId: Long, track: Uri?, px: Int): Bitmap? {
         if (track != null && albumId in changedAlbums) embeddedThumb(ctx, track, px)?.let { return it }
         return albumThumb(ctx, albumId, px) ?: track?.let { embeddedThumb(ctx, it, px) }
     }
 
-    private val thumbCache = object : LruCache<Long, Bitmap>(24 * 1024 * 1024) {
+    private val thumbCache = object : LruCache<Long, Bitmap>(48 * 1024 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap) = value.byteCount
     }
     private val noThumb: MutableSet<Long> = java.util.Collections.synchronizedSet(HashSet())

@@ -47,12 +47,28 @@ object SmartLists {
         }
         "shuffle" -> Result(all.shuffled(), I18n.f("{0} in random order", countLabel(all.size, "song")))
         "anime", "drama", "film" -> {
-            val (found, fromWiki) = ThemeSongs.find(ctx, kind, all)
-            // 新しい順（同じ年は作品名・曲順で）
-            val l = found.keys.sortedWith(compareByDescending<Track> { it.year }.thenBy { found[it] }.thenBy { it.album }.thenBy { it.trackNo })
-            Result(l, if (l.isEmpty()) tr("No theme songs found. Songs are found from Wikidata and from tags such as genre “Anime”/“Soundtrack” or words like 主題歌・劇場版・ドラマ in titles.")
-                else I18n.f("{0} from Wikidata, {1} from tags", fromWiki, l.size - fromWiki),
-                reasons = found.filterValues { it.isNotEmpty() }.mapKeys { it.key.uri.toString() })
+            val (found0, fromWiki) = ThemeSongs.find(ctx, kind, all)
+            val found = LinkedHashMap(found0)
+            var extra = 0
+            // アニメは 100 曲に満たなければ、アニソン歌手（主題歌が 2 曲以上見つかった人）の他の曲で足す
+            if (kind == "anime" && found.size < 100) {
+                val singers = found.keys.groupingBy { it.artist ?: "" }.eachCount().filter { it.key.isNotEmpty() && it.value >= 2 }.keys
+                val more = all.filter { it !in found && it.artist in singers && !it.podcast && !it.live &&
+                    !Regex("(?i)instrumental|karaoke|カラオケ|off vocal|inst\\.").containsMatchIn(it.title ?: "") && it.durationMs >= 120_000 }
+                    .shuffled(dayRandom(kind)).take(100 - found.size)
+                more.forEach { found[it] = tr("Anime song artist") }; extra = more.size
+            }
+            // 100 曲を超えるときは日替わりで 100 曲
+            val pick = if (found.size > 100) found.keys.shuffled(dayRandom(kind)).take(100).toSet() else found.keys
+            val l = pick.sortedWith(compareByDescending<Track> { it.year }.thenBy { found[it] }.thenBy { it.album }.thenBy { it.trackNo })
+            val total = found.size - extra
+            val lines = ArrayList<String>()
+            if (total == 0) lines += tr("No theme songs found. Songs are found from Wikipedia/Wikidata and from tags such as genre “Anime”/“Soundtrack” or words like 主題歌・劇場版・ドラマ in titles.")
+            else lines += I18n.f("{0} theme songs found ({1} from Wikipedia/Wikidata, {2} from tags)", total, fromWiki, total - fromWiki)
+            if (found.size > 100) lines += tr("100 songs picked for today (changes daily)")
+            if (extra > 0) lines += I18n.f("{0} more songs by the same singers added", extra)
+            ThemeSongs.status().takeIf { it.isNotEmpty() }?.let { lines += it + " " + tr("More songs will appear when it finishes (Refresh).") }
+            Result(l, lines.joinToString("\n"), reasons = found.filterValues { it.isNotEmpty() }.mapKeys { it.key.uri.toString() })
         }
         "recent" -> {
             val l = all.filter { it.year > 0 }.sortedWith(compareByDescending<Track> { it.year }.thenByDescending { it.added }.thenBy { it.discNo }.thenBy { it.trackNo }).take(100)

@@ -29,7 +29,14 @@ object SmartLists {
     data class Result(val tracks: List<Track>, val note: String, val counts: Map<String, Int> = emptyMap())
 
     /** 一覧を作る（通信することがあるので UI スレッド外で呼ぶ）。 */
-    fun build(ctx: Context, kind: String, all: List<Track>): Result = when (kind) {
+    fun build(ctx: Context, kind: String, all: List<Track>): Result =
+        if (all.isEmpty()) Result(emptyList(), tr("The library is still loading. Try again in a moment."))
+        else try { buildInner(ctx, kind, all) } catch (e: Throwable) {
+            // 失敗の理由を表示する（空の一覧だけでは原因が分からないため）
+            Result(emptyList(), tr("Couldn’t make this list:") + " " + e.javaClass.simpleName + ": " + (e.message ?: ""))
+        }
+
+    private fun buildInner(ctx: Context, kind: String, all: List<Track>): Result = when (kind) {
         "ranking" -> {
             val c = PlayHistory.counts(ctx)
             val l = all.filter { (c[it.uri.toString()] ?: 0) > 0 }.sortedByDescending { c[it.uri.toString()] }.take(100)
@@ -100,13 +107,20 @@ object SmartLists {
      *  4. 隣り合う曲はジャンル・年代が近いものをつなぐ
      * scored＝合う度合いの点数（高いほど優先）、fill＝足りないときに足す曲（雰囲気に合うジャンル）。
      */
-    private fun djSequence(scored: Map<Track, Double>, all: List<Track>, fill: (Track) -> Boolean, size: Int = 50): List<Track> {
+    /** その日のうちは同じ並び、日が変わると変わる乱数。 */
+    private fun dayRandom(kind: String): java.util.Random {
+        val c = Calendar.getInstance()
+        return java.util.Random((c.get(Calendar.YEAR) * 1000L + c.get(Calendar.DAY_OF_YEAR)) * 31 + kind.hashCode())
+    }
+
+    private fun djSequence(scored: Map<Track, Double>, all: List<Track>, fill: (Track) -> Boolean, size: Int = 50, rng: java.util.Random = java.util.Random()): List<Track> {
         if (all.isEmpty()) return emptyList()
         val westRatio = all.count(::western).toDouble() / all.size
         val wantWest = if (westRatio in 0.05..0.95) (size * westRatio.coerceIn(0.2, 0.8)).toInt() else if (westRatio > 0.95) size else 0
         fun pick(pool: List<Track>, n: Int): List<Track> {
             val perArtist = HashMap<String, Int>()
-            val ranked = pool.sortedByDescending { (scored[it] ?: 0.0) + (if (fill(it)) 0.5 else 0.0) + Math.random() * 0.8 }
+            val noise = pool.associateWith { rng.nextDouble() * 0.8 }
+            val ranked = pool.sortedByDescending { (scored[it] ?: 0.0) + (if (fill(it)) 0.5 else 0.0) + noise.getValue(it) }
             val out = ArrayList<Track>()
             for (t in ranked) {
                 if (out.size >= n) break
@@ -120,9 +134,10 @@ object SmartLists {
         var chosen = pick(west, wantWest) + pick(jp, size - wantWest)
         if (chosen.size < size) chosen = chosen + pick(all.filter { it !in chosen }, size - chosen.size)
         // 勢いの山に沿って並べ、その中で隣り合う曲がつながりやすいように
-        val byEnergy = chosen.sortedBy { energy(it) + Math.random() * 0.15 }
+        val jitter = chosen.associateWith { rng.nextDouble() * 0.15 }
+        val byEnergy = chosen.sortedBy { energy(it) + jitter.getValue(it) }
         val low = byEnergy.take(byEnergy.size / 3); val high = byEnergy.drop(byEnergy.size / 3)
-        val curve = low.take(low.size / 2).shuffled() + high.sortedBy { energy(it) } + low.drop(low.size / 2).sortedByDescending { energy(it) }
+        val curve = low.take(low.size / 2).shuffled(rng) + high.sortedBy { energy(it) } + low.drop(low.size / 2).sortedByDescending { energy(it) }
         val seq = ArrayList<Track>()
         val left = curve.toMutableList()
         while (left.isNotEmpty()) {
@@ -159,6 +174,44 @@ object SmartLists {
         return Triple(label, kind, temp)
     }
 
+    /** 二十四節気（おおよその始まりの日）と、その頃の言葉。 */
+    private val solarTerms = listOf(
+        Triple(1, 6, "小寒") to listOf("寒", "cold", "frost", "ice", "冬"), Triple(1, 20, "大寒") to listOf("寒", "cold", "frozen", "snow", "雪"),
+        Triple(2, 4, "立春") to listOf("春", "spring", "梅", "new", "begin"), Triple(2, 19, "雨水") to listOf("雨", "rain", "melt", "雪解け"),
+        Triple(3, 6, "啓蟄") to listOf("春", "spring", "wake", "目覚め", "life"), Triple(3, 21, "春分") to listOf("春", "spring", "桜", "cherry", "bloom"),
+        Triple(4, 5, "清明") to listOf("花", "flower", "green", "清", "fresh"), Triple(4, 20, "穀雨") to listOf("雨", "rain", "green", "garden"),
+        Triple(5, 6, "立夏") to listOf("夏", "summer", "green", "breeze", "風"), Triple(5, 21, "小満") to listOf("green", "sunshine", "光", "緑"),
+        Triple(6, 6, "芒種") to listOf("雨", "rain", "梅雨", "紫陽花"), Triple(6, 21, "夏至") to listOf("夏", "summer", "sun", "longest day", "光"),
+        Triple(7, 7, "小暑") to listOf("夏", "summer", "hot", "七夕", "star"), Triple(7, 23, "大暑") to listOf("夏", "summer", "heat", "hot", "beach", "海"),
+        Triple(8, 8, "立秋") to listOf("秋", "summer", "夏の終わり", "end of summer", "蝉"), Triple(8, 23, "処暑") to listOf("夏の終わり", "breeze", "風", "evening"),
+        Triple(9, 8, "白露") to listOf("露", "dew", "morning", "朝", "秋"), Triple(9, 23, "秋分") to listOf("秋", "autumn", "moon", "月", "harvest"),
+        Triple(10, 8, "寒露") to listOf("秋", "autumn", "leaves", "紅葉", "cool"), Triple(10, 23, "霜降") to listOf("霜", "frost", "autumn", "leaves", "枯葉"),
+        Triple(11, 7, "立冬") to listOf("冬", "winter", "cold", "寒"), Triple(11, 22, "小雪") to listOf("雪", "snow", "冬", "winter"),
+        Triple(12, 7, "大雪") to listOf("雪", "snow", "white", "冬"), Triple(12, 22, "冬至") to listOf("冬", "winter", "night", "夜", "candle"),
+    )
+
+    /** 日付で決まる行事・季節の話題。 */
+    private val events = listOf(
+        Triple(1, 1..7, "Shogatsu") to listOf("正月", "new year", "新年", "初", "happy new year"),
+        Triple(2, 10..14, "Valentine's Day") to listOf("バレンタイン", "valentine", "love", "愛", "恋", "chocolate", "heart"),
+        Triple(3, 1..3, "Hinamatsuri") to listOf("ひな", "桃", "girl", "princess"),
+        Triple(3, 8..31, "Graduation") to listOf("卒業", "graduation", "goodbye", "さよなら", "旅立", "farewell", "memories"),
+        Triple(4, 1..15, "New beginnings") to listOf("始まり", "新", "begin", "start", "new", "fresh", "桜"),
+        Triple(7, 1..7, "Tanabata") to listOf("七夕", "星", "star", "stars", "milky way", "天の川", "wish"),
+        Triple(8, 10..16, "Obon") to listOf("盆", "祭", "花火", "summer", "home", "故郷", "fireworks"),
+        Triple(10, 20..31, "Halloween") to listOf("halloween", "ハロウィン", "ghost", "monster", "magic", "night", "witch", "thriller"),
+        Triple(12, 15..25, "Christmas") to listOf("クリスマス", "christmas", "xmas", "santa", "silent night", "聖夜", "bell", "snow", "白い"),
+        Triple(12, 26..31, "Year's end") to listOf("年末", "goodbye", "memories", "ありがとう", "thank you", "auld lang syne", "last"),
+    )
+
+    private fun weekday(c: Calendar): Pair<String, List<String>> = when (c.get(Calendar.DAY_OF_WEEK)) {
+        Calendar.MONDAY -> "Monday" to listOf("monday", "月曜", "start", "begin", "manic monday")
+        Calendar.FRIDAY -> "Friday" to listOf("friday", "金曜", "weekend", "週末", "party", "tonight")
+        Calendar.SATURDAY -> "Saturday" to listOf("saturday", "土曜", "weekend", "週末", "holiday", "party", "dance")
+        Calendar.SUNDAY -> "Sunday" to listOf("sunday", "日曜", "lazy", "relax", "holiday", "休日", "morning")
+        else -> "Weekday" to listOf("work", "day", "日々", "everyday")
+    }
+
     private fun season(ctx: Context, all: List<Track>): Result {
         val cal = Calendar.getInstance()
         val month = cal.get(Calendar.MONTH) + 1; val hour = cal.get(Calendar.HOUR_OF_DAY)
@@ -166,16 +219,26 @@ object SmartLists {
         val season = when (month) { 3, 4, 5 -> "spring"; 6 -> "rainy"; 7, 8 -> "summer"; 9, 10, 11 -> "autumn"; else -> "winter" }
         val w = runCatching { weather(ctx) }.getOrNull()
         val time = when (hour) { in 5..9 -> "morning"; in 19..23, in 0..4 -> "night"; else -> null }
-        val keys = words.getValue(season) + (w?.second?.let { words[it] } ?: emptyList()) + (time?.let { words[it] } ?: emptyList()) +
+        // 毎日変わる言葉：二十四節気・曜日・行事（＋天気・時間帯）
+        val md = month * 100 + cal.get(Calendar.DAY_OF_MONTH)
+        val term = solarTerms.lastOrNull { (k, _) -> k.first * 100 + k.second <= md } ?: solarTerms.last()
+        val event = events.firstOrNull { (k, _) -> k.first == month && cal.get(Calendar.DAY_OF_MONTH) in k.second }
+        val wd = weekday(cal)
+        val keys = words.getValue(season) + term.second + term.second + (event?.second?.let { it + it } ?: emptyList()) + wd.second +
+            (w?.second?.let { words[it] } ?: emptyList()) + (time?.let { words[it] } ?: emptyList()) +
             (if ((w?.third ?: 15.0) >= 28) words.getValue("summer") else emptyList()) + (if ((w?.third ?: 15.0) <= 5) words.getValue("winter") else emptyList())
         // 晴れ・暑い日は明るめのジャンル、雨・曇り・雪・夜は落ち着いたジャンルを足す
         val gentle = w?.second in setOf("rainy", "cloudy", "snow", "storm") || time == "night" || season == "winter"
         val genres = if (gentle) calm else upbeat
         val scored = all.associateWith { hit(it, keys).toDouble() }.filterValues { it > 0 }
-        val list = djSequence(scored, all, { genreHit(it, genres) || (if (gentle) energy(it) <= 0.55 else energy(it) >= 0.55) })
+        val list = djSequence(scored, all, { genreHit(it, genres) || (if (gentle) energy(it) <= 0.55 else energy(it) >= 0.55) }, rng = dayRandom("season"))
         val seasonName = tr(when (season) { "spring" -> "Spring"; "rainy" -> "Rainy season"; "summer" -> "Summer"; "autumn" -> "Autumn"; else -> "Winter" })
-        val note = listOfNotNull(seasonName, w?.let { "${tr(it.first)} ${"%.0f".format(it.third)}℃" }, time?.let { tr(if (it == "night") "Night" else "Morning") }).joinToString(" · ") +
-            (if (w == null) " · " + tr("Allow location to also use the weather") else "")
+        val note = listOfNotNull(seasonName + "（" + term.first.third + "）", event?.first?.third?.let { tr(it) }, tr(wd.first),
+            w?.let { "${tr(it.first)} ${"%.0f".format(it.third)}℃" }, time?.let { tr(if (it == "night") "Night" else "Morning") }).joinToString(" · ") +
+            "\n" + tr("Today’s words:") + " " + (term.second + (event?.second ?: emptyList()) + wd.second + (w?.second?.let { words[it] } ?: emptyList()) +
+                (time?.let { words[it] } ?: emptyList()) + words.getValue(season)).distinct().take(14).joinToString(" ") +
+            (if (w == null) "\n" + tr("Allow location to also use the weather") else "") +
+            "\n" + I18n.f("{0} matched", scored.size)
         return Result(list, note)
     }
 
@@ -239,7 +302,7 @@ object SmartLists {
             reasons += h.take(60)
             all.forEach { t -> val k = hit(t, keys); if (k > 0) score[t] = (score[t] ?: 0) + k }
         }
-        val picked = if (score.isEmpty()) emptyList() else djSequence(score.mapValues { it.value.toDouble() }, score.keys.toList(), { true }, minOf(50, score.size))
+        val picked = if (score.isEmpty()) emptyList() else djSequence(score.mapValues { it.value.toDouble() }, score.keys.toList(), { true }, minOf(50, score.size), dayRandom("news"))
         val note = if (picked.isEmpty()) tr("No songs matched today’s news.") else tr("From:") + " " + reasons.take(3).joinToString(" / ")
         return Result(picked, note)
     }

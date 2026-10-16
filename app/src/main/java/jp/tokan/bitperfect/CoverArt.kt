@@ -89,7 +89,8 @@ object CoverArt {
         return library.asSequence()
             .filter { a -> a.tracks.none { it.uri in mine } && CoverMatch.artistOk(a.artist, names) }
             .map { a -> a to CoverMatch.sim(a.title, album) }
-            .filter { it.second >= 0.85 }
+            // 同じアルバム（ディスク番号・版の違いだけ）に限る。「Best」と「Best II」のような別のアルバムは使わない
+            .filter { it.second >= 0.97 }
             .sortedByDescending { it.second }
             .filter { (a, _) -> Library.albumThumb(ctx, a.id, 96) != null }
             .take(4)
@@ -157,7 +158,16 @@ object CoverArt {
      *  6. 曲名から：曲名＋アーティストで曲を探し、その曲が入っている盤（2 曲以上が同じ盤なら確か）
      *  7. MusicBrainz の個々の盤
      */
-    fun best(album: String, artist: String, tracks: List<Track>, year: Int, rules: Map<String, String>, stop: () -> Boolean = { false }): Match? {
+    /**
+     * strictOnly＝true（画像のあるアルバムの再確認）：確かな候補（アルバム名・アーティストとも一致し、曲数・年の食い違いなし）だけを返す。
+     * 端末内の別のアルバムの画像・フォルダの名前の分からない画像は使わない（今の画像を、似た別の盤の画像に替えてしまわないように）。
+     */
+    fun best(album: String, artist: String, tracks: List<Track>, year: Int, rules: Map<String, String>, strictOnly: Boolean = false, stop: () -> Boolean = { false }): Match? {
+        if (strictOnly) return bestImpl(album, artist, tracks, year, rules, stop, device = false)?.takeIf { it.strong && it.candidate.source != "Device" && it.candidate.title != "single" }
+        return bestImpl(album, artist, tracks, year, rules, stop, device = true)
+    }
+
+    private fun bestImpl(album: String, artist: String, tracks: List<Track>, year: Int, rules: Map<String, String>, stop: () -> Boolean, device: Boolean): Match? {
         // 0. フォルダの画像（名前が cover・folder・front などなら確か）。自分のファイルなのでアーティストは問わない
         runCatching { folderImages(tracks) }.getOrNull()?.firstOrNull()?.let { c -> return Match(c, c.title == "named") }
         // アーティスト名が分からないアルバムは、ネットの画像を確かめようがないので付けない
@@ -169,7 +179,7 @@ object CoverArt {
             localArtists(tracks, artist).flatMap { CoverMatch.artistNames(it, rules) }
         val queryNames = names.toList().take(3)
         // 端末内の似た名前のアルバムの画像（ネットより先に。名前がほぼ同じなら確か）
-        deviceCandidates(album, names, tracks).firstOrNull()?.let { c -> return Match(c, CoverMatch.sim(c.title, album) >= 0.9) }
+        if (device) deviceCandidates(album, names, tracks).firstOrNull()?.let { c -> return Match(c, true) }
         // 検索に使うアルバム名：版の説明などを外した形と、括弧・副題もすべて外した形
         val titles = linkedSetOf(CoverMatch.cleanTitle(album), CoverMatch.bareTitle(album)).filter { it.isNotBlank() }
         var top: Candidate? = null; var topLevel = CoverMatch.Level.NONE; var topScore = 0.0
@@ -458,7 +468,8 @@ object CoverArt {
         val now = Library.albumArt(ctx, albumId, track, 128) ?: return null
         val cand = thumb(c.thumbUrl) ?: return null
         val a = fingerprint(now); val b = fingerprint(cand)
-        return (0 until 256).count { a[it] != b[it] } < 26
+        // 2 割未満の違いなら同じ絵（同じジャケットの別の版：ロゴの有無・切り抜きの差などは同じとみなす）
+        return (0 until 256).count { a[it] != b[it] } < 52
     }
 
     /** 画像があるか（中身は読まない）。 */

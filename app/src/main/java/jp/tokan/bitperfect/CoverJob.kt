@@ -156,7 +156,7 @@ object CoverJob {
                 if (phase != Phase.SEARCHING) break
                 it0.state = 1
                 val m = withContext(Dispatchers.IO) {
-                    runCatching { CoverArt.best(it0.album, it0.artist, it0.tracks, it0.year, rules) { phase != Phase.SEARCHING } }.getOrNull()
+                    runCatching { CoverArt.best(it0.album, it0.artist, it0.tracks, it0.year, rules, strictOnly = it0.hasArt) { phase != Phase.SEARCHING } }.getOrNull()
                 }
                 if (phase != Phase.SEARCHING) { it0.state = 0; break }
                 it0.candidate = m?.candidate; it0.weak = m?.strong == false
@@ -292,7 +292,8 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
             list.count { it.flagged }.takeIf { it > 0 }?.let { I18n.f("{0} to check", it) },
             list.count { it.same == true }.takeIf { it > 0 }?.let { I18n.f("{0} OK", it) },
             list.count { it.state == 2 && it.same != true }.takeIf { it > 0 }?.let { I18n.f(if (check) "{0} different" else "{0} found", it) },
-            list.count { it.state == 3 }.takeIf { it > 0 }?.let { I18n.f("{0} not found", it) },
+            list.count { it.state == 3 && !it.hasArt }.takeIf { it > 0 }?.let { I18n.f("{0} not found", it) },
+            list.count { it.state == 3 && it.hasArt }.takeIf { it > 0 }?.let { I18n.f("{0} kept", it) },
         ).joinToString(" · "), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
             items(list, key = { "${it.albumId}/${it.album}" }) { it0 ->
@@ -318,6 +319,7 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
                             it0.same == true -> tr("Same as now — OK") to MaterialTheme.colorScheme.primary
                             it0.state == 2 && c != null -> ((if (it0.weak) tr("Check:") + " " else "") + (if (it0.hasArt) tr("Different image:") + " " else "") + srcLine(c)) to
                                 (if (it0.weak) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+                            it0.state == 3 && it0.hasArt -> tr("No reliable alternative — keeping the current image") to MaterialTheme.colorScheme.onSurfaceVariant
                             it0.state == 3 -> tr("Not found — tap to search") to MaterialTheme.colorScheme.error
                             it0.flagged -> (tr("Check:") + " " + it0.note) to MaterialTheme.colorScheme.tertiary
                             else -> "" to MaterialTheme.colorScheme.primary

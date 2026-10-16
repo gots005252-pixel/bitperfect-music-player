@@ -203,7 +203,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 IndexedList(artistIdx, artistsState, header = 0) {
                     items(artists, key = { it.name }) { a ->
                         ListRow(
-                            lead = { ArtistAvatar(a.name, Modifier.size(48.dp)) },
+                            lead = { ArtistAvatar(a.name, Modifier.size(48.dp), albums = a.albums) },
                             title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}",
                         ) { nav.go(Route.ArtistR(a.name)) }
                     }
@@ -351,7 +351,7 @@ fun ArtistDetail(artist: Artist?, nav: LibNav) {
             item {
                 // アーティストの写真（Deezer。設定でオフにできる）と名前
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ArtistAvatar(artist.name, Modifier.size(112.dp), px = 400, letterSize = MaterialTheme.typography.displaySmall.fontSize)
+                    ArtistAvatar(artist.name, Modifier.size(112.dp), px = 400, letterSize = MaterialTheme.typography.displaySmall.fontSize, albums = artist.albums)
                     Spacer(Modifier.width(16.dp))
                     androidx.compose.material3.Text(artist.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
@@ -415,7 +415,7 @@ fun SearchScreen(vm: LibraryViewModel, lib: LibState, nav: LibNav) {
             if (artists.isNotEmpty()) {
                 item { Text("Artists", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
                 items(artists.take(10), key = { "r${it.name}" }) { a ->
-                    ListRow(lead = { ArtistAvatar(a.name, Modifier.size(48.dp)) }, title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}") { nav.go(Route.ArtistR(a.name)) }
+                    ListRow(lead = { ArtistAvatar(a.name, Modifier.size(48.dp), albums = a.albums) }, title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}") { nav.go(Route.ArtistR(a.name)) }
                 }
             }
             if (albums.isNotEmpty()) {

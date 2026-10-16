@@ -57,7 +57,7 @@ object ArtistPhotos {
         if (k in missing) return null
         synchronized(locks.getOrPut(k) { Any() }) {
             mem.get("$px:$k")?.let { return it }
-            val f = File(dir(ctx), "$k.jpg"); val none = File(dir(ctx), "$k.none2")
+            val f = File(dir(ctx), "$k.jpg"); val none = File(dir(ctx), "$k.none3")
             if (!f.exists()) {
                 if (none.exists() && System.currentTimeMillis() - none.lastModified() < 14L * 24 * 3600 * 1000) { missing += k; return null }
                 val bytes = runCatching { fetch(ctx, name) }.getOrNull()
@@ -97,6 +97,7 @@ object ArtistPhotos {
             for (a in aliases.filter { it != name }.sortedBy { if (it.any { c -> c.code > 0x2E80 }) 1 else 0 }.take(3)) deezer(a, names)?.let { return download(it) }
         }
         wikidata(name)?.let { return download(it) }
+        wikipedia(name)?.let { return download(it) }
         return null
     }
 
@@ -111,16 +112,67 @@ object ArtistPhotos {
             .maxByOrNull { it.first }?.second
     }
 
-    /** Wikidata に登録された写真（MusicBrainz から Wikidata をたどる）。 */
+    /** Wikidata に登録された写真（MusicBrainz から Wikidata をたどる）。無ければ公式サイトの紹介画像。 */
     private fun wikidata(name: String): String? {
         val id = CoverArt.mbid(name) ?: return null
         CoverArt.throttle("mb", 1100)
         val rels = CoverArt.json("https://musicbrainz.org/ws/2/artist/$id?inc=url-rels&fmt=json")?.optJSONArray("relations") ?: return null
         val q = (0 until rels.length()).map { rels.getJSONObject(it) }.firstOrNull { it.optString("type") == "wikidata" }
             ?.optJSONObject("url")?.optString("resource")?.substringAfterLast('/')?.takeIf { it.startsWith("Q") } ?: return null
-        val e = CoverArt.json("https://www.wikidata.org/wiki/Special:EntityData/$q.json")?.optJSONObject("entities")?.optJSONObject(q) ?: return null
-        val file = e.optJSONObject("claims")?.optJSONArray("P18")?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optString("value") ?: return null
-        return "https://commons.wikimedia.org/wiki/Special:FilePath/" + URLEncoder.encode(file.replace(' ', '_'), "UTF-8").replace("+", "%20") + "?width=600"
+        return photoOf(entity(q) ?: return null)
+    }
+
+    private fun entity(q: String): JSONObject? = CoverArt.json("https://www.wikidata.org/wiki/Special:EntityData/$q.json")?.optJSONObject("entities")?.optJSONObject(q)
+
+    private fun claim(e: JSONObject, p: String): String? =
+        e.optJSONObject("claims")?.optJSONArray(p)?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.opt("value")?.toString()
+
+    /** Wikidata の項目から：写真（P18）→ 無ければ公式サイト（P856）の紹介画像。 */
+    private fun photoOf(e: JSONObject): String? {
+        claim(e, "P18")?.let { file ->
+            return "https://commons.wikimedia.org/wiki/Special:FilePath/" + URLEncoder.encode(file.replace(' ', '_'), "UTF-8").replace("+", "%20") + "?width=600"
+        }
+        claim(e, "P856")?.let { site -> runCatching { ogImage(site) }.getOrNull()?.let { return it } }
+        return null
+    }
+
+    /**
+     * Wikipedia（日本語→英語）でその名前の記事を探し、音楽のアーティストの記事（Wikidata に MusicBrainz の ID がある）なら
+     * その写真を使う。同名の別の記事（「Queen」なら女王など）は使わない。曖昧さ回避の記事なら「（歌手）」「（バンド）」なども試す。
+     */
+    private fun wikipedia(name: String): String? {
+        for ((lang, suffixes) in listOf("ja" to listOf("", " (歌手)", " (バンド)", " (ミュージシャン)", " (音楽グループ)"), "en" to listOf("", " (band)", " (singer)", " (musician)"))) {
+            for (sfx in suffixes) {
+                CoverArt.throttle("wiki", 200)
+                val t = URLEncoder.encode(name + sfx, "UTF-8")
+                val pages = CoverArt.json("https://$lang.wikipedia.org/w/api.php?action=query&format=json&redirects=1&prop=pageprops|pageimages&piprop=original&titles=$t")
+                    ?.optJSONObject("query")?.optJSONObject("pages") ?: continue
+                val page = pages.keys().asSequence().map { pages.getJSONObject(it) }.firstOrNull { !it.has("missing") } ?: continue
+                val props = page.optJSONObject("pageprops")
+                if (props?.has("disambiguation") == true) continue // 曖昧さ回避 → 次の候補名へ
+                val q = props?.optString("wikibase_item")?.takeIf { it.startsWith("Q") } ?: continue
+                val e = entity(q) ?: continue
+                if (e.optJSONObject("claims")?.has("P434") != true) continue // 音楽のアーティストではない
+                photoOf(e)?.let { return it }
+                page.optJSONObject("original")?.optString("source")?.takeIf { it.isNotEmpty() }?.let { return it }
+                return null // アーティストの記事だが写真が無い
+            }
+        }
+        return null
+    }
+
+    /** ページの紹介画像（og:image）。 */
+    private fun ogImage(site: String): String? {
+        val c = open(site)
+        val html = try {
+            if (c.responseCode != 200) return null
+            val b = c.inputStream.use { inp -> val buf = ByteArray(512 * 1024); var n = 0; while (n < buf.size) { val k = inp.read(buf, n, buf.size - n); if (k <= 0) break; n += k }; String(buf, 0, n, Charsets.UTF_8) }
+            b
+        } finally { c.disconnect() }
+        val m = Regex("<meta[^>]+(?:property|name)=[\"']og:image(?::url)?[\"'][^>]*content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(html)
+            ?: Regex("<meta[^>]+content=[\"']([^\"']+)[\"'][^>]*(?:property|name)=[\"']og:image[\"']", RegexOption.IGNORE_CASE).find(html) ?: return null
+        val u = java.net.URI(site).resolve(m.groupValues[1].replace("&amp;", "&")).toString()
+        return u.takeIf { it.startsWith("https://") }
     }
 
     private fun open(url: String): HttpURLConnection {
@@ -142,15 +194,20 @@ object ArtistPhotos {
     }
 
     /** 覚えている「写真なし」を忘れる（設定を入れ直したときなど）。 */
-    fun forgetMissing(ctx: Context) { missing.clear(); dir(ctx).listFiles { f -> f.name.endsWith(".none") || f.name.endsWith(".none2") }?.forEach { it.delete() } }
+    fun forgetMissing(ctx: Context) { missing.clear(); dir(ctx).listFiles { f -> f.name.contains(".none") }?.forEach { it.delete() } }
 }
 
-/** アーティストの丸い写真。無ければ頭文字。 */
+/** アーティストの丸い写真。無ければそのアーティストのアルバムのジャケット、それも無ければ頭文字。 */
 @Composable
-fun ArtistAvatar(name: String, modifier: Modifier, px: Int = 160, letterSize: TextUnit = TextUnit.Unspecified) {
+fun ArtistAvatar(name: String, modifier: Modifier, px: Int = 160, letterSize: TextUnit = TextUnit.Unspecified, albums: List<Album> = emptyList()) {
     val ctx = LocalContext.current
     // 読み込み済みならすぐ表示（頭文字がちらつかない）
-    val bm by produceState(ArtistPhotos.peek(name, px), name, px) { if (value == null) value = withContext(Dispatchers.IO) { ArtistPhotos.get(ctx, name, px) } }
+    val bm by produceState(ArtistPhotos.peek(name, px) ?: albums.firstNotNullOfOrNull { Library.peekArt(it.id, it.tracks.firstOrNull()?.uri, 320) }, name, px, Library.artGen) {
+        val photo = withContext(Dispatchers.IO) { ArtistPhotos.get(ctx, name, px) }
+        value = photo ?: value ?: withContext(Dispatchers.IO) {
+            albums.take(6).firstNotNullOfOrNull { a -> Library.albumArt(ctx, a.id, a.tracks.firstOrNull()?.uri, 320) }
+        }
+    }
     Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
         val b = bm
         if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

@@ -172,7 +172,31 @@ object Library {
     var artGen by androidx.compose.runtime.mutableIntStateOf(0)
 
     /** 覚えている画像を捨てて読み直させる。 */
-    fun forgetArt() { thumbCache.evictAll(); noThumb.clear(); artGen++ }
+    fun forgetArt() { thumbCache.evictAll(); noThumb.clear(); embCache.evictAll(); artGen++ }
+
+    /** ジャケット画像を差し替えたアルバム（端末の一覧の画像が古いままのことがあるので、曲に埋め込んだ画像を直接読む）。 */
+    val changedAlbums: MutableSet<Long> = java.util.Collections.synchronizedSet(HashSet())
+    fun markChanged(ids: Collection<Long>) { changedAlbums += ids; forgetArt() }
+
+    private val embCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) { override fun sizeOf(key: String, value: Bitmap) = value.byteCount }
+
+    /** 曲に埋め込まれた画像（縮小）。 */
+    fun embeddedThumb(ctx: Context, uri: Uri, px: Int): Bitmap? {
+        val k = "$px:$uri"
+        embCache.get(k)?.let { return it }
+        val r = MediaMetadataRetriever()
+        val bytes = try { r.setDataSource(ctx, uri); r.embeddedPicture } catch (_: Exception) { null } finally { r.release() } ?: return null
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        var s = 1; while (maxOf(o.outWidth, o.outHeight) / (s * 2) >= px) s *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })?.also { embCache.put(k, it) }
+    }
+
+    /** アルバムの画像：差し替えたアルバムは曲の画像を優先、それ以外は端末の一覧の画像、無ければ曲の画像。 */
+    fun albumArt(ctx: Context, albumId: Long, track: Uri?, px: Int): Bitmap? {
+        if (track != null && albumId in changedAlbums) embeddedThumb(ctx, track, px)?.let { return it }
+        return albumThumb(ctx, albumId, px) ?: track?.let { embeddedThumb(ctx, it, px) }
+    }
 
     private val thumbCache = object : LruCache<Long, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap) = value.byteCount

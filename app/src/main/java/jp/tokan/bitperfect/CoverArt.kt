@@ -434,6 +434,25 @@ object CoverArt {
         return ByteArrayOutputStream().also { sc.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
     }
 
+    /**
+     * 画像の「指紋」：16×16 の白黒に縮め、平均より明るいかどうかの 256 個の印。
+     * 大きさや圧縮の違いでは変わらず、別の絵なら大きく変わる。
+     */
+    private fun fingerprint(bm: Bitmap): BooleanArray {
+        val s = Bitmap.createScaledBitmap(bm, 16, 16, true)
+        val g = IntArray(256) { i -> val p = s.getPixel(i % 16, i / 16); (((p shr 16) and 0xFF) * 3 + ((p shr 8) and 0xFF) * 6 + (p and 0xFF)) / 10 }
+        val avg = g.average()
+        return BooleanArray(256) { g[it] > avg }
+    }
+
+    /** 候補の画像が、そのアルバムの今の画像と同じ絵か（指紋の違いが 1 割未満なら同じ）。分からなければ null。 */
+    fun looksSame(ctx: android.content.Context, albumId: Long, track: android.net.Uri, c: Candidate): Boolean? {
+        val now = Library.albumArt(ctx, albumId, track, 128) ?: return null
+        val cand = thumb(c.thumbUrl) ?: return null
+        val a = fingerprint(now); val b = fingerprint(cand)
+        return (0 until 256).count { a[it] != b[it] } < 26
+    }
+
     /** 画像があるか（中身は読まない）。 */
     private fun headOk(url: String): Boolean {
         val c = open(url)
@@ -481,14 +500,14 @@ fun CoverScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> Unit) {
     var preview by remember { mutableStateOf<CoverArt.Candidate?>(null) }
     val broken = remember { mutableStateListOf<String>() } // 画像を読めなかった候補
     val saver = rememberTagSaver(lvm) { r ->
-        Library.forgetArt(); notify(resultMessageCover(r))
+        Library.markChanged(tracks.map { it.albumId }); notify(resultMessageCover(r))
         if (r.failed.isEmpty()) { CoverLog.confirm(ctx, album, artist); tracks.firstOrNull()?.let { CoverLog.confirm(ctx, it.displayAlbum, it.groupArtist) }; nav.back() }
     }
 
     /** 決めた画像を使う：一覧から来たならその行へ、そうでなければすぐ埋め込む。 */
     fun adopt(c: CoverArt.Candidate) {
         if (item != null) {
-            item.candidate = c; item.state = 2; item.weak = false; item.on = true
+            item.candidate = c; item.state = 2; item.weak = false; item.on = true; item.same = null
             notify(tr("Chosen. Tap Embed to apply.")); nav.back(); return
         }
         busy = true

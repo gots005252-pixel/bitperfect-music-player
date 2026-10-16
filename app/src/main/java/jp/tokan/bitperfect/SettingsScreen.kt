@@ -64,6 +64,10 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
         }
         item { SettingRow(Icons.Folder, "Open files", null, onClick = nav.openFiles) }
         item { SettingRow(Icons.Note, "Rescan library", countLabel(lib.tracks.size, "song"), onClick = lvm::refresh) }
+        item {
+            var on by remember { mutableStateOf(ArtistPhotos.enabled(ctx)) }
+            SwitchRow(Icons.Person, "Artist photos", "From Deezer, by artist name", on) { v -> on = v; ArtistPhotos.setEnabled(ctx, v); if (v) ArtistPhotos.forgetMissing(ctx) }
+        }
 
         item { GroupLabel("About") }
         item {

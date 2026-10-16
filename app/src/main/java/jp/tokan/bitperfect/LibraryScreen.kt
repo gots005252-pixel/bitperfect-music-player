@@ -192,7 +192,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 IndexedList(albumIdx, albumsState, header = 0) {
                     items(albumIdx.items, key = { "${it.id}/${it.title}" }) { a ->
                         ListRow(
-                            lead = { Initial(a.title) }, title = a.title,
+                            lead = { AlbumArt(a.id, Modifier.size(48.dp), 6.dp, track = a.tracks.firstOrNull()?.uri) }, title = a.title,
                             sub = listOfNotNull(a.artist.ifBlank { null }, a.year.takeIf { it > 0 }?.toString(), countLabel(a.tracks.size, "song")).joinToString(" · "),
                         ) { nav.go(Route.AlbumR(a.id, a.title)) }
                     }
@@ -203,7 +203,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 IndexedList(artistIdx, artistsState, header = 0) {
                     items(artists, key = { it.name }) { a ->
                         ListRow(
-                            lead = { Initial(a.name) },
+                            lead = { ArtistAvatar(a.name, Modifier.size(48.dp)) },
                             title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}",
                         ) { nav.go(Route.ArtistR(a.name)) }
                     }
@@ -313,7 +313,7 @@ fun AlbumDetail(album: Album?, nav: LibNav) {
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AlbumArt(album.id, Modifier.size(132.dp), 12.dp)
+                    AlbumArt(album.id, Modifier.size(132.dp), 12.dp, track = album.tracks.firstOrNull()?.uri)
                     Spacer(Modifier.width(16.dp))
                     Column {
                         Text(album.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -349,7 +349,12 @@ fun ArtistDetail(artist: Artist?, nav: LibNav) {
         if (artist == null) return@Column Text("Artist not found", Modifier.padding(24.dp))
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
-                Text(artist.name, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                // アーティストの写真（Deezer。設定でオフにできる）と名前
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ArtistAvatar(artist.name, Modifier.size(112.dp), px = 400, letterSize = MaterialTheme.typography.displaySmall.fontSize)
+                    Spacer(Modifier.width(16.dp))
+                    androidx.compose.material3.Text(artist.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
             }
             item { PlayShuffleRow("${countLabel(artist.albums.size, "album")} · ${countLabel(artist.trackCount, "song")}", artist.tracks, nav) }
             // アーティストの全曲（アルバムをまたいで一覧から選ぶ）
@@ -360,7 +365,7 @@ fun ArtistDetail(artist: Artist?, nav: LibNav) {
             }
             items(artist.albums, key = { "${it.id}/${it.title}" }) { a ->
                 ListRow(
-                    lead = { AlbumArt(a.id, Modifier.size(56.dp), 8.dp) },
+                    lead = { AlbumArt(a.id, Modifier.size(56.dp), 8.dp, track = a.tracks.firstOrNull()?.uri) },
                     title = a.title, sub = listOfNotNull(a.year.takeIf { it > 0 }?.toString(), countLabel(a.tracks.size, "song")).joinToString(" · "),
                 ) { nav.go(Route.AlbumR(a.id, a.title)) }
             }
@@ -410,7 +415,7 @@ fun SearchScreen(vm: LibraryViewModel, lib: LibState, nav: LibNav) {
             if (artists.isNotEmpty()) {
                 item { Text("Artists", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
                 items(artists.take(10), key = { "r${it.name}" }) { a ->
-                    ListRow(lead = { Initial(a.name) }, title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}") { nav.go(Route.ArtistR(a.name)) }
+                    ListRow(lead = { ArtistAvatar(a.name, Modifier.size(48.dp)) }, title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}") { nav.go(Route.ArtistR(a.name)) }
                 }
             }
             if (albums.isNotEmpty()) {

@@ -91,14 +91,16 @@ object CoverLog {
 object CoverJob {
     enum class Phase { IDLE, SCANNING, SEARCHING, EMBEDDING }
 
-    class Item(val album: String, val artist: String, val albumId: Long, val year: Int, val tracks: List<Track>, val note: String = "") {
+    class Item(val album: String, val artist: String, val albumId: Long, val year: Int, val tracks: List<Track>, val hasArt: Boolean = false, flagged: Boolean = false, val note: String = "") {
         var candidate by mutableStateOf<CoverArt.Candidate?>(null)
         var state by mutableIntStateOf(0) // 0 未検索・1 検索中・2 見つかった・3 見つからない
         var on by mutableStateOf(true)
         var weak by mutableStateOf(false)
+        var flagged by mutableStateOf(flagged) // 「要確認」（自動で付けた確かでない画像）
+        var same by mutableStateOf<Boolean?>(null) // 再確認：見つかった画像が今の画像と同じか
     }
 
-    var mode by mutableStateOf("missing") // missing＝画像なし / all＝すべて / review＝要確認
+    var mode by mutableStateOf("missing") // missing＝画像なし / check＝画像あり（再確認。要確認を先頭に）
     var items by mutableStateOf<List<Item>?>(null)
     var phase by mutableStateOf(Phase.IDLE)
     var done by mutableIntStateOf(0)
@@ -110,31 +112,35 @@ object CoverJob {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
 
-    /** 対象のアルバムを並べる（画像の有無は端末のサムネイルで判断）。 */
+    /** 対象のアルバムを並べる。画像の有無は端末のアルバム画像と曲の埋め込み画像で判断。 */
     fun load(ctx: Context, lib: LibState, m: String) {
         if (busy) return
         job?.cancel()
-        mode = m; items = null; phase = Phase.SCANNING
+        mode = if (m == "check") "check" else "missing"; items = null; phase = Phase.SCANNING
         val app = ctx.applicationContext
         CoverArt.app = app; CoverArt.library = lib.albums
         job = scope.launch {
             val albums = lib.albums.filter { it.title != Track.UNKNOWN_ALBUM }.map { a -> a to a.tracks.filter(TagEditor::editable) }.filter { it.second.isNotEmpty() }
+            val log = CoverLog.review(app)
             val out = withContext(Dispatchers.IO) {
-                if (m == "review") {
-                    val log = CoverLog.review(app)
-                    albums.mapNotNull { (a, ts) ->
-                        (log[CoverLog.key(a.title, a.artist)] ?: log[CoverLog.key(a.title, "")])?.let { j -> Item(a.title, a.artist.takeIf { it != Track.UNKNOWN_ARTIST }.orEmpty(), a.id, a.year, ts, "${j.optString("src")}: ${j.optString("title")} / ${j.optString("artist")}") }
-                    }
-                } else albums.mapIndexedNotNull { i, (a, ts) ->
+                albums.mapIndexedNotNull { i, (a, ts) ->
                     scanned = i + 1 to albums.size
-                    if (m == "all" || Library.albumThumb(app, a.id, 96) == null)
-                        Item(a.title, a.artist.takeIf { it != Track.UNKNOWN_ARTIST }.orEmpty(), a.id, a.year, ts) else null
-                }
+                    val has = Library.albumArt(app, a.id, ts.first().uri, 96) != null
+                    val artist = a.artist.takeIf { it != Track.UNKNOWN_ARTIST }.orEmpty()
+                    val j = log[CoverLog.key(a.title, a.artist)] ?: log[CoverLog.key(a.title, artist)]
+                    when {
+                        mode == "missing" && !has -> Item(a.title, artist, a.id, a.year, ts)
+                        mode == "check" && has -> Item(a.title, artist, a.id, a.year, ts, true, j != null,
+                            j?.let { "${it.optString("src")}: ${it.optString("title")}" } ?: "")
+                        else -> null
+                    }
+                }.sortedByDescending { it.flagged } // 要確認を先頭に
             }
             items = out; phase = Phase.IDLE
         }
     }
 
+    /** 検索（画像なし）／再確認（画像あり）。画面を離れても続く。 */
     fun search(ctx: Context) {
         val list = items ?: return
         if (busy) return
@@ -153,8 +159,19 @@ object CoverJob {
                     runCatching { CoverArt.best(it0.album, it0.artist, it0.tracks, it0.year, rules) { phase != Phase.SEARCHING } }.getOrNull()
                 }
                 if (phase != Phase.SEARCHING) { it0.state = 0; break }
-                it0.candidate = m?.candidate; it0.weak = m?.strong == false; it0.on = m != null
+                it0.candidate = m?.candidate; it0.weak = m?.strong == false
                 it0.state = if (m != null) 2 else 3
+                if (!it0.hasArt) it0.on = m != null
+                else if (m != null) {
+                    // 再確認：見つかった画像と今の画像を見比べる
+                    val same = withContext(Dispatchers.IO) { runCatching { CoverArt.looksSame(app, it0.albumId, it0.tracks.first().uri, m.candidate) }.getOrNull() }
+                    it0.same = same
+                    if (same == true) {
+                        it0.on = false
+                        // 確かな画像と同じ → 今の画像で正しい。「要確認」から外す
+                        if (m.strong && it0.flagged) { CoverLog.confirm(app, it0.album, it0.artist); it0.flagged = false }
+                    } else it0.on = m.strong && it0.flagged // 要確認の画像に、確かな別の画像が見つかったときだけ最初から置き換える
+                } else it0.on = false
                 done++
             }
             if (phase == Phase.SEARCHING) phase = Phase.IDLE
@@ -162,6 +179,11 @@ object CoverJob {
     }
 
     fun stop() { if (phase == Phase.SEARCHING) phase = Phase.IDLE }
+
+    /** 今の画像で OK（要確認から外す）。 */
+    fun confirm(ctx: Context, it0: Item) {
+        CoverLog.confirm(ctx, it0.album, it0.artist); it0.flagged = false; it0.on = false
+    }
 
     /** チェックしたアルバムに埋め込む（書き込みの許可は先に得ておく）。 */
     fun embed(ctx: Context, onDone: (TagEditor.Result) -> Unit) {
@@ -189,6 +211,7 @@ object CoverJob {
             val failedTracks = r.failed.map { it.first }.toSet()
             val ok = chosen.filter { b -> b.tracks.none { it in failedTracks } }
             ok.forEach { b -> if (b.weak) CoverLog.markReview(app, b.album, b.artist, b.candidate!!) else CoverLog.confirm(app, b.album, b.artist) }
+            Library.markChanged(ok.map { it.albumId })
             items = items?.filter { it !in ok }
             if (r.failed.isNotEmpty()) fails = r.failed
             phase = Phase.IDLE
@@ -221,9 +244,11 @@ fun rememberWriteGrant(): (List<android.net.Uri>, () -> Unit) -> Unit {
 }
 
 /**
- * 保存済みの曲にジャケット画像をまとめて付ける画面。
- * 「画像なし」「すべて」：自動で探して一覧で確かめ、まとめて埋め込む（検索・埋め込みは裏でも続く）。
- * 「要確認」：確かでない画像を付けたアルバム。タップで選び直す、✓で OK にする。
+ * 保存済みの曲のジャケット画像をまとめて付ける・見直す画面。
+ * 「画像なし」：自動で探して一覧で確かめ、まとめて埋め込む。
+ * 「確認」：画像のあるアルバム（自動で付けた「要確認」を先頭に）。再確認すると探し直して今の画像と見比べ、
+ *   同じなら OK、違えば「今 → 候補」を並べて出す（チェックしたものを置き換える）。✓で今の画像を OK にする。
+ * 行をタップすると自分で画像を選べる。検索・埋め込みは画面を離れても続く。
  */
 @Composable
 fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: (String) -> Unit) {
@@ -232,14 +257,18 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
     val grant = rememberWriteGrant()
     var folder by remember { mutableStateOf(MusicFolder.name(ctx)) }
     val pickFolder = rememberMusicFolderPicker { folder = MusicFolder.name(ctx) }
-    val reviewCount = remember(job.items, job.phase) { CoverLog.review(ctx).size }
-    LaunchedEffect(Unit) { CoverArt.app = ctx.applicationContext; if (job.items == null && !job.busy) job.load(ctx, lib, job.mode) }
+    val flaggedCount = remember(job.items, job.phase) { CoverLog.review(ctx).size }
+    LaunchedEffect(Unit) {
+        CoverArt.app = ctx.applicationContext
+        if (job.items == null && !job.busy) job.load(ctx, lib, if (flaggedCount > 0 && job.mode == "check") "check" else job.mode)
+    }
+    val check = job.mode == "check"
 
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav)
         Text("Cover art", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Segmented(
-            listOf("missing" to "No art", "all" to "All", "review" to I18n.f("Check ({0})", reviewCount)), job.mode,
+            listOf("missing" to "No art", "check" to (if (flaggedCount > 0) I18n.f("Check ({0})", flaggedCount) else tr("Check"))), job.mode,
             Modifier.fillMaxWidth().padding(16.dp, 8.dp), enabled = !job.busy,
         ) { job.load(ctx, lib, it) }
         // 音楽フォルダ：選ぶと、その中の曲は確認なしで書き換えられ、フォルダの cover.jpg なども使える
@@ -254,44 +283,49 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
             }
             return@Column
         }
-        val review = job.mode == "review"
         if (list.isEmpty()) {
-            Text(if (review) "Nothing to check." else if (job.mode == "missing") "Every album already has cover art." else "No albums.", Modifier.padding(20.dp))
+            Text(if (check) "No albums with cover art." else "Every album already has cover art.", Modifier.padding(20.dp))
             return@Column
         }
         Text(listOfNotNull(
             countLabel(list.size, "album"),
-            list.count { it.state == 2 }.takeIf { it > 0 }?.let { I18n.f("{0} found", it) },
-            list.count { it.state == 2 && it.weak }.takeIf { it > 0 }?.let { I18n.f("{0} to check", it) },
+            list.count { it.flagged }.takeIf { it > 0 }?.let { I18n.f("{0} to check", it) },
+            list.count { it.same == true }.takeIf { it > 0 }?.let { I18n.f("{0} OK", it) },
+            list.count { it.state == 2 && it.same != true }.takeIf { it > 0 }?.let { I18n.f(if (check) "{0} different" else "{0} found", it) },
             list.count { it.state == 3 }.takeIf { it > 0 }?.let { I18n.f("{0} not found", it) },
         ).joinToString(" · "), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
             items(list, key = { "${it.albumId}/${it.album}" }) { it0 ->
-                Row(Modifier.fillMaxWidth().clickable { TagSession.tracks = it0.tracks; TagSession.coverItem = if (review) null else it0; nav.go(Route.CoverR) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                Row(Modifier.fillMaxWidth().clickable { TagSession.tracks = it0.tracks; TagSession.coverItem = it0; nav.go(Route.CoverR) }.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    if (!review) Checkbox(it0.on && it0.candidate != null, { v -> it0.on = v }, enabled = it0.candidate != null && !job.busy)
-                    Box(Modifier.padding(end = 10.dp).size(52.dp)) {
-                        val c = it0.candidate
+                    val c = it0.candidate
+                    val offer = c != null && it0.same != true // 置き換え（または付ける）候補がある
+                    Checkbox(it0.on && offer, { v -> it0.on = v }, enabled = offer && !job.busy)
+                    // 今の画像（確認のとき）→ 候補
+                    if (it0.hasArt) AlbumArt(it0.albumId, Modifier.size(48.dp), 6.dp, track = it0.tracks.firstOrNull()?.uri)
+                    if (it0.hasArt && offer) Icon(Icons.Chevron, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (offer || !it0.hasArt) Box(Modifier.size(48.dp)) {
                         if (c != null) {
                             val bm by produceState<Bitmap?>(null, c.thumbUrl) { value = withContext(Dispatchers.IO) { CoverArt.thumb(c.thumbUrl) } }
                             bm?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop) }
-                        } else AlbumArt(if (review) it0.albumId else 0, Modifier.fillMaxSize(), 6.dp)
+                        } else AlbumArt(0, Modifier.fillMaxSize(), 6.dp)
                     }
-                    Column(Modifier.weight(1f)) {
+                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
                         androidx.compose.material3.Text(it0.album, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         androidx.compose.material3.Text(it0.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        val line = when {
-                            review -> it0.note
-                            it0.state == 1 -> tr("Searching…")
-                            it0.state == 2 -> it0.candidate!!.let { c -> (if (it0.weak) tr("Check:") + " " else "") + when (c.source) { "Folder" -> tr("Album folder"); "Device" -> tr("On this phone") + ": " + c.title; "Phone" -> tr("Image on phone"); else -> "${c.source}: ${c.title}" } }
-                            it0.state == 3 -> tr("Not found — tap to search")
-                            else -> ""
+                        val (line, color) = when {
+                            it0.state == 1 -> tr("Searching…") to MaterialTheme.colorScheme.primary
+                            it0.same == true -> tr("Same as now — OK") to MaterialTheme.colorScheme.primary
+                            it0.state == 2 && c != null -> ((if (it0.weak) tr("Check:") + " " else "") + (if (it0.hasArt) tr("Different image:") + " " else "") + srcLine(c)) to
+                                (if (it0.weak) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+                            it0.state == 3 -> tr("Not found — tap to search") to MaterialTheme.colorScheme.error
+                            it0.flagged -> (tr("Check:") + " " + it0.note) to MaterialTheme.colorScheme.tertiary
+                            else -> "" to MaterialTheme.colorScheme.primary
                         }
-                        if (line.isNotEmpty()) androidx.compose.material3.Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
-                            color = when { it0.state == 3 -> MaterialTheme.colorScheme.error; it0.weak || review -> MaterialTheme.colorScheme.tertiary; else -> MaterialTheme.colorScheme.primary })
+                        if (line.isNotEmpty()) androidx.compose.material3.Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = color)
                     }
-                    // 要確認：✓ で「この画像で OK」
-                    if (review) IconButton(onClick = { CoverLog.confirm(ctx, it0.album, it0.artist); job.items = list - it0 }) { Icon(Icons.Check, "OK") }
+                    // 要確認：✓ で「今の画像で OK」
+                    if (it0.flagged) IconButton(onClick = { job.confirm(ctx, it0) }) { Icon(Icons.Check, "OK") }
                 }
             }
         }
@@ -300,28 +334,35 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
             LinearProgressIndicator(progress = { if (job.total > 0) job.done.toFloat() / job.total else 0f }, Modifier.fillMaxWidth().padding(top = 4.dp))
             Text("Continues in the background", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (!review) Surface(tonalElevation = 3.dp) {
+        Surface(tonalElevation = 3.dp) {
             Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     enabled = job.phase != CoverJob.Phase.EMBEDDING, modifier = Modifier.weight(1f),
                     onClick = { if (job.phase == CoverJob.Phase.SEARCHING) job.stop() else job.search(ctx) },
-                ) { FitText(if (job.phase == CoverJob.Phase.SEARCHING) "Stop" else "Search") }
-                val chosen = list.count { it.on && it.candidate != null }
+                ) { FitText(if (job.phase == CoverJob.Phase.SEARCHING) "Stop" else if (check) "Re-check" else "Search") }
+                val chosen = list.count { it.on && it.candidate != null && it.same != true }
                 Button(
                     enabled = !job.busy && chosen > 0, modifier = Modifier.weight(1f),
                     onClick = {
-                        val uris = list.filter { it.on && it.candidate != null }.flatMap { it.tracks }.map { it.uri }
+                        val uris = list.filter { it.on && it.candidate != null && it.same != true }.flatMap { it.tracks }.map { it.uri }
                         grant(uris) {
                             job.embed(ctx) { r ->
-                                lvm.refresh(); Library.forgetArt()
+                                lvm.refresh()
                                 notify(I18n.f("Cover art updated for {0}", countLabel(r.ok, "song")))
                             }
                         }
                     },
-                ) { FitText(I18n.f("Embed ({0})", chosen)) }
+                ) { FitText(I18n.f(if (check) "Replace ({0})" else "Embed ({0})", chosen)) }
             }
         }
     }
 
     job.fails?.let { f -> WriteFailures(f) { job.fails = null } }
+}
+
+private fun srcLine(c: CoverArt.Candidate) = when (c.source) {
+    "Folder" -> tr("Album folder")
+    "Device" -> tr("On this phone") + ": " + c.title
+    "Phone" -> tr("Image on phone")
+    else -> "${c.source}: ${c.title}"
 }

@@ -50,11 +50,11 @@ import kotlinx.coroutines.withContext
 
 /** ジャケット。bitmap が無ければアルバム ID からサムネイルを読み、それも無ければ音符。 */
 @Composable
-fun AlbumArt(albumId: Long, modifier: Modifier, corner: Dp = 8.dp, bitmap: Bitmap? = null, artUrl: String? = null) {
+fun AlbumArt(albumId: Long, modifier: Modifier, corner: Dp = 8.dp, bitmap: Bitmap? = null, artUrl: String? = null, track: android.net.Uri? = null) {
     val ctx = LocalContext.current
     val thumb by produceState<Bitmap?>(bitmap, albumId, bitmap, artUrl, Library.artGen) {
         value = bitmap ?: withContext(Dispatchers.IO) {
-            if (artUrl != null) Library.remoteArt(artUrl) else Library.albumThumb(ctx, albumId)
+            if (artUrl != null) Library.remoteArt(artUrl) else Library.albumArt(ctx, albumId, track, 320)
         }
     }
     Box(
@@ -84,7 +84,7 @@ fun TrackRow(
     onClick: () -> Unit,
     actions: TrackActions,
     highlighted: Boolean = false,
-    leading: @Composable (() -> Unit)? = { AlbumArt(t.albumId, Modifier.size(48.dp), 6.dp, artUrl = t.artUrl) },
+    leading: @Composable (() -> Unit)? = { AlbumArt(t.albumId, Modifier.size(48.dp), 6.dp, artUrl = t.artUrl, track = if (t.isRemote) null else t.uri) },
     secondary: String = t.subtitle,
     extraMenu: List<Pair<String, () -> Unit>> = emptyList(),
 ) {

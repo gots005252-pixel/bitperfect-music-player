@@ -63,7 +63,8 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
                 if (kind == "ranking") TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri,
                     leading = { Text("${i + 1}", Modifier.width(40.dp), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) },
                     secondary = I18n.f("{0} plays", r.counts[t.uri.toString()] ?: 0) + " · " + t.displayArtist)
-                else TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri)
+                else TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri,
+                    secondary = r.reasons[t.uri.toString()]?.let { "${t.displayArtist} · $it" } ?: t.subtitle)
             }
         }
     }

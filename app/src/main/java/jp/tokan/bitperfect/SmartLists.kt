@@ -16,9 +16,12 @@ import java.util.Calendar
  * （端末内で決まった手順で選ぶ方式。文章を作る生成 AI は使っていない）。
  */
 object SmartLists {
-    val kinds = listOf("ranking", "shuffle", "recent", "season", "news")
+    val kinds = listOf("ranking", "shuffle", "recent", "season", "news", "anime", "drama", "film")
 
     fun title(kind: String) = when (kind) {
+        "anime" -> "Anime theme songs"
+        "drama" -> "TV drama theme songs"
+        "film" -> "Movie theme songs"
         "ranking" -> "Your most played"
         "shuffle" -> "All songs, shuffled"
         "recent" -> "Recently released"
@@ -26,7 +29,7 @@ object SmartLists {
         else -> "Picks from the news"
     }
 
-    data class Result(val tracks: List<Track>, val note: String, val counts: Map<String, Int> = emptyMap())
+    data class Result(val tracks: List<Track>, val note: String, val counts: Map<String, Int> = emptyMap(), val reasons: Map<String, String> = emptyMap())
 
     /** 一覧を作る（通信することがあるので UI スレッド外で呼ぶ）。 */
     fun build(ctx: Context, kind: String, all: List<Track>): Result =
@@ -43,6 +46,14 @@ object SmartLists {
             Result(l, if (l.isEmpty()) tr("Songs you play for 30 seconds or more are counted.") else tr("Counted when you play a song for 30 seconds or more."), c)
         }
         "shuffle" -> Result(all.shuffled(), I18n.f("{0} in random order", countLabel(all.size, "song")))
+        "anime", "drama", "film" -> {
+            val (found, fromWiki) = ThemeSongs.find(ctx, kind, all)
+            // 新しい順（同じ年は作品名・曲順で）
+            val l = found.keys.sortedWith(compareByDescending<Track> { it.year }.thenBy { found[it] }.thenBy { it.album }.thenBy { it.trackNo })
+            Result(l, if (l.isEmpty()) tr("No theme songs found. Songs are found from Wikidata and from tags such as genre “Anime”/“Soundtrack” or words like 主題歌・劇場版・ドラマ in titles.")
+                else I18n.f("{0} from Wikidata, {1} from tags", fromWiki, l.size - fromWiki),
+                reasons = found.filterValues { it.isNotEmpty() }.mapKeys { it.key.uri.toString() })
+        }
         "recent" -> {
             val l = all.filter { it.year > 0 }.sortedWith(compareByDescending<Track> { it.year }.thenByDescending { it.added }.thenBy { it.discNo }.thenBy { it.trackNo }).take(100)
             Result(l, tr("By release year (newest first)"))

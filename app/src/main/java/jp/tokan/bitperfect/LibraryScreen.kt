@@ -217,8 +217,8 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 // 自動のプレイリスト（編集・CD 書き込みはできない）
                 item { Text("Automatic", Modifier.padding(start = 20.dp, top = 12.dp, bottom = 2.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
                 items(SmartLists.kinds, key = { "smart:$it" }) { k ->
-                    ListRow(lead = { IconBox(when (k) { "ranking" -> Icons.Queue; "shuffle" -> Icons.Shuffle; "recent" -> Icons.Album; "season" -> Icons.Globe; else -> Icons.Radio }, accent = true) },
-                        title = tr(SmartLists.title(k)), sub = tr(when (k) { "ranking" -> "By how often you play"; "shuffle" -> "Every song in random order"; "recent" -> "Newest release years first"; "season" -> "Matches today’s season and weather"; else -> "Matches today’s news" })) {
+                    ListRow(lead = { IconBox(when (k) { "ranking" -> Icons.Queue; "shuffle" -> Icons.Shuffle; "recent" -> Icons.Album; "season" -> Icons.Globe; "news" -> Icons.Radio; "anime" -> Icons.Person; "drama" -> Icons.Disc; else -> Icons.Play }, accent = true) },
+                        title = tr(SmartLists.title(k)), sub = tr(when (k) { "ranking" -> "By how often you play"; "shuffle" -> "Every song in random order"; "recent" -> "Newest release years first"; "season" -> "Matches today’s season and weather"; "news" -> "Matches today’s news"; "anime" -> "Opening/ending and theme songs of anime"; "drama" -> "Theme songs of TV dramas"; else -> "Theme songs of films" })) {
                         nav.go(Route.SmartR(k))
                     }
                 }

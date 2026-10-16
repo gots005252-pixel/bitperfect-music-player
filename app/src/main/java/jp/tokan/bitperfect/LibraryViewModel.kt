@@ -57,6 +57,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(loading = false, tracks = tracks, albums = albums, artists = artists, folders = folders) }
             // アーティストの写真を裏で先に取っておく（一覧を開いたときにすぐ出るように）
             ArtistPhotos.prefetch(ctx, artists.map { it.name })
+            // 主題歌の作品データ（Wikipedia・Wikidata）も裏で用意しておく
+            ThemeSongs.prefetch(ctx)
         }
     }
 

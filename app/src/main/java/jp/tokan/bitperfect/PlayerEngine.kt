@@ -115,6 +115,8 @@ class PlayerEngine private constructor(private val app: Application) {
     private var castRetryPcm: android.net.Uri? = null    // 元のファイルで始まらなかった曲：WAV で送り直す
     private var castPcm = false                    // アンプ非対応の形式をデコードして WAV で送っている（シークは送り直し）
     private var castBaseMs = 0L                    // WAV で途中から送ったときの開始位置
+    private var castSetAt = 0L                      // アンプに曲を指示した時刻
+    private var castRecovered: android.net.Uri? = null // 途中で止まって再開を 1 回試した曲
     private var castNoSeek: DlnaRenderer? = null    // シークを受け付けないアンプ（途中からの再生は WAV で送る）          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
 
     // 公式ガイド: 現状 USB デバイス上の USAGE_MEDIA のみ BIT_PERFECT 経路を設定できる
@@ -830,6 +832,7 @@ class PlayerEngine private constructor(private val app: Application) {
                     else -> LocalServer.urlFor(ctx, track.uri, ff, track.ext)
                 }
                 if (runCatching { Renderers.state(r) }.getOrNull().let { it == "PLAYING" || it == "PAUSED_PLAYBACK" }) runCatching { Renderers.stop(r) }
+                castSetAt = SystemClock.elapsedRealtime()
                 Renderers.setUri(r, url, track, ff)
                 // すぐ再生を指示（多くの機器はこのまま読み込みを始める）。準備中で断られたときだけ待って再指示
                 if (runCatching { Renderers.play(r) }.isFailure) {
@@ -860,41 +863,73 @@ class PlayerEngine private constructor(private val app: Application) {
         positionJob?.cancel()
         positionJob = scope.launch {
             var sawPlaying = false; var lastPos = 0L; var lastDur = 0L; var tick = 0; var waited = 0; var lastTs = ""
+            var playedSec = 0          // アンプが「再生中」だった秒数（アンプが位置を返さない機種でも曲の終わりを判断できるように）
+            var still = 0; var prevAmpPos = -1L
+            // 曲の長さ：端末が知っている長さを優先（WAV で送るとアンプが長さを返さない機種がある）
+            fun dur(): Long = track.durationMs.takeIf { it > 0 } ?: (if (lastDur > 0) castBaseMs + lastDur else 0L)
+            fun pos(): Long = maxOf(castBaseMs + lastPos, startMs + playedSec * 1000L)
+            fun nearEnd(): Boolean { val d = dur(); return d > 0 && pos() >= d - 8_000 }
+            /** 途中で止まった：1 回だけその位置から再開、2 回目は（終わり近くなら次へ、そうでなければ一時停止） */
+            fun recover(why: String): Boolean {
+                if (nearEnd()) { addMessage("${r.name}: $why near the end — next song"); advanceAfterEnd(); return true }
+                if (castRecovered != track.uri) {
+                    castRecovered = track.uri
+                    addMessage("${r.name}: $why at ${pos() / 1000}s — resuming from there")
+                    playIndex(_state.value.index, pos()); return true
+                }
+                return false
+            }
             while (true) {
                 delay(1000)
                 val st = withContext(castIo) { runCatching { Renderers.state(r) to Renderers.position(r) }.getOrNull() } ?: continue
                 val (ts, pd) = st
                 if (ts != lastTs) { addMessage("${r.name}: $ts"); lastTs = ts }
-                // 再生が始まらない：3 秒後に一度だけ再生を指示し直し、10 秒たっても駄目なら知らせる
+                // 再生が始まらない
                 if (!sawPlaying && ts != "PLAYING") {
                     waited++
                     if (waited == 3 && ts == "STOPPED") withContext(castIo) { runCatching { Renderers.play(r) } }
-                    // 元のファイルで始まらない：一度だけ、スマホでデコードした WAV で送り直す（多くのアンプが確実に再生できる形式）
-                    if (waited == 6 && !castPcm && castRetryPcm != track.uri) {
-                        addMessage("${r.name} did not start with the original file (state: $ts). Resending as decoded WAV.")
+                    // アンプがファイルを取りに来たか（来ていれば読み込み中なので、もう少し待つ）
+                    val fetched = LocalServer.lastRequestAt > castSetAt || track.isRemote && !track.podcast && track.uri.scheme != "https"
+                    // 元のファイルで始まらない：一度だけ WAV で送り直す。取りに来ていないなら 6 秒、来ているなら 15 秒待ってから
+                    if (((waited == 6 && !fetched) || waited == 15) && !castPcm && castRetryPcm != track.uri) {
+                        addMessage("${r.name} did not start with the original file (state: $ts${if (fetched) ", file was requested" else ", file never requested"}). Resending as decoded WAV.")
                         castRetryPcm = track.uri
                         playIndex(_state.value.index, startMs)
                         return@launch
                     }
-                    if (waited == 10) {
+                    if (waited == 20) {
                         addMessage("${r.name} did not start playing (state: $ts). If the log has no “Amp requested” line, the amp never fetched the file.", banner = true)
                         _state.update { it.copy(playState = PlayState.PAUSED) }
                     }
                 }
-                if (ts == "PLAYING") { sawPlaying = true; lastPos = pd.first; if (pd.second > 0) lastDur = pd.second }
+                if (ts == "PLAYING") {
+                    sawPlaying = true; playedSec++
+                    if (pd.first > 0) lastPos = pd.first
+                    if (pd.second > 0) lastDur = pd.second
+                    // 位置が進まない（音が止まった）・曲の長さを過ぎても終わらない → 立て直す
+                    if (pd.first == prevAmpPos && pd.first > 0) still++ else still = 0
+                    prevAmpPos = pd.first
+                    val d = dur()
+                    if (still >= 12 || (d > 0 && startMs + playedSec * 1000L > d + 10_000)) {
+                        if (recover(if (still >= 12) "playback stalled" else "did not finish")) return@launch
+                        advanceAfterEnd(); return@launch
+                    }
+                }
                 if (sawPlaying && (ts == "STOPPED" || ts == "NO_MEDIA_PRESENT") && _state.value.playState == PlayState.PLAYING) {
-                    if (lastDur > 0 && lastPos > lastDur - 5000) { advanceAfterEnd(); return@launch }
+                    // アンプが止まった：曲の終わりなら次へ。途中なら 1 回だけ再開（2 回目はアンプ側で止めたとみなす）
+                    if (nearEnd()) { advanceAfterEnd(); return@launch }
+                    if (recover("stopped")) return@launch
                     _state.update { it.copy(playState = PlayState.PAUSED) } // アンプ側で止められた
                     continue
                 }
                 _state.update {
                     it.copy(
-                        positionMs = if (ts == "PLAYING" || ts == "PAUSED_PLAYBACK") castBaseMs + pd.first else it.positionMs,
+                        positionMs = if (ts == "PLAYING" || ts == "PAUSED_PLAYBACK") (if (pd.first > 0) castBaseMs + pd.first else pos()) else it.positionMs,
                         durationMs = if (pd.second > 0 && !castPcm) pd.second else it.durationMs,
                         playState = when (ts) { "PLAYING" -> PlayState.PLAYING; "PAUSED_PLAYBACK" -> PlayState.PAUSED; else -> it.playState },
                     )
                 }
-                if (track.podcast && ++tick % 5 == 0 && ts == "PLAYING") Podcasts.savePosition(track.uri.toString(), castBaseMs + pd.first)
+                if (track.podcast && ++tick % 5 == 0 && ts == "PLAYING") Podcasts.savePosition(track.uri.toString(), pos())
             }
         }
     }

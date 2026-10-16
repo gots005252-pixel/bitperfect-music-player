@@ -25,6 +25,8 @@ object LocalServer {
 
     /** 動作記録（アンプからの要求と応答）。再生画面の Log に出す。 */
     @Volatile var log: (String) -> Unit = {}
+    /** アンプが最後にファイルを取りに来た時刻（elapsedRealtime）。アンプが読み込み中かどうかの判断に使う。 */
+    @Volatile var lastRequestAt = 0L
 
     private var socket: ServerSocket? = null
     private val files = ConcurrentHashMap<String, Entry>()
@@ -149,6 +151,7 @@ object LocalServer {
         val token = path.substringAfter("/m/", "").substringBefore('.')
         val e = files[token]
         val rangeHdr = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter(':')?.trim()
+        lastRequestAt = android.os.SystemClock.elapsedRealtime()
         log("Amp requested $method ${path.substringAfterLast('.')}${rangeHdr?.let { " ($it)" } ?: ""} from ${c.inetAddress.hostAddress}")
         if ((method != "GET" && method != "HEAD") || e == null) { log("→ 404 (unknown file)"); return status(out, "404 Not Found") }
         if (e.pcm) return servePcm(out, method, e)

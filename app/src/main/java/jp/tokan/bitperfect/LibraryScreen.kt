@@ -306,7 +306,7 @@ fun AlbumDetail(album: Album?, nav: LibNav) {
         DetailTop(nav, album?.let { listOf(
             "Add all to playlist…" to { nav.addAllToPlaylist(it.tracks) },
             "Edit tags…" to { nav.go(Route.TagSelectR("album", "${it.id}/${it.title}", it.title)) },
-            "Get cover art…" to { TagSession.tracks = it.tracks; nav.go(Route.CoverR) },
+            "Get cover art…" to { TagSession.tracks = it.tracks; TagSession.coverItem = null; nav.go(Route.CoverR) },
         ) } ?: emptyList())
         if (album == null) return@Column Text("Album not found", Modifier.padding(24.dp))
         val multiDisc = album.tracks.map { it.discNo }.distinct().size > 1

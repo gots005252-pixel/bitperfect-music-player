@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -74,6 +75,27 @@ object CoverArt {
     private const val UA = "TokanPlayer/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
     /** content:// の画像（フォルダ内のジャケット）を読むため。 */
     @Volatile var app: android.content.Context? = null
+    /** 端末内のアルバム（似た名前のアルバムの画像を流用するため）。 */
+    @Volatile var library: List<Album> = emptyList()
+
+    /**
+     * 端末内の、同じアーティストで名前の近いアルバム（「Disc 1」と「Disc 2」、通常盤と初回盤など）で、
+     * すでにジャケット画像があるもの。その画像を流用する。
+     */
+    fun deviceCandidates(album: String, names: Collection<String>, self: List<Track>): List<Candidate> {
+        val ctx = app ?: return emptyList()
+        if (names.isEmpty()) return emptyList()
+        val mine = self.map { it.uri }.toSet()
+        return library.asSequence()
+            .filter { a -> a.tracks.none { it.uri in mine } && CoverMatch.artistOk(a.artist, names) }
+            .map { a -> a to CoverMatch.sim(a.title, album) }
+            .filter { it.second >= 0.85 }
+            .sortedByDescending { it.second }
+            .filter { (a, _) -> Library.albumThumb(ctx, a.id, 96) != null }
+            .take(4)
+            .map { (a, _) -> Candidate("Device", a.title, a.artist, "device:${a.id}:${a.tracks.first().uri}", "device:${a.id}:${a.tracks.first().uri}", a.tracks.size, a.year) }
+            .toList()
+    }
 
     private val primaryCountry get() = if (I18n.lang == "ja") "jp" else "us"
     private val otherCountry get() = if (I18n.lang == "ja") "us" else "jp"
@@ -92,10 +114,11 @@ object CoverArt {
             async(Dispatchers.IO) { runCatching { apple("$artist $a", otherCountry) }.getOrDefault(emptyList()) },
         ).awaitAll()
         val nm = names.await()
+        val device = runCatching { deviceCandidates(album, nm, tracks) }.getOrDefault(emptyList())
         val out = ArrayList<Candidate>()
         for (i in 0 until (jobs.maxOfOrNull { it.size } ?: 0)) jobs.forEach { l -> l.getOrNull(i)?.let { out += it } }
         // アーティストが一致する候補だけ（アーティスト欄が空なら全部）。フォルダの画像は自分のファイルなので残す
-        out.distinctBy { it.fullUrl }.filter { it.source == "Folder" || nm.isEmpty() || CoverMatch.artistOk(it.artist, nm) }
+        device + out.distinctBy { it.fullUrl }.filter { it.source == "Folder" || nm.isEmpty() || CoverMatch.artistOk(it.artist, nm) }
             .sortedByDescending { if (it.source == "Folder") 9.0 else CoverMatch.sim(it.title, album) }
     }
 
@@ -132,6 +155,8 @@ object CoverArt {
         // 同じ人とみなす名前：手元の名前・名前の統一ルール・MusicBrainz の別名（ローマ字・漢字など）
         val names = CoverMatch.artistNames(artist, rules, if (stop()) emptyList() else runCatching { aliases(artist) }.getOrDefault(emptyList()))
         val queryNames = names.toList().take(3)
+        // 端末内の似た名前のアルバムの画像（ネットより先に。名前がほぼ同じなら確か）
+        deviceCandidates(album, names, tracks).firstOrNull()?.let { c -> return Match(c, CoverMatch.sim(c.title, album) >= 0.9) }
         // 検索に使うアルバム名：版の説明などを外した形と、括弧・副題もすべて外した形
         val titles = linkedSetOf(CoverMatch.cleanTitle(album), CoverMatch.bareTitle(album)).filter { it.isNotBlank() }
         var top: Candidate? = null; var topLevel = CoverMatch.Level.NONE; var topScore = 0.0
@@ -343,6 +368,18 @@ object CoverArt {
     /** 画像のバイト列。見つからなければ null。 */
     fun download(url: String, max: Int = 8 * 1024 * 1024): ByteArray? {
         if (url.startsWith("content://")) return app?.contentResolver?.openInputStream(android.net.Uri.parse(url))?.use { it.readBytes() }
+        if (url.startsWith("file:")) return java.io.File(android.net.Uri.parse(url).path!!).takeIf { it.exists() }?.readBytes()
+        if (url.startsWith("device:")) {
+            // 端末内のアルバムの画像：曲に埋め込まれた画像、無ければ端末のアルバム画像
+            val ctx = app ?: return null
+            val id = url.removePrefix("device:").substringBefore(':').toLongOrNull() ?: 0L
+            val track = android.net.Uri.parse(url.removePrefix("device:").substringAfter(':'))
+            val r = android.media.MediaMetadataRetriever()
+            val emb = try { r.setDataSource(ctx, track); r.embeddedPicture } catch (_: Exception) { null } finally { r.release() }
+            if (emb != null) return emb
+            val bm = Library.albumThumb(ctx, id, 1000) ?: return null
+            return ByteArrayOutputStream().also { bm.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
+        }
         val c = open(url)
         return try {
             if (c.responseCode != 200) null else c.inputStream.use { inp ->
@@ -402,54 +439,76 @@ object CoverArt {
 }
 
 /**
- * ジャケット画像をネットから選び直す画面。対象は TagSession の曲（アルバムの全曲など）。
- * 選んだ画像を各曲のファイルに埋め込む（古い画像と置き換え）。
+ * ジャケット画像を選ぶ画面。いまの画像を上に出し、候補を大きめに並べる。
+ * 候補をタップすると大きく表示し、「この画像にする」で決める。
+ *  - ジャケット一括の一覧から開いたとき：選んだ画像をその行に入れて一覧に戻る（「埋め込む」でまとめて反映）
+ *  - アルバムのメニューなどから開いたとき：選んだらすぐ埋め込む
  */
 @Composable
 fun CoverScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> Unit) {
     val tracks = remember { TagSession.tracks.filter(TagEditor::editable) }
+    val item = remember { TagSession.coverItem }
     fun common(f: (Track) -> String?) = tracks.mapNotNull(f).groupingBy { it }.eachCount().maxByOrNull { it.value }?.key.orEmpty()
     var album by rememberSaveable { mutableStateOf(common { it.album }) }
     var artist by rememberSaveable { mutableStateOf(common { it.albumArtist ?: it.artist }) }
     var query by remember { mutableStateOf(album to artist) }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    remember { CoverArt.app = ctx.applicationContext; CoverArt.library = lvm.state.value.albums; 0 }
     val results by produceState<List<CoverArt.Candidate>?>(null, query) {
         value = null
         value = if (query.first.isBlank() && query.second.isBlank()) emptyList() else CoverArt.search(query.first, query.second, tracks)
     }
-    var picked by remember { mutableStateOf<CoverArt.Candidate?>(null) }
+    var preview by remember { mutableStateOf<CoverArt.Candidate?>(null) }
     val broken = remember { mutableStateListOf<String>() } // 画像を読めなかった候補
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    remember { CoverArt.app = ctx.applicationContext; 0 }
     val saver = rememberTagSaver(lvm) { r ->
         Library.forgetArt(); notify(resultMessageCover(r))
         if (r.failed.isEmpty()) { CoverLog.confirm(ctx, album, artist); tracks.firstOrNull()?.let { CoverLog.confirm(ctx, it.displayAlbum, it.groupArtist) }; nav.back() }
     }
-    // 端末の画像（Google や Amazon の画像検索でブラウザから保存したものなど）を使う。写真の選択画面なので権限は要らない
+
+    /** 決めた画像を使う：一覧から来たならその行へ、そうでなければすぐ埋め込む。 */
+    fun adopt(c: CoverArt.Candidate) {
+        if (item != null) {
+            item.candidate = c; item.state = 2; item.weak = false; item.on = true
+            notify(tr("Chosen. Tap Embed to apply.")); nav.back(); return
+        }
+        busy = true
+        scope.launch {
+            val img = withContext(Dispatchers.IO) { runCatching { (CoverArt.download(c.fullUrl) ?: CoverArt.download(c.thumbUrl))?.let(CoverArt::prepare) }.getOrNull() }
+            busy = false
+            if (img == null) notify(tr("Couldn’t download the image")) else saver.start(tracks.map { it to TagChange(cover = img) })
+        }
+    }
+
+    // 端末の画像（Google や Amazon の画像検索でブラウザから保存したものなど）。写真の選択画面なので権限は要らない
     val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
-            val img = withContext(Dispatchers.IO) { runCatching { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let(CoverArt::prepare) }.getOrNull() }
-            if (img == null) notify(tr("Couldn’t read the image")) else saver.start(tracks.map { it to TagChange(cover = img) })
+            // 選んだ画像は一時的にしか読めないので、すぐ手元（アプリ内）に写しておく
+            val f = withContext(Dispatchers.IO) {
+                runCatching {
+                    val b = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let(CoverArt::prepare) ?: return@runCatching null
+                    java.io.File(ctx.cacheDir, "cover_${System.currentTimeMillis()}.jpg").also { it.writeBytes(b) }
+                }.getOrNull()
+            }
+            if (f == null) notify(tr("Couldn’t read the image"))
+            else preview = CoverArt.Candidate("Phone", tr("Image on phone"), artist, android.net.Uri.fromFile(f).toString(), android.net.Uri.fromFile(f).toString())
         }
     }
     fun openWeb(url: String) = runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
 
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav)
-        Text("Get cover art", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(I18n.f("The chosen image is embedded in {0}.", countLabel(tracks.size, "song")), Modifier.padding(horizontal = 20.dp),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        // 見つからないとき：ブラウザで Google・Amazon の画像を探して保存し、「端末の画像」で選ぶ
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val q = java.net.URLEncoder.encode("$artist $album".trim(), "UTF-8")
-            androidx.compose.material3.TextButton(onClick = { openWeb("https://www.google.com/search?tbm=isch&q=$q") }, Modifier.weight(1f)) { FitText("Google Images") }
-            androidx.compose.material3.TextButton(onClick = { openWeb((if (I18n.lang == "ja") "https://www.amazon.co.jp" else "https://www.amazon.com") + "/s?i=popular&k=$q") }, Modifier.weight(1f)) { FitText("Amazon") }
-            androidx.compose.material3.TextButton(enabled = tracks.isNotEmpty() && !saver.busy, onClick = {
-                pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }, modifier = Modifier.weight(1f)) { FitText("Image on phone") }
+        // いまの画像と、操作の説明
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            AlbumArt(tracks.firstOrNull()?.albumId ?: 0, Modifier.size(64.dp), 8.dp)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                androidx.compose.material3.Text(album.ifBlank { tr("Unknown album") }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                androidx.compose.material3.Text(artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Tap an image to use it", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
         }
-        Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(16.dp, 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(album, { album = it }, Modifier.weight(1f), label = { FitText("Album") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { query = album.trim() to artist.trim() }))
             OutlinedTextField(artist, { artist = it }, Modifier.weight(1f), label = { FitText("Artist") }, singleLine = true,
@@ -458,47 +517,73 @@ fun CoverScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> Unit) {
         val r = results
         when {
             tracks.isEmpty() -> Text("No editable songs here (FLAC, MP3, M4A and WAV on this device can be edited).", Modifier.padding(20.dp))
-            r == null -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            r.none { it.thumbUrl !in broken } -> Text("No cover art found. Try fewer or different words.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else -> LazyVerticalGrid(GridCells.Fixed(3), Modifier.weight(1f), contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            r == null -> Box(Modifier.fillMaxWidth().weight(1f).padding(32.dp), contentAlignment = Alignment.TopCenter) { CircularProgressIndicator() }
+            r.none { it.thumbUrl !in broken } -> Text("No cover art found. Try fewer or different words.", Modifier.weight(1f).padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else -> LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f), contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(r.filter { it.thumbUrl !in broken }, key = { it.fullUrl }) { c ->
                     val bm by produceState<Bitmap?>(null, c.thumbUrl) {
                         value = withContext(Dispatchers.IO) { CoverArt.thumb(c.thumbUrl) }
                         if (value == null) broken += c.thumbUrl
                     }
-                    val sel = picked == c
-                    Column(Modifier.clickable { picked = c }) {
-                        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp))
-                            .border(if (sel) 3.dp else 0.dp, if (sel) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(8.dp)),
-                            contentAlignment = Alignment.Center) {
+                    Column(Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = bm != null && !busy && !saver.busy) { preview = c }) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
                             bm?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: CircularProgressIndicator(Modifier.padding(24.dp))
                         }
-                        androidx.compose.material3.Text(if (c.source == "Folder") tr("Folder image") else c.title, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        androidx.compose.material3.Text(if (c.source == "Folder") tr("In the album folder") else "${c.artist} · ${c.source}", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        androidx.compose.material3.Text(sourceLabel(c), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                        androidx.compose.material3.Text(c.title, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
         SaveProgress(saver)
+        // 見つからないとき：ブラウザで Google・Amazon の画像を探して保存し、「端末の画像」で選ぶ
         Surface(tonalElevation = 3.dp) {
-            Button(
-                enabled = picked != null && !busy && !saver.busy && tracks.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth().padding(16.dp, 8.dp),
-                onClick = {
-                    val c = picked ?: return@Button
-                    busy = true
-                    scope.launch {
-                        val img = withContext(Dispatchers.IO) { runCatching { (CoverArt.download(c.fullUrl) ?: CoverArt.download(c.thumbUrl))?.let(CoverArt::prepare) }.getOrNull() }
-                        busy = false
-                        if (img == null) { notify(tr("Couldn’t download the image")); return@launch }
-                        saver.start(tracks.map { it to TagChange(cover = img) })
-                    }
-                },
-            ) { Text(if (busy) "Downloading…" else "Use this cover") }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val q = java.net.URLEncoder.encode("$artist $album".trim(), "UTF-8")
+                androidx.compose.material3.TextButton(onClick = { openWeb("https://www.google.com/search?tbm=isch&q=$q") }, Modifier.weight(1f)) { FitText("Google Images") }
+                androidx.compose.material3.TextButton(onClick = { openWeb((if (I18n.lang == "ja") "https://www.amazon.co.jp" else "https://www.amazon.com") + "/s?i=popular&k=$q") }, Modifier.weight(1f)) { FitText("Amazon") }
+                androidx.compose.material3.TextButton(enabled = tracks.isNotEmpty() && !saver.busy, onClick = {
+                    pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }, modifier = Modifier.weight(1f)) { FitText("Image on phone") }
+            }
         }
     }
+
+    // 大きく表示して決める
+    preview?.let { c ->
+        val bm by produceState<Bitmap?>(null, c.fullUrl) {
+            value = withContext(Dispatchers.IO) { CoverArt.thumb(c.thumbUrl) }
+            // 大きい画像も読んで大きさを確かめる
+            withContext(Dispatchers.IO) { runCatching { CoverArt.download(c.fullUrl)?.let { b -> BitmapFactory.decodeByteArray(b, 0, b.size) } }.getOrNull() }?.let { value = it }
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { preview = null },
+            title = null,
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                        bm?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } ?: CircularProgressIndicator()
+                    }
+                    androidx.compose.material3.Text(c.title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    androidx.compose.material3.Text(listOfNotNull(c.artist.ifBlank { null }, sourceLabel(c), bm?.let { "${it.width}×${it.height}" }).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { preview = null; adopt(c) }, enabled = bm != null) { Text("Use this cover") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { preview = null }) { Text("Back") } },
+        )
+    }
+}
+
+private fun sourceLabel(c: CoverArt.Candidate): String = when (c.source) {
+    "Folder" -> tr("Album folder")
+    "Device" -> tr("On this phone")
+    "Phone" -> tr("Image on phone")
+    else -> c.source
 }
 
 private fun resultMessageCover(r: TagEditor.Result): String =

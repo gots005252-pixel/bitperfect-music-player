@@ -68,6 +68,8 @@ object NameRules {
 /** タグ編集の対象（画面の間で受け渡す。一覧が長くなるので画面の行き先には入れない）。 */
 object TagSession {
     var tracks: List<Track> = emptyList()
+    /** ジャケット一括の一覧から開いたときの行（選んだ画像はその行に入れて一覧へ戻る）。null なら選んだらすぐ埋め込む。 */
+    var coverItem: CoverJob.Item? = null
 }
 
 /** 端末内の曲のタグを書き換える。書き換えた後は Android の音楽一覧（MediaStore）に読み直させる。 */

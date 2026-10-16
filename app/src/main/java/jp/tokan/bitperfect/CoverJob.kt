@@ -116,6 +116,7 @@ object CoverJob {
         job?.cancel()
         mode = m; items = null; phase = Phase.SCANNING
         val app = ctx.applicationContext
+        CoverArt.app = app; CoverArt.library = lib.albums
         job = scope.launch {
             val albums = lib.albums.filter { it.title != Track.UNKNOWN_ALBUM }.map { a -> a to a.tracks.filter(TagEditor::editable) }.filter { it.second.isNotEmpty() }
             val out = withContext(Dispatchers.IO) {
@@ -266,7 +267,7 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
         ).joinToString(" · "), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
             items(list, key = { "${it.albumId}/${it.album}" }) { it0 ->
-                Row(Modifier.fillMaxWidth().clickable { TagSession.tracks = it0.tracks; nav.go(Route.CoverR) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                Row(Modifier.fillMaxWidth().clickable { TagSession.tracks = it0.tracks; TagSession.coverItem = if (review) null else it0; nav.go(Route.CoverR) }.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (!review) Checkbox(it0.on && it0.candidate != null, { v -> it0.on = v }, enabled = it0.candidate != null && !job.busy)
                     Box(Modifier.padding(end = 10.dp).size(52.dp)) {
@@ -282,7 +283,7 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
                         val line = when {
                             review -> it0.note
                             it0.state == 1 -> tr("Searching…")
-                            it0.state == 2 -> it0.candidate!!.let { c -> (if (it0.weak) tr("Check:") + " " else "") + if (c.source == "Folder") tr("Album folder") else "${c.source}: ${c.title}" }
+                            it0.state == 2 -> it0.candidate!!.let { c -> (if (it0.weak) tr("Check:") + " " else "") + when (c.source) { "Folder" -> tr("Album folder"); "Device" -> tr("On this phone") + ": " + c.title; "Phone" -> tr("Image on phone"); else -> "${c.source}: ${c.title}" } }
                             it0.state == 3 -> tr("Not found — tap to search")
                             else -> ""
                         }

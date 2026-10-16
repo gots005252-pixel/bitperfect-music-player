@@ -121,8 +121,11 @@ object CoverArt {
         val out = ArrayList<Candidate>()
         for (i in 0 until (jobs.maxOfOrNull { it.size } ?: 0)) jobs.forEach { l -> l.getOrNull(i)?.let { out += it } }
         // アーティストが一致する候補だけ（アーティスト欄が空なら全部）。フォルダの画像は自分のファイルなので残す
-        device + out.distinctBy { it.fullUrl }.filter { it.source == "Folder" || nm.isEmpty() || CoverMatch.artistOk(it.artist, nm) }
-            .sortedByDescending { if (it.source == "Folder") 9.0 else CoverMatch.sim(it.title, album) }
+        // アルバム名とアーティストの組み合わせが似ている順（フォルダの画像は先頭）。まったく別物は除く
+        device + out.distinctBy { it.fullUrl }
+            .map { c -> c to if (c.source == "Folder") (CoverMatch.Level.STRONG to 9.0) else CoverMatch.level(c.title, c.artist, album, nm, tracks.size, 0, c.tracks, c.year) }
+            .filter { (c, r) -> c.source == "Folder" || nm.isEmpty() || r.first != CoverMatch.Level.NONE }
+            .sortedByDescending { it.second.second }.map { it.first }
     }
 
     // 問い合わせの間隔（Apple は 1 分に 20 回ほど、MusicBrainz は 1 秒に 1 回まで）
@@ -170,8 +173,9 @@ object CoverArt {
         // 検索に使うアルバム名：版の説明などを外した形と、括弧・副題もすべて外した形
         val titles = linkedSetOf(CoverMatch.cleanTitle(album), CoverMatch.bareTitle(album)).filter { it.isNotBlank() }
         var top: Candidate? = null; var topLevel = CoverMatch.Level.NONE; var topScore = 0.0
+        // アルバム名とアーティストの組み合わせがいちばん似ている候補（点数の最も高いもの）を残す
         fun take(c: Candidate, lv: CoverMatch.Level, sc: Double) {
-            if (lv > topLevel || (lv == topLevel && lv != CoverMatch.Level.NONE && sc > topScore)) { top = c; topLevel = lv; topScore = sc }
+            if (lv != CoverMatch.Level.NONE && (top == null || sc > topScore)) { top = c; topLevel = lv; topScore = sc }
         }
         fun consider(list: List<Candidate>): Boolean {
             for (c in list) {
@@ -200,10 +204,14 @@ object CoverArt {
         }
         // 6. 曲名から
         if (topLevel != CoverMatch.Level.STRONG && !stop()) {
-            runCatching { byTracks(album, artist, tracks, names) }.getOrNull()?.let { (c, lv) -> take(c, lv, 2.5) }
+            runCatching { byTracks(album, artist, tracks, names) }.getOrNull()?.let { (c, lv) ->
+                // 2 曲以上が同じ盤＝その盤である可能性が高いので、点数を上げる
+                val sc = CoverMatch.level(c.title, c.artist, album, names, n, year, c.tracks, c.year).second + if (lv == CoverMatch.Level.STRONG) 0.3 else 0.1
+                take(c, lv, sc)
+            }
         }
         // 7. MusicBrainz の個々の盤
-        if (topLevel == CoverMatch.Level.NONE && !stop()) {
+        if (topLevel != CoverMatch.Level.STRONG && !stop()) {
             throttle("mb", 1100)
             consider(runCatching { caa(musicBrainz(titles.first(), artist)) }.getOrDefault(emptyList()))
         }

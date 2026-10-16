@@ -148,30 +148,44 @@ object CoverMatch {
 
     enum class Level { NONE, WEAK, STRONG }
 
+    /** アーティストの似ている度合い 0〜1（一致とみなせるなら 1）。 */
+    fun artistSim(cand: String, names: Collection<String>): Double {
+        if (cand.isBlank() || names.isEmpty()) return 0.0
+        if (artistOk(cand, names)) return 1.0
+        val cv = artistVariants(cand).filter { !it.startsWith("+") && !it.startsWith("#") }
+        val mv = names.flatMap { artistVariants(it) }.filter { !it.startsWith("+") && !it.startsWith("#") }.toSet()
+        var best = 0.0
+        for (x in cv) for (y in mv) best = maxOf(best, baseSim(x, y))
+        return best
+    }
+
     /**
-     * 合う度合い：STRONG＝そのまま使ってよい、WEAK＝間違っているかもしれない（「要確認」に残す）。
-     * アーティストが一致しない候補は使わない。アルバム名は「削った形」どうしで比べる。
-     * 曲数・発売年が分かれば食い違いを確かめる（手元の曲数の方が多い→別の盤、年が大きく違う→要確認）。
+     * 「アルバム名とアーティスト名の組み合わせ」の似ている度合い（点数）と、確かさ。
+     * 点数＝アルバム名 60%＋アーティスト 40%（曲数・発売年が合えば少し足し、食い違えば少し引く）。
+     * いちばん点数の高い候補を採用する。
+     *  - STRONG：アーティストが一致し、アルバム名もほぼ同じ（曲数・年の食い違いなし）→ そのまま
+     *  - WEAK：それ以外でいちばん近いもの → 採用するが「要確認」に残す
+     *  - NONE：別物（アーティストが一致せず、アルバム名も十分に似ていない）→ 使わない
      */
     fun level(
         title: String, candArtist: String, album: String, names: Collection<String>,
         localTracks: Int = 0, localYear: Int = 0, candTracks: Int = 0, candYear: Int = 0,
     ): Pair<Level, Double> {
-        if (!artistOk(candArtist, names)) return Level.NONE to 0.0
+        val aOk = artistOk(candArtist, names)
+        val a = if (aOk) 1.0 else artistSim(candArtist, names)
         val t = sim(title, album)
-        var score = t * 2
         val tracksBad = candTracks > 0 && localTracks > candTracks + 1
         // 年の違いは、曲数まで一致していれば再発盤（同じジャケットが多い）とみなして問わない
         val yearBad = candYear > 0 && localYear > 0 && kotlin.math.abs(candYear - localYear) > 2 && !(candTracks > 0 && candTracks == localTracks)
-        if (candTracks > 0 && localTracks > 0) score += if (candTracks == localTracks) 0.3 else if (tracksBad) -0.5 else 0.0
-        if (candYear > 0 && localYear > 0) score += if (candYear == localYear) 0.2 else if (yearBad) -0.3 else 0.0
-        var lv = when {
-            t >= 0.9 -> Level.STRONG
-            t >= 0.75 -> Level.WEAK  // 同じアーティストの似た名前の盤
+        var score = 0.6 * t + 0.4 * a
+        if (candTracks > 0 && localTracks > 0) score += if (candTracks == localTracks) 0.05 else if (tracksBad) -0.1 else 0.0
+        if (candYear > 0 && localYear > 0) score += if (candYear == localYear) 0.03 else if (yearBad) -0.05 else 0.0
+        val lv = when {
+            aOk && t >= 0.9 && !tracksBad && !yearBad -> Level.STRONG
+            aOk -> Level.WEAK                    // 同じアーティストのいちばん近い盤
+            t >= 0.8 || (a >= 0.6 && t >= 0.5) -> Level.WEAK  // アーティストの表記が違うかもしれない盤
             else -> Level.NONE
         }
-        if (lv == Level.STRONG && (tracksBad || yearBad)) lv = Level.WEAK
-        if (tracksBad && t < 0.9) lv = Level.NONE
         return lv to score
     }
 }

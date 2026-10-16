@@ -105,7 +105,10 @@ object CoverArt {
         val a = CoverMatch.cleanTitle(album)
         val bare = CoverMatch.bareTitle(album).takeIf { it != a }
         val rules = app?.let { NameRules.load(it) } ?: emptyMap()
-        val names = async(Dispatchers.IO) { CoverMatch.artistNames(artist, rules, runCatching { aliases(artist) }.getOrDefault(emptyList())) }
+        val names = async(Dispatchers.IO) {
+            CoverMatch.artistNames(artist, rules, runCatching { aliases(artist) }.getOrDefault(emptyList())) +
+                (if (artist.isBlank()) emptyList() else localArtists(tracks, artist).flatMap { CoverMatch.artistNames(it, rules) })
+        }
         val jobs = listOf(
             async(Dispatchers.IO) { runCatching { folderImages(tracks) }.getOrDefault(emptyList()) },
             async(Dispatchers.IO) { runCatching { apple("$artist $a", primaryCountry) + (bare?.let { apple("$artist $it", primaryCountry) } ?: emptyList()) }.getOrDefault(emptyList()) },
@@ -134,6 +137,11 @@ object CoverArt {
 
     data class Match(val candidate: Candidate, val strong: Boolean)
 
+    /** アルバムの曲に書かれているアーティスト名（多い順に最大 5 つ。「不明」は除く）。 */
+    private fun localArtists(tracks: List<Track>, main: String): List<String> =
+        tracks.flatMap { listOfNotNull(it.albumArtist, it.artist) }.filter { it.isNotBlank() && it != main && it != Track.UNKNOWN_ARTIST }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.take(5)
+
     /**
      * まとめて付けるとき用：一番合う候補（無ければ null）。strong=false は「要確認」。
      * 確かな候補が見つかった時点で止める。探す順：
@@ -153,7 +161,9 @@ object CoverArt {
         if (artist.isBlank()) return null
         val n = tracks.size
         // 同じ人とみなす名前：手元の名前・名前の統一ルール・MusicBrainz の別名（ローマ字・漢字など）
-        val names = CoverMatch.artistNames(artist, rules, if (stop()) emptyList() else runCatching { aliases(artist) }.getOrDefault(emptyList()))
+        // ＋ アルバム内の各曲のアーティスト・アルバムアーティスト（アルバムの代表名と違う表記で入っていることがある）
+        val names = CoverMatch.artistNames(artist, rules, if (stop()) emptyList() else runCatching { aliases(artist) }.getOrDefault(emptyList())) +
+            localArtists(tracks, artist).flatMap { CoverMatch.artistNames(it, rules) }
         val queryNames = names.toList().take(3)
         // 端末内の似た名前のアルバムの画像（ネットより先に。名前がほぼ同じなら確か）
         deviceCandidates(album, names, tracks).firstOrNull()?.let { c -> return Match(c, CoverMatch.sim(c.title, album) >= 0.9) }

@@ -76,30 +76,64 @@ object CoverMatch {
     }
 
     private val various = Regex("(?i)^(various( artists)?|v\\.?a\\.?|オムニバス|ヴァリアス.*|コンピレーション|omnibus)$")
-    private val split = Regex("(?i)\\s*(\\bfeat\\.?|\\bft\\.|\\bfeaturing\\b|\\bwith\\b|\\bvs\\.?|&|＆|×|,|、|/|＋|\\+)\\s*")
+    private val split = Regex("(?i)\\s*(\\bfeat\\.?|\\bft\\.|\\bfeaturing\\b|\\bwith\\b|\\bvs\\.?|\\bx\\b|&|＆|×|,|、|/|／|＋|\\+|;)\\s*")
 
-    /** アーティスト名の形（「A feat. B」なら A も B も）。 */
-    private fun artistForms(s: String): Set<String> {
-        val parts = s.split(split).map { it.trim() }.filter { it.isNotEmpty() }
-        return (listOf(s) + parts).map(::flat).filter { it.isNotEmpty() }.toSet()
+    /** アクセント記号を外す（Beyoncé → Beyonce）。 */
+    private fun noMarks(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+
+    /** 並び順を問わない形（「Utada Hikaru」と「Hikaru Utada」を同じに）。2 語以上のときだけ。 */
+    private fun orderFree(s: String): String? {
+        val w = Normalizer.normalize(noMarks(s), Normalizer.Form.NFKC).lowercase().split(Regex("[\\s,・･.]+")).map { it.replace(Regex("[\\p{P}\\p{S}]"), "") }.filter { it.isNotEmpty() }
+        return if (w.size >= 2) "#" + w.sorted().joinToString("|") else null
     }
 
     /**
-     * アーティストが一致するか（必ず一致させる）。names＝手元のアーティスト名と、同じ人の別表記
-     * （名前の統一ルール・MusicBrainz の別名）。候補の名前（または「feat.」の前の主な名前）が、そのどれかとほぼ同じなら一致。
+     * アーティスト名の「形」いろいろ：そのまま／括弧を外した形と括弧の中の名前／アクセント記号なし／
+     * 先頭の The・ザ を外した形／「Beatles, The」→「The Beatles」／並び順を問わない形／連名なら一人ずつ。
+     */
+    fun artistVariants(s0: String): Set<String> {
+        val s = s0.trim()
+        if (s.isEmpty()) return emptySet()
+        val base = linkedSetOf(s, noMarks(s), s.replace(bracket, " ").trim())
+        bracket.findAll(s).forEach { m -> base += m.value.drop(1).dropLast(1).replace(Regex("(?i)^\\s*(cv|vo|cast)\\s*[:：.]\\s*"), "").trim() }
+        Regex("(?i)^(.*),\\s*(the|ザ)$").find(s)?.let { base += it.groupValues[2] + " " + it.groupValues[1] }
+        Regex("^(.+?),\\s*(.+)$").find(s.replace(bracket, " ").trim())?.let { base += it.groupValues[2] + " " + it.groupValues[1] } // 「Utada, Hikaru」
+        val out = LinkedHashSet<String>()
+        for (b in base.filter { it.isNotBlank() }) {
+            out += flat(b)
+            out += flat(b.replace(Regex("(?i)^(the\\s+|ザ[・･\\s]?)"), ""))
+            orderFree(b)?.let { out += it }
+            // 連名：一人ずつ（2 文字以上）
+            b.split(split).map { it.trim() }.filter { it.length >= 2 && it != b }.forEach { part ->
+                out += "+" + flat(part)
+            }
+        }
+        return out.filter { it.isNotEmpty() && it != "+" && it != "#" }.toSet()
+    }
+
+    /**
+     * アーティストが一致するか（必ず一致させる）。names＝手元のアーティスト名（アルバムアーティスト・各曲のアーティスト）と、
+     * 同じ人の別表記（名前の統一ルール・MusicBrainz の別名）。両方の「形」が 1 つでも同じなら一致。
+     * 連名の一人どうしの一致も認める。表記の小さな揺れ（長い名前で 1〜2 文字の違い）も許す。
      */
     fun artistOk(cand: String, names: Collection<String>): Boolean {
         if (names.isEmpty() || cand.isBlank()) return false
         if (various.matches(cand.trim()) && names.any { various.matches(it.trim()) }) return true
-        val c = flat(cand); val cMain = flat(cand.split(split).first())
-        val mine = names.flatMap { listOf(flat(it), flat(it.split(split).first())) }.filter { it.isNotEmpty() }.toSet()
-        for (m in mine) {
-            if (m == c || m == cMain) return true
-            // 表記の小さな揺れ（「Mr.Children」と「Mr. Children」は flat で同じ。1〜2 文字の違いだけ許す）
-            if (m.length >= 6 && (lev(m, c) <= 1 || lev(m, cMain) <= 1)) return true
+        val cv = artistVariants(cand)
+        val mv = names.flatMap { artistVariants(it) }.toSet()
+        // 完全な形どうし（連名の一人「+」は、相手の完全な形か一人と一致すればよい）
+        val cFull = cv.filter { !it.startsWith("+") }.toSet(); val cPart = cv.filter { it.startsWith("+") }.map { it.drop(1) }.toSet()
+        val mFull = mv.filter { !it.startsWith("+") }.toSet(); val mPart = mv.filter { it.startsWith("+") }.map { it.drop(1) }.toSet()
+        if (cFull.any { it in mFull }) return true
+        if (cPart.any { it in mFull } || mPart.any { it in cFull }) return true
+        if (cPart.isNotEmpty() && mPart.isNotEmpty() && cPart.any { it in mPart && it.length >= 3 }) return true
+        // 小さな揺れ：6 文字以上で、8 文字ごとに 1 文字まで違ってよい
+        for (x in cFull) for (y in mFull) {
+            if (x.startsWith("#") || y.startsWith("#")) continue
+            val l = maxOf(x.length, y.length)
+            if (minOf(x.length, y.length) >= 6 && lev(x, y) <= maxOf(1, l / 8)) return true
         }
-        // 候補が複数アーティストの連名で、その一人が手元のアーティスト
-        return artistForms(cand).any { it in mine }
+        return false
     }
 
     /** 手元のアーティスト名 → 同じ人とみなす名前の集まり（名前の統一ルールの両方向を含む）。 */

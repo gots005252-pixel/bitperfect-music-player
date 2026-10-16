@@ -81,5 +81,5 @@ dependencies {
     // MP3 エンコーダー（LAME の Java 移植、LGPL-2.1）。CD 取り込みで MP3 を選んだときだけ使う
     implementation("de.sciss:jump3r:1.0.5")
     // 起動時の広告（Google AdMob のアプリ起動広告）
-    implementation("com.google.android.gms:play-services-ads:25.5.0")
+    implementation("com.google.android.gms:play-services-ads:23.6.0")
 }

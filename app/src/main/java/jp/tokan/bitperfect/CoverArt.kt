@@ -269,11 +269,8 @@ object CoverArt {
 
     // ------------------------------------------------ アルバムのフォルダにある画像
 
-    /** フォルダ内の画像を読む許可（Android 13 からは画像専用の許可）。 */
-    val imagePermission: String get() =
-        if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES else android.Manifest.permission.READ_EXTERNAL_STORAGE
-
-    fun canReadImages(ctx: android.content.Context) = ctx.checkSelfPermission(imagePermission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    /** アルバムのフォルダの画像を読めるか（音楽フォルダを選んである場合）。 */
+    fun canReadImages(ctx: android.content.Context) = MusicFolder.isSet(ctx)
 
     private val coverName = Regex("(?i)^(cover|folder|front|albumart.*|album|jacket|artwork|ジャケット)\\.(jpe?g|png)$")
 
@@ -284,19 +281,12 @@ object CoverArt {
     fun folderImages(tracks: List<Track>): List<Candidate> {
         val ctx = app ?: return emptyList()
         if (!canReadImages(ctx)) return emptyList()
-        val folders = tracks.map { it.folder }.filter { it.isNotEmpty() }.distinct()
-        if (folders.isEmpty()) return emptyList()
-        val base = android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val out = ArrayList<Candidate>()
-        for (f in folders.take(3)) {
-            val found = ArrayList<Pair<String, android.net.Uri>>()
-            ctx.contentResolver.query(base, arrayOf(android.provider.MediaStore.Images.Media._ID, android.provider.MediaStore.Images.Media.DISPLAY_NAME),
-                "${android.provider.MediaStore.Images.Media.RELATIVE_PATH} = ?", arrayOf(f), null)?.use { c ->
-                while (c.moveToNext()) found += (c.getString(1) ?: "") to android.content.ContentUris.withAppendedId(base, c.getLong(0))
-            }
+        for (t in tracks.distinctBy { it.folder }.take(3)) {
+            val found = MusicFolder.imagesNextTo(ctx, t.uri)
             val named = found.filter { coverName.matches(it.first) }.sortedBy { if (it.first.startsWith("cover", true) || it.first.startsWith("folder", true)) 0 else 1 }
-            named.forEach { (_, u) -> out += Candidate("Folder", "named", f, u.toString(), u.toString()) }
-            if (named.isEmpty() && found.size == 1) out += Candidate("Folder", "single", f, found[0].second.toString(), found[0].second.toString())
+            named.forEach { (_, u) -> out += Candidate("Folder", "named", t.folder, u.toString(), u.toString()) }
+            if (named.isEmpty() && found.size == 1) out += Candidate("Folder", "single", t.folder, found[0].second.toString(), found[0].second.toString())
         }
         return out
     }

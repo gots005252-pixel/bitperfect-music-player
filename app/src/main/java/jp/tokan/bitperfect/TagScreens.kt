@@ -102,16 +102,27 @@ internal fun rememberTagSaver(lvm: LibraryViewModel, onFinished: (TagEditor.Resu
  * 書き換えられなかった曲と理由。許可がないことが原因なら、「すべてのファイルへのアクセス」を
  * 許可する設定画面へ案内する（許可すると、ほかのアプリで保存した曲も確認なしで書き換えられる）。
  */
+/** 音楽フォルダを選ぶ（Android のフォルダ選択画面。最初は「Music」を開く）。 */
+@Composable
+fun rememberMusicFolderPicker(onPicked: () -> Unit = {}): () -> Unit {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val l = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) { MusicFolder.set(ctx, uri); onPicked() }
+    }
+    return { runCatching { l.launch(android.net.Uri.parse("content://com.android.externalstorage.documents/document/primary%3AMusic")) } }
+}
+
 @Composable
 fun WriteFailures(f: List<Pair<Track, String>>, onDismiss: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val perm = android.os.Build.VERSION.SDK_INT >= 30 && !TagEditor.allFiles() && f.any { TagEditor.isPermissionError(it.second) }
+    val pick = rememberMusicFolderPicker()
+    val perm = android.os.Build.VERSION.SDK_INT >= 29 && f.any { TagEditor.isPermissionError(it.second) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(I18n.f("{0} could not be changed", countLabel(f.size, "song"))) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (perm) Text("The app is not allowed to change these files. Allow “All files access” for this app in the settings screen that opens, then try again.",
+                if (perm) Text("The app is not allowed to change these files. Choose your music folder: the app can then change songs inside that folder only (nothing outside it), without asking each time. Then try again.",
                     Modifier.padding(bottom = 10.dp), style = MaterialTheme.typography.bodyMedium)
                 f.take(50).forEach { (t, why) ->
                     androidx.compose.material3.Text(t.fileName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -121,7 +132,7 @@ fun WriteFailures(f: List<Pair<Track, String>>, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            if (perm) TextButton(onClick = { onDismiss(); TagEditor.openAllFilesSettings(ctx) }) { Text("Allow access") }
+            if (perm) TextButton(onClick = { onDismiss(); pick() }) { Text("Choose music folder") }
             else TextButton(onClick = onDismiss) { Text("OK") }
         },
         dismissButton = { if (perm) TextButton(onClick = onDismiss) { Text("Close") } },

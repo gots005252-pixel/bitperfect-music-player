@@ -229,8 +229,8 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
     val ctx = LocalContext.current
     val job = CoverJob
     val grant = rememberWriteGrant()
-    var canFolder by remember { mutableStateOf(CoverArt.canReadImages(ctx)) }
-    val imgPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> canFolder = ok }
+    var folder by remember { mutableStateOf(MusicFolder.name(ctx)) }
+    val pickFolder = rememberMusicFolderPicker { folder = MusicFolder.name(ctx) }
     val reviewCount = remember(job.items, job.phase) { CoverLog.review(ctx).size }
     LaunchedEffect(Unit) { CoverArt.app = ctx.applicationContext; if (job.items == null && !job.busy) job.load(ctx, lib, job.mode) }
 
@@ -241,14 +241,9 @@ fun CoverBatchScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: 
             listOf("missing" to "No art", "all" to "All", "review" to I18n.f("Check ({0})", reviewCount)), job.mode,
             Modifier.fillMaxWidth().padding(16.dp, 8.dp), enabled = !job.busy,
         ) { job.load(ctx, lib, it) }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-            if (!canFolder && job.mode != "review") TextButton(onClick = { imgPerm.launch(CoverArt.imagePermission) }, Modifier.weight(1f)) {
-                FitText("Also use images in album folders")
-            }
-            // ほかのアプリで保存した曲も確認なしで書き換えられるように（任意）
-            if (android.os.Build.VERSION.SDK_INT >= 30 && !TagEditor.allFiles()) TextButton(onClick = { TagEditor.openAllFilesSettings(ctx) }, Modifier.weight(1f)) {
-                FitText("Allow file access")
-            }
+        // 音楽フォルダ：選ぶと、その中の曲は確認なしで書き換えられ、フォルダの cover.jpg なども使える
+        TextButton(onClick = pickFolder, Modifier.padding(horizontal = 8.dp)) {
+            FitText(folder?.let { I18n.f("Music folder: {0}", it) } ?: tr("Choose music folder"))
         }
         val list = job.items
         if (list == null) {

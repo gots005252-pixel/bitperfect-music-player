@@ -76,25 +76,63 @@ object ThemeSongs {
 
     // ------------------------------------------------ タグから
 
-    private val words = mapOf(
-        "anime" to listOf("アニメ", "anime", "アニソン", "animation", "tvアニメ", "op", "ed", "オープニング", "エンディング", "opening", "ending", "主題歌"),
-        "drama" to listOf("ドラマ", "drama", "日曜劇場", "連続テレビ小説", "朝ドラ", "月9", "大河", "主題歌", "テレビ"),
-        "film" to listOf("映画", "劇場版", "movie", "film", "the movie", "soundtrack", "サウンドトラック", "ost", "original motion picture", "サントラ", "theme from", "love theme"),
-    )
+    private val wordRe = HashMap<String, Regex>()
+    private fun has(text: String, k: String): Boolean =
+        if (k.all { it.code < 0x2E80 }) synchronized(wordRe) { wordRe.getOrPut(k) { Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(k) + "(?![\\p{L}\\p{N}])") } }.containsMatchIn(text)
+        else text.contains(k)
 
-    private fun tagHit(t: Track, type: String): Boolean {
-        val g = (t.genre ?: "").lowercase()
-        val text = ((t.title ?: "") + " " + (t.album ?: "")).lowercase()
-        fun has(k: String) = if (k.all { it.code < 0x2E80 }) Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(k) + "(?![\\p{L}\\p{N}])").containsMatchIn(text) else text.contains(k)
-        return when (type) {
-            "anime" -> g.contains("anime") || g.contains("アニメ") || g.contains("アニソン") ||
-                listOf("アニメ", "anime", "アニソン", "tvアニメ", "オープニング", "エンディング").any(::has) ||
-                // 「OP」「ED」だけでは曖昧なので、アニメ・主題歌・テーマと一緒のときだけ
-                ((has("op") || has("ed") || has("opening") || has("ending")) && (has("テーマ") || has("theme") || has("主題歌")))
-            "drama" -> g.contains("drama") || g.contains("ドラマ") || listOf("ドラマ", "drama", "日曜劇場", "連続テレビ小説", "朝ドラ", "月9", "大河ドラマ").any(::has)
-            else -> (g.contains("soundtrack") || g.contains("サウンドトラック") || g.contains("film") || g.contains("movie")) && !g.contains("anime") ||
-                listOf("映画", "劇場版", "movie", "the movie", "original motion picture", "motion picture", "サントラ", "サウンドトラック").any(::has)
+    /** サウンドトラック（劇伴）のアルバムか。 */
+    private fun soundtrackAlbum(album: String, genre: String): Boolean =
+        listOf("サウンドトラック", "サントラ", "soundtrack", "ost", "o.s.t", "original score", "score", "bgm", "劇伴", "music collection", "ミュージックコレクション", "音楽集").any { has(album, it) } ||
+            genre.contains("soundtrack") || genre.contains("score") || genre.contains("サウンドトラック")
+
+    /** 主題歌・挿入歌であることを示す言葉（曲名・アルバム名）。 */
+    private val themeMarks = listOf("主題歌", "オープニング", "エンディング", "opテーマ", "edテーマ", "op", "ed", "opening", "ending", "theme song", "テーマソング", "挿入歌", "tvサイズ", "tv size", "tv ver", "tv edit")
+
+    /** 歌の入らない版（カラオケ・インスト）。 */
+    private fun instrumental(title: String) =
+        listOf("instrumental", "inst.", "inst", "off vocal", "off-vocal", "karaoke", "カラオケ", "backing track", "without vocal", "オリジナル・カラオケ").any { has(title, it) }
+
+    /** 作品の種類を示す言葉（曲名・アルバム名・ジャンル）。 */
+    private fun typeHit(type: String, text: String, genre: String): Boolean = when (type) {
+        "anime" -> genre.contains("anime") || genre.contains("アニメ") || genre.contains("アニソン") ||
+            listOf("アニメ", "anime", "アニソン", "tvアニメ", "tv anime", "劇場アニメ").any { has(text, it) }
+        "drama" -> genre.contains("drama") || genre.contains("ドラマ") ||
+            listOf("ドラマ", "drama", "日曜劇場", "連続テレビ小説", "朝ドラ", "月9", "大河ドラマ", "tvドラマ").any { has(text, it) }
+        else -> genre.contains("film") || genre.contains("movie") ||
+            listOf("映画", "劇場版", "movie", "the movie", "motion picture", "film").any { has(text, it) }
+    }
+
+    /**
+     * タグから主題歌を選ぶ（劇伴＝サウンドトラックの BGM は入れない）：
+     *  - 作品の種類の言葉がある曲のうち
+     *    ・サウンドトラックのアルバムでは：曲名に「主題歌・OP・ED・テーマ・TV サイズ」などがある曲か、
+     *      アルバムの主な作曲者とは別のアーティストの 2 分以上の曲（劇伴の中の歌）だけ
+     *    ・そうでないアルバム（シングル・主題歌集など）では：その曲（ただし歌の入らない版は除く）
+     *  - アニメは他の 2 つと重ならないように：アニメの言葉があればドラマ・映画には入れない
+     */
+    private fun tagMatches(type: String, all: List<Track>): List<Track> {
+        val byAlbum = all.groupBy { (it.album ?: "") + "\u0001" + (it.albumArtist ?: "") }
+        val out = ArrayList<Track>()
+        for ((_, ts) in byAlbum) {
+            val album = (ts.first().album ?: "").lowercase()
+            val genres = ts.mapNotNull { it.genre?.lowercase() }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: ""
+            val ost = soundtrackAlbum(album, genres)
+            val mainArtist = ts.mapNotNull { it.artist }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+            for (t in ts) {
+                val title = (t.title ?: "").lowercase()
+                val genre = (t.genre ?: "").lowercase()
+                val text = "$title $album"
+                if (!typeHit(type, text, genre)) continue
+                if (type != "anime" && typeHit("anime", text, genre)) continue // アニメ映画・アニメのドラマ CD などはアニメへ
+                if (instrumental(title)) continue
+                val marked = themeMarks.any { has(title, it) }
+                val ok = if (ost) marked || (t.artist != null && t.artist != mainArtist && (t.durationMs == 0L || t.durationMs >= 120_000))
+                    else true
+                if (ok) out += t
+            }
         }
+        return out
     }
 
     /** その種類の主題歌（曲 → 作品名。タグで見つけた曲は作品名なし）。 */
@@ -109,6 +147,7 @@ object ThemeSongs {
             if (e.type != type) continue
             val hits = CoverMatch.variants(e.song).flatMap { index[it].orEmpty() }.distinct()
             for (t in hits) {
+                if (instrumental((t.title ?: "").lowercase())) continue
                 // アーティストも一致するものだけ（歌い手が登録されていない曲は、曲名がほぼ同じでも使わない）
                 if (e.performer.isBlank()) continue
                 val names = listOfNotNull(t.artist, t.albumArtist).flatMap { CoverMatch.artistNames(it, rules) }
@@ -116,7 +155,7 @@ object ThemeSongs {
             }
         }
         val fromWiki = out.size
-        all.filter { it !in out && tagHit(it, type) }.forEach { out[it] = "" }
+        tagMatches(type, all).filter { it !in out }.forEach { out[it] = "" }
         return out to fromWiki
     }
 }

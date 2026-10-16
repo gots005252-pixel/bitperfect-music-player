@@ -81,16 +81,22 @@ object CoverArt {
     /** 画面で選ぶとき用：各サービスの候補を交互に並べる（どこか 1 つに偏らない）。 */
     suspend fun search(album: String, artist: String, tracks: List<Track> = emptyList()): List<Candidate> = coroutineScope {
         val a = CoverMatch.cleanTitle(album)
+        val bare = CoverMatch.bareTitle(album).takeIf { it != a }
+        val rules = app?.let { NameRules.load(it) } ?: emptyMap()
+        val names = async(Dispatchers.IO) { CoverMatch.artistNames(artist, rules, runCatching { aliases(artist) }.getOrDefault(emptyList())) }
         val jobs = listOf(
             async(Dispatchers.IO) { runCatching { folderImages(tracks) }.getOrDefault(emptyList()) },
-            async(Dispatchers.IO) { runCatching { apple("$artist $a", primaryCountry) }.getOrDefault(emptyList()) },
-            async(Dispatchers.IO) { runCatching { deezer(a, artist) + deezerList("$artist $a") }.getOrDefault(emptyList()) },
+            async(Dispatchers.IO) { runCatching { apple("$artist $a", primaryCountry) + (bare?.let { apple("$artist $it", primaryCountry) } ?: emptyList()) }.getOrDefault(emptyList()) },
+            async(Dispatchers.IO) { runCatching { deezer(a, artist) + (bare?.let { deezer(it, artist) } ?: emptyList()) + deezerList("$artist $a") }.getOrDefault(emptyList()) },
             async(Dispatchers.IO) { runCatching { musicBrainzGroups(a, artist) + musicBrainz(a, artist) }.getOrDefault(emptyList()) },
             async(Dispatchers.IO) { runCatching { apple("$artist $a", otherCountry) }.getOrDefault(emptyList()) },
         ).awaitAll()
+        val nm = names.await()
         val out = ArrayList<Candidate>()
         for (i in 0 until (jobs.maxOfOrNull { it.size } ?: 0)) jobs.forEach { l -> l.getOrNull(i)?.let { out += it } }
-        out.distinctBy { it.fullUrl }
+        // アーティストが一致する候補だけ（アーティスト欄が空なら全部）。フォルダの画像は自分のファイルなので残す
+        out.distinctBy { it.fullUrl }.filter { it.source == "Folder" || nm.isEmpty() || CoverMatch.artistOk(it.artist, nm) }
+            .sortedByDescending { if (it.source == "Folder") 9.0 else CoverMatch.sim(it.title, album) }
     }
 
     // 問い合わせの間隔（Apple は 1 分に 20 回ほど、MusicBrainz は 1 秒に 1 回まで）
@@ -118,59 +124,69 @@ object CoverArt {
      *  7. MusicBrainz の個々の盤
      */
     fun best(album: String, artist: String, tracks: List<Track>, year: Int, rules: Map<String, String>, stop: () -> Boolean = { false }): Match? {
-        val a = CoverMatch.cleanTitle(album)
+        // 0. フォルダの画像（名前が cover・folder・front などなら確か）。自分のファイルなのでアーティストは問わない
+        runCatching { folderImages(tracks) }.getOrNull()?.firstOrNull()?.let { c -> return Match(c, c.title == "named") }
+        // アーティスト名が分からないアルバムは、ネットの画像を確かめようがないので付けない
+        if (artist.isBlank()) return null
         val n = tracks.size
-        val names = (listOf(artist) + rules.filterValues { it == artist }.keys.take(2)).filter { it.isNotBlank() }.ifEmpty { listOf("") }
+        // 同じ人とみなす名前：手元の名前・名前の統一ルール・MusicBrainz の別名（ローマ字・漢字など）
+        val names = CoverMatch.artistNames(artist, rules, if (stop()) emptyList() else runCatching { aliases(artist) }.getOrDefault(emptyList()))
+        val queryNames = names.toList().take(3)
+        // 検索に使うアルバム名：版の説明などを外した形と、括弧・副題もすべて外した形
+        val titles = linkedSetOf(CoverMatch.cleanTitle(album), CoverMatch.bareTitle(album)).filter { it.isNotBlank() }
         var top: Candidate? = null; var topLevel = CoverMatch.Level.NONE; var topScore = 0.0
         fun take(c: Candidate, lv: CoverMatch.Level, sc: Double) {
             if (lv > topLevel || (lv == topLevel && lv != CoverMatch.Level.NONE && sc > topScore)) { top = c; topLevel = lv; topScore = sc }
         }
         fun consider(list: List<Candidate>): Boolean {
             for (c in list) {
-                val (lv, sc) = CoverMatch.level(c.title, c.artist, album, artist, rules, n, year, c.tracks, c.year)
+                val (lv, sc) = CoverMatch.level(c.title, c.artist, album, names, n, year, c.tracks, c.year)
                 take(c, lv, sc)
             }
             return topLevel == CoverMatch.Level.STRONG
         }
-        // 0. フォルダの画像（名前が cover・folder・front などなら確か）
-        runCatching { folderImages(tracks) }.getOrNull()?.firstOrNull()?.let { c ->
-            return Match(c, c.title == "named")
-        }
+        val caa: (List<Candidate>) -> List<Candidate> = { l -> l.filter { c -> CoverMatch.artistOk(c.artist, names) }.filter { c -> throttle("caa", 300); runCatching { headOk(c.thumbUrl) }.getOrDefault(false) } }
         val steps = ArrayList<() -> List<Candidate>>()
-        names.forEach { nm -> steps += { throttle("deezer", 250); deezer(a, nm) } }
-        steps += { throttle("apple", 3100); apple("${names.first()} $a".trim(), primaryCountry) }
-        steps += { throttle("apple", 3100); apple("${names.first()} $a".trim(), otherCountry) }
-        steps += { throttle("mb", 1100); musicBrainzGroups(a, artist).filter { c -> throttle("caa", 300); runCatching { headOk(c.thumbUrl) }.getOrDefault(false) } }
-        steps += { throttle("deezer", 250); deezerList(a) }
-        if (artist.isNotBlank()) steps += { throttle("apple", 3100); appleArtistAlbums(artist, primaryCountry) }
+        // 1. Deezer：アルバム名の形 × アーティストの別表記
+        for (t in titles) for (nm in queryNames) steps += { throttle("deezer", 250); deezer(t, nm) }
+        // 2. Apple：日本のストア（両方の形）→ もう一方
+        for (t in titles) steps += { throttle("apple", 3100); apple("$artist $t", primaryCountry) }
+        steps += { throttle("apple", 3100); apple("$artist ${titles.first()}", otherCountry) }
+        // 3. MusicBrainz のリリースグループ
+        for (t in titles) steps += { throttle("mb", 1100); caa(musicBrainzGroups(t, artist)) }
+        // 4. そのアーティストの全アルバムから名前の近いもの（Deezer・Apple、別表記でも）
+        for (nm in queryNames.take(2)) steps += { throttle("deezer", 250); deezerArtistAlbums(nm, names) }
+        for (nm in queryNames.take(2)) steps += { throttle("apple", 3100); appleArtistAlbums(nm, primaryCountry) }
+        // 5. ふつうの言葉で
+        steps += { throttle("deezer", 250); deezerList("$artist ${titles.last()}") }
         for (step in steps) {
             if (stop()) return null
             if (consider(runCatching(step).getOrDefault(emptyList()))) break
         }
         // 6. 曲名から
-        if (topLevel != CoverMatch.Level.STRONG && artist.isNotBlank() && !stop()) {
-            runCatching { byTracks(album, artist, tracks, rules) }.getOrNull()?.let { (c, lv) -> take(c, lv, 2.5) }
+        if (topLevel != CoverMatch.Level.STRONG && !stop()) {
+            runCatching { byTracks(album, artist, tracks, names) }.getOrNull()?.let { (c, lv) -> take(c, lv, 2.5) }
         }
         // 7. MusicBrainz の個々の盤
         if (topLevel == CoverMatch.Level.NONE && !stop()) {
             throttle("mb", 1100)
-            consider(runCatching { musicBrainz(a, artist).filter { c -> throttle("caa", 300); runCatching { headOk(c.thumbUrl) }.getOrDefault(false) } }.getOrDefault(emptyList()))
+            consider(runCatching { caa(musicBrainz(titles.first(), artist)) }.getOrDefault(emptyList()))
         }
         return top?.let { if (topLevel == CoverMatch.Level.NONE) null else Match(it, topLevel == CoverMatch.Level.STRONG) }
     }
 
     /**
      * 曲名から盤を探す：アルバムの曲（最大 3 曲）を「曲名＋アーティスト」で探し、入っている盤を数える。
-     * 2 曲以上が同じ盤 → 確か（STRONG）、1 曲だけ → 要確認（WEAK）。アルバム名の表記が大きく違う盤も見つかる。
+     * アーティストが一致する曲だけ数え、2 曲以上が同じ盤 → 確か、1 曲だけで名前も近い → 要確認。
      */
-    private fun byTracks(album: String, artist: String, tracks: List<Track>, rules: Map<String, String>): Pair<Candidate, CoverMatch.Level>? {
+    private fun byTracks(album: String, artist: String, tracks: List<Track>, names: Set<String>): Pair<Candidate, CoverMatch.Level>? {
         val picks = tracks.filter { !it.title.isNullOrBlank() }.sortedBy { it.trackNo }.let { l -> listOfNotNull(l.getOrNull(0), l.getOrNull(l.size / 2), l.lastOrNull()).distinct() }
         val hits = HashMap<String, Pair<Candidate, Int>>() // 盤の名前 → (候補, 当たった曲数)
         for (t in picks) {
             val title = t.title ?: continue
             throttle("deezer", 250)
             val found = deezerTrack(title, artist).ifEmpty { throttle("apple", 3100); appleSong("$artist $title", primaryCountry) }
-            found.filter { (songTitle, c) -> CoverMatch.sim(songTitle, title) >= 0.9 && CoverMatch.artistSim(c.artist, artist, rules) >= 0.8 }
+            found.filter { (songTitle, c) -> CoverMatch.sim(songTitle, title) >= 0.9 && CoverMatch.artistOk(c.artist, names) }
                 .map { it.second }.distinctBy { CoverMatch.norm(it.title) }
                 .forEach { c -> val k = CoverMatch.norm(c.title); hits[k] = c to ((hits[k]?.second ?: 0) + 1) }
         }
@@ -183,6 +199,28 @@ object CoverArt {
             else -> CoverMatch.Level.NONE
         }
         return if (lv == CoverMatch.Level.NONE) null else c to lv
+    }
+
+    /** MusicBrainz に登録されている、そのアーティストの別名（ローマ字・漢字・カナなど）。同じ人に限る。一度調べたら覚えておく。 */
+    private val aliasCache = HashMap<String, List<String>>()
+    fun aliases(artist: String): List<String> {
+        synchronized(aliasCache) { aliasCache[artist]?.let { return it } }
+        throttle("mb", 1100)
+        val q = enc("artist:\"${artist.replace("\"", "")}\" OR alias:\"${artist.replace("\"", "")}\"")
+        val arr = json("https://musicbrainz.org/ws/2/artist?query=$q&limit=5&fmt=json")?.optJSONArray("artists")
+        val out = ArrayList<String>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            val a = arr.getJSONObject(i)
+            if (a.optInt("score") < 90) continue
+            val al = a.optJSONArray("aliases")?.let { x -> (0 until x.length()).map { x.getJSONObject(it).optString("name") } } ?: emptyList()
+            val sort = a.optString("sort-name").split(",").map { it.trim() }.reversed().joinToString(" ")
+            val all = listOf(a.optString("name"), a.optString("sort-name"), sort) + al
+            // 検索した名前がこのアーティストの名前か別名にある場合だけ（同名の別人を避けるため、最初の 1 人だけ）
+            if (all.any { CoverMatch.artistOk(it, listOf(artist)) && CoverMatch.artistOk(artist, listOf(it)) }) { out += all.filter { it.isNotBlank() }; break }
+        }
+        val r = out.distinct()
+        synchronized(aliasCache) { aliasCache[artist] = r }
+        return r
     }
 
     // ------------------------------------------------ 各サービス
@@ -225,6 +263,15 @@ object CoverArt {
 
     private fun deezer(album: String, artist: String): List<Candidate> =
         if (artist.isBlank()) deezerList(album) else deezerList("artist:\"${artist.replace("\"", "")}\" album:\"${album.replace("\"", "")}\"")
+
+    /** そのアーティスト（名前が一致する人）の全アルバム。 */
+    private fun deezerArtistAlbums(name: String, names: Set<String>): List<Candidate> {
+        val ar = json("https://api.deezer.com/search/artist?q=${enc(name)}&limit=5")?.optJSONArray("data") ?: return emptyList()
+        val hit = (0 until ar.length()).map { ar.getJSONObject(it) }.firstOrNull { CoverMatch.artistOk(it.optString("name"), names) } ?: return emptyList()
+        throttle("deezer", 250)
+        val r = json("https://api.deezer.com/artist/${hit.optLong("id")}/albums?limit=300")?.optJSONArray("data") ?: return emptyList()
+        return (0 until r.length()).map { r.getJSONObject(it) }.mapNotNull { o -> deezerCand(o, hit.optString("name")) }
+    }
 
     /** 曲の検索：(曲名, その曲が入っている盤)。 */
     private fun deezerTrack(title: String, artist: String): List<Pair<String, Candidate>> {

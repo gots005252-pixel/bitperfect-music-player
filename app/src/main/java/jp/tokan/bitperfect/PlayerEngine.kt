@@ -137,9 +137,29 @@ class PlayerEngine private constructor(private val app: Application) {
         override fun onFinished(inexactSamples: Long) = advanceAfterEnd()
         override fun onError(message: String) {
             addMessage("Error: $message", banner = true)
-            stop()
+            // 曲の途中で読めなくなった（ファイルの傷・デコーダーやネットの停止）→ 止めずに次の曲へ。
+            // 出力機器が無くなったときは止める（次々に飛ばさないように）
+            val s = _state.value
+            if (s.positionMs > 0 && !message.contains("output device", true) && !message.contains("AudioTrack", true)) advanceAfterEnd() else stop()
         }
     })
+
+    private var stallRetried: Uri? = null
+
+    /**
+     * 再生が止まった（音が出ず位置も進まない）とき：曲の終わり近くなら次の曲へ。
+     * そうでなければ同じ位置から 1 回だけ再開し、また止まったら次の曲へ。
+     */
+    private fun onStall(track: Track, posMs: Long, durMs: Long) {
+        val s = _state.value
+        if (s.current?.uri != track.uri) return
+        when {
+            durMs > 0 && posMs >= durMs - 5_000 -> { addMessage("Playback stopped near the end — moving on"); advanceAfterEnd() }
+            stallRetried != track.uri && !track.live -> { stallRetried = track.uri; addMessage("Playback stalled — restarting from ${posMs / 1000}s"); playIndex(s.index, posMs) }
+            track.live -> { addMessage("Stream stalled — reconnecting"); playIndex(s.index, 0) }
+            else -> { addMessage("Playback stalled again — skipping to the next song"); advanceAfterEnd() }
+        }
+    }
 
     /** 曲が最後まで終わったとき：次の曲へ（リピート設定に従う）。 */
     private fun advanceAfterEnd() {
@@ -645,8 +665,15 @@ class PlayerEngine private constructor(private val app: Application) {
         positionJob?.cancel()
         positionJob = scope.launch {
             var tick = 0
+            // 止まりの見張り：再生中なのに位置が 10 秒進まなければ、音が止まったとみなして立て直す
+            var lastPos = -1L; var still = 0
             while (true) {
                 _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), fxInfo = fx?.let(::fxLabel)) }
+                val st = _state.value
+                if (st.playState == PlayState.PLAYING) {
+                    if (st.positionMs == lastPos) still++ else { still = 0; lastPos = st.positionMs }
+                    if (still >= 40) { still = 0; onStall(track, st.positionMs, st.durationMs); return@launch }
+                } else { still = 0; lastPos = st.positionMs }
                 // ポッドキャストは 5 秒ごとに再生位置を記録（途中でやめても続きから聴ける）
                 if (track.podcast && ++tick % 20 == 0 && _state.value.playState == PlayState.PLAYING) {
                     Podcasts.savePosition(track.uri.toString(), _state.value.positionMs)

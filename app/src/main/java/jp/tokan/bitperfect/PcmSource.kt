@@ -185,6 +185,9 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource
         }
     }
 
+    // デコーダーが止まったときの見張り：最後に音が出てきた時刻
+    private var lastOutputAt = android.os.SystemClock.elapsedRealtime()
+
     override fun read(buf: ByteArray): Int {
         var n = 0
         while (n < buf.size) {
@@ -197,7 +200,16 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource
             } else if (outputDone) {
                 break
             } else {
+                val before = pendLen
                 pump()
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (pendLen != before || pendPos < pendLen) lastOutputAt = now
+                else {
+                    // ファイルを読み終えたのに終わりの合図が来ない（末尾が壊れた・特殊なファイル）→ 3 秒で曲の終わりとみなす
+                    if (inputDone && now - lastOutputAt > 3_000) outputDone = true
+                    // 途中で 15 秒も何も出てこない（デコーダーやネットが止まった）→ 待ち続けずに失敗として返す
+                    else if (now - lastOutputAt > 15_000) throw IOException("Decoder stopped responding")
+                }
             }
         }
         return if (n == 0) -1 else n

@@ -82,6 +82,7 @@ class PcmPlayer(private val listener: Listener) {
             val fbuf = if (fx != null) FloatArray(frames * expected.channels) else null
             val obuf = if (fx != null) ByteArray(frames * outFormat.frameBytes) else buf
             var applied = gain
+            var written = 0L // 書き込んだフレーム数（最後まで鳴り終えたかの確認用）
             t.play()
             while (running) {
                 var n = src.read(buf)
@@ -105,12 +106,23 @@ class PcmPlayer(private val listener: Listener) {
                     // ERROR_DEAD_OBJECT などは USB DAC 切断時に起こりうる
                     if (w < 0) throw IllegalStateException("AudioTrack.write error $w (output device may have been lost)")
                     off += w
+                    written += w / outFormat.frameBytes
                     // 一時停止で write が途中で返った場合、残りは捨てずに再開を待つ
                     synchronized(lock) { while (paused && running) lock.wait() }
                 }
             }
             if (running) {
                 t.stop() // stop() は書き込み済みデータを最後まで再生してから止まる
+                // 書き込んだ分が鳴り終わるのを待ってから次の曲へ（すぐ次へ進むと最後の一瞬が切れる）。
+                // 再生位置が 1.5 秒進まなければ（出力機器が止まった等）待つのをやめる
+                var last = -1L; var stuckSince = android.os.SystemClock.elapsedRealtime()
+                while (running) {
+                    val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    if (head >= written) break
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (head != last) { last = head; stuckSince = now } else if (now - stuckSince > 1_500) break
+                    Thread.sleep(20)
+                }
                 val inexact = src.inexactSamples
                 main.post { listener.onFinished(inexact) }
             }

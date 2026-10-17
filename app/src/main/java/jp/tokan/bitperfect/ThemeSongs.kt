@@ -92,17 +92,32 @@ object ThemeSongs {
     /** 調べている途中なら「Wikipedia で確認中（n/m）」。 */
     fun status(): String = if (building?.isAlive == true) progress else ""
 
-    /** ライブラリを読んだ後、裏で Wikipedia を調べておく（開いたときに待たせないように）。 */
+    /** 調べた結果が増えるたびに増える番号（自動のプレイリストを作り直すきっかけ）。 */
+    val version = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    /** 調べた結果の版（端末内のファイルの更新時刻。保存したプレイリストが古いか見るため）。 */
+    fun dataStamp(ctx: Context): Long = listOf(cacheFile(ctx), artistFile(ctx), trackFile(ctx)).sumOf { if (it.exists()) it.lastModified() / 1000 else 0L }
+
+    @Volatile private var pending: List<Track>? = null
+
+    /** ライブラリを読んだ後、裏で Wikipedia を調べておく（開いたときに待たせないように）。調べている途中に曲が増えたら、終わってから続けて調べる。 */
     fun prefetch(ctx: Context, all: List<Track>) {
-        if (building?.isAlive == true) return
-        val app = ctx.applicationContext
-        building = Thread {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            runCatching { entries(app) }
-            runCatching { scanTracks(app, all) }.onFailure { lastError = it.toString(); errors++ }
-            runCatching { scanArtists(app, all) }
-            progress = ""
-        }.apply { isDaemon = true; start() }
+        synchronized(this) {
+            if (building?.isAlive == true) { pending = all; return }
+            val app = ctx.applicationContext
+            building = Thread {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                var list: List<Track>? = all
+                while (list != null) {
+                    runCatching { entries(app) }
+                    runCatching { scanTracks(app, list) }.onFailure { lastError = it.toString(); errors++ }
+                    runCatching { scanArtists(app, list) }
+                    version.value++
+                    list = synchronized(this) { pending.also { pending = null } }
+                }
+                progress = ""
+            }.apply { isDaemon = true; start() }
+        }
     }
 
     private fun loadCache(ctx: Context) = synchronized(cache) {
@@ -384,7 +399,7 @@ object ThemeSongs {
                 synchronized(tcache) { tcache[k] = arrayOf(now.toString(), hit?.first ?: "", hit?.second ?: "") }
             }
             done += chunk.size
-            if (done % 100 == 0) saveTracks(ctx)
+            if (done % 100 == 0) { saveTracks(ctx); version.value++ }
         }
         if (todo.isNotEmpty()) saveTracks(ctx)
     }

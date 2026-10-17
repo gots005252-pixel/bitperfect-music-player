@@ -9,7 +9,8 @@ import java.net.URL
 import java.util.Calendar
 
 /**
- * 自動のプレイリスト（編集・CD 書き込みはできない）。その都度、端末の曲から作る。
+ * 自動のプレイリスト（編集・CD 書き込みはできない）。作った一覧は端末内に保存し、次に開いたときはすぐ出す。
+ * 曲の追加・削除、日付の変わり目（日替わりの一覧）、主題歌の調べた結果が増えたときに作り直す。
  *  ranking：再生回数ランキング / shuffle：全曲ランダム / recent：最近リリースされた曲 /
  *  season：季節・天気のおすすめ / news：ニュースのおすすめ
  * 「おすすめ」は、曲名・アルバム名・ジャンル・アーティスト名と、季節・天気・ニュースの言葉を照らし合わせて選ぶ
@@ -32,6 +33,57 @@ object SmartLists {
     data class Result(val tracks: List<Track>, val note: String, val counts: Map<String, Int> = emptyMap(), val reasons: Map<String, String> = emptyMap())
 
     /** 一覧を作る（通信することがあるので UI スレッド外で呼ぶ）。 */
+    // ------------------------------------------------ 保存（次に開いたときすぐ出す）
+
+    private fun file(ctx: Context, kind: String) = java.io.File(java.io.File(ctx.filesDir, "smart").apply { mkdirs() }, "$kind.json")
+
+    /** ライブラリの「形」（曲の追加・削除で変わる）。 */
+    fun signature(all: List<Track>): Long = all.fold(all.size.toLong()) { a, t -> a + t.uri.toString().hashCode() * 31L + t.durationMs }
+
+    private fun today(): Int { val c = Calendar.getInstance(); return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR) }
+
+    /** 日替わりの一覧（その日のうちは同じ、日が変わると作り直す）。 */
+    private fun daily(kind: String) = kind in setOf("shuffle", "season", "news", "anime", "drama", "film")
+
+    private fun stamp(ctx: Context, kind: String) = if (kind in setOf("anime", "drama", "film")) ThemeSongs.dataStamp(ctx) else 0L
+
+    /** 前回作った一覧（端末から消えた曲は除く）と、作り直しが要るか。無ければ null。 */
+    fun saved(ctx: Context, kind: String, all: List<Track>): Pair<Result, Boolean>? = runCatching {
+        val o = org.json.JSONObject(file(ctx, kind).readText())
+        val byUri = all.associateBy { it.uri.toString() }
+        val arr = o.getJSONArray("u")
+        val tracks = (0 until arr.length()).mapNotNull { byUri[arr.getString(it)] }
+        val rs = o.optJSONObject("r"); val reasons = HashMap<String, String>()
+        rs?.keys()?.forEach { k -> reasons[k] = rs.getString(k) }
+        val counts = if (kind == "ranking") PlayHistory.counts(ctx) else emptyMap()
+        val stale = o.optLong("sig") != signature(all) || (daily(kind) && o.optInt("day") != today()) ||
+            o.optLong("st") != stamp(ctx, kind) || kind == "ranking"
+        Result(tracks, o.optString("n"), counts, reasons) to stale
+    }.getOrNull()
+
+    /** 作った一覧を保存する。 */
+    fun save(ctx: Context, kind: String, all: List<Track>, r: Result) {
+        if (r.tracks.isEmpty() && r.note.isEmpty()) return
+        val o = org.json.JSONObject().put("sig", signature(all)).put("day", today()).put("st", stamp(ctx, kind)).put("n", r.note)
+            .put("u", org.json.JSONArray().apply { r.tracks.forEach { put(it.uri.toString()) } })
+            .put("r", org.json.JSONObject().apply { r.reasons.forEach { (k, v) -> put(k, v) } })
+        runCatching { file(ctx, kind).writeText(o.toString()) }
+    }
+
+    /** 作って保存する。 */
+    fun buildAndSave(ctx: Context, kind: String, all: List<Track>): Result = build(ctx, kind, all).also { if (all.isNotEmpty()) save(ctx, kind, all, it) }
+
+    /** 曲の追加・削除や Wikipedia の結果が増えたとき、一度開いたことのある一覧を裏で作り直しておく。 */
+    fun refreshStale(ctx: Context, all: List<Track>, only: Set<String>? = null) {
+        if (all.isEmpty()) return
+        for (k in kinds) {
+            if (only != null && k !in only) continue
+            if (!file(ctx, k).exists()) continue
+            val s = saved(ctx, k, all) ?: continue
+            if (s.second && k != "ranking") runCatching { buildAndSave(ctx, k, all) }
+        }
+    }
+
     fun build(ctx: Context, kind: String, all: List<Track>): Result =
         if (all.isEmpty()) Result(emptyList(), tr("The library is still loading. Try again in a moment."))
         else try { buildInner(ctx, kind, all) } catch (e: Throwable) {

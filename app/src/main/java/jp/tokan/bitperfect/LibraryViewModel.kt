@@ -37,16 +37,40 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val saveDispatcher = Dispatchers.IO.limitedParallelism(1) // 保存は順番どおりに
 
+    // 端末の曲が増えた・消えたら（取り込み・ほかのアプリでの削除など）、少し待ってから読み直す
+    private var changeJob: kotlinx.coroutines.Job? = null
+    private val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            changeJob?.cancel()
+            changeJob = viewModelScope.launch { kotlinx.coroutines.delay(4000); refresh(quiet = true) }
+        }
+    }
+
     init {
         _state.update { it.copy(playlists = Library.loadPlaylists(ctx)) }
         refresh()
+        runCatching { ctx.contentResolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer) }
+        // Wikipedia の結果が増えたら、主題歌の一覧を裏で作り直しておく
+        viewModelScope.launch {
+            ThemeSongs.version.collect { v ->
+                if (v == 0) return@collect
+                kotlinx.coroutines.delay(5000)
+                val t = _state.value.tracks
+                withContext(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, t, setOf("anime", "drama", "film")) } }
+            }
+        }
     }
 
-    fun refresh() {
+    override fun onCleared() {
+        runCatching { ctx.contentResolver.unregisterContentObserver(observer) }
+        super.onCleared()
+    }
+
+    fun refresh(quiet: Boolean = false) {
         val granted = ctx.checkSelfPermission(Library.audioPermission) == PackageManager.PERMISSION_GRANTED
         _state.update { it.copy(hasPermission = granted) }
         if (!granted) return
-        _state.update { it.copy(loading = true) }
+        if (!quiet) _state.update { it.copy(loading = true) }
         viewModelScope.launch {
             val (tracks, albums, artists, folders) = withContext(Dispatchers.IO) {
                 val t = with(Library) { Library.queryMediaStore(ctx).sortedByName { it.displayTitle } }
@@ -59,6 +83,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             ArtistPhotos.prefetch(ctx, artists.map { it.name })
             // 主題歌の作品データ（Wikipedia・Wikidata）も裏で用意しておく
             ThemeSongs.prefetch(ctx, tracks)
+            // 自動のプレイリスト：曲の追加・削除があれば裏で作り直して保存しておく
+            launch(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, tracks) } }
         }
     }
 

@@ -17,7 +17,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,13 +46,27 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
             loc.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION)
         }
     }
-    val res by produceState<SmartLists.Result?>(null, kind, lib.tracks, reload) {
-        value = null
-        value = withContext(Dispatchers.IO) { runCatching { SmartLists.build(ctx, kind, lib.tracks) }.getOrDefault(SmartLists.Result(emptyList(), "")) }
+    // 前回作った一覧をすぐ出す。曲の追加・削除・日付の変わり目・Wikipedia の結果が増えたときは、裏で作り直して入れ替える
+    val themeVer by ThemeSongs.version.collectAsState()
+    val ver = if (kind in setOf("anime", "drama", "film")) themeVer else 0
+    var res by remember(kind) { mutableStateOf<SmartLists.Result?>(null) }
+    var updating by remember(kind) { mutableStateOf(false) }
+    var handled by remember(kind) { mutableIntStateOf(0) }
+    LaunchedEffect(kind, lib.tracks, reload, ver) {
+        val all = lib.tracks
+        if (all.isEmpty()) { if (!lib.loading) res = SmartLists.build(ctx, kind, all); return@LaunchedEffect }
+        val force = reload != handled; handled = reload
+        if (force) res = null
+        val s = if (force) null else withContext(Dispatchers.IO) { SmartLists.saved(ctx, kind, all) }
+        if (s != null) { res = s.first; if (!s.second) return@LaunchedEffect }
+        updating = true
+        val r = withContext(Dispatchers.IO) { runCatching { SmartLists.buildAndSave(ctx, kind, all) }.getOrDefault(SmartLists.Result(emptyList(), "")) }
+        res = r; updating = false
     }
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav, listOf("Refresh" to { reload++ }))
         Text(SmartLists.title(kind), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (updating && res != null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
         val r = res
         if (r == null) { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return@Column }
         if (r.note.isNotEmpty()) androidx.compose.material3.Text(r.note, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall,

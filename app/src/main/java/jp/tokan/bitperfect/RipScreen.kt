@@ -362,11 +362,18 @@ private fun Disc(
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val src = when {
                         s.step.isNotEmpty() && s.phase == RipState.Phase.READY -> tr(s.step)
+                        s.info?.source == "MusicBrainz*" -> tr("Names from MusicBrainz (a disc with matching track lengths — please check)")
                         s.info?.source != null -> tr("Names from") + " " + s.info.source
                         s.lookupFailed -> tr("Not found online — enter the names")
                         else -> ""
                     }
                     if (src.isNotEmpty()) Text(src, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    // 候補が複数あるとき：別の盤の名前に切り替える
+                    if (s.candidates.size > 1 && !busy) androidx.compose.material3.TextButton(onClick = { Ripper.useCandidate((s.candidate + 1) % s.candidates.size) }) {
+                        Text(I18n.f("Other candidate ({0}/{1})", s.candidate + 1, s.candidates.size) + " · " +
+                            s.candidates[(s.candidate + 1) % s.candidates.size].let { c -> c.albumArtist + " – " + c.album }, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
                     OutlinedTextField(s.album, { Ripper.edit(album = it) }, label = { FitText("Album") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(s.artist, { Ripper.edit(artist = it) }, label = { FitText("Artist") }, singleLine = true, enabled = !busy, modifier = Modifier.weight(1f))

@@ -51,38 +51,95 @@ object MusicBrainz {
         return (listOf(audio.first().number, last, leadout + 150) + audio.map { it.lba + 150 }).joinToString("+")
     }
 
-    /** ディスクを照会。見つからなければ null。通信できなければ例外。 */
-    fun lookup(toc: CdToc): DiscInfo? {
+    /** ディスクを照会（いちばん確からしい盤）。見つからなければ null。通信できなければ例外。 */
+    fun lookup(toc: CdToc): DiscInfo? = lookupAll(toc).firstOrNull()
+
+    /** 各曲の長さ（秒）：目次から。 */
+    private fun lengths(toc: CdToc): List<Double> {
+        val (audio, _, leadout) = audioPart(toc)
+        return audio.mapIndexed { i, t -> ((audio.getOrNull(i + 1)?.lba ?: leadout) - t.lba) / 75.0 }
+    }
+
+    /**
+     * 盤の曲の長さが、このディスクの目次と合っているか（合わなければ別の CD）。
+     * 戻り値：各曲のずれの最大（秒）。曲数が違えば null。
+     */
+    private fun mismatch(medium: JSONObject, mine: List<Double>): Double? {
+        val tr = medium.optJSONArray("tracks") ?: return null
+        if (tr.length() != mine.size) return null
+        var worst = 0.0
+        for (i in 0 until tr.length()) {
+            val ms = tr.getJSONObject(i).optLong("length", 0L).takeIf { it > 0 } ?: tr.getJSONObject(i).optJSONObject("recording")?.optLong("length", 0L) ?: 0L
+            if (ms <= 0) continue // 長さの記録が無い曲は比べない
+            worst = maxOf(worst, kotlin.math.abs(ms / 1000.0 - mine[i]))
+        }
+        return worst
+    }
+
+    /**
+     * ディスクを照会し、候補の盤を確からしい順に（最大 5 件）。
+     *  1. このディスクの ID（目次から計算）が登録された盤 ＝ 確実
+     *  2. ID が登録されていない古い CD などで MusicBrainz が「目次が似ている」として返す盤は、
+     *     曲数が同じで、どの曲も長さのずれが 3 秒以内のものだけ（似ているだけの別のアルバムを除く）
+     */
+    fun lookupAll(toc: CdToc): List<DiscInfo> {
         val id = discId(toc)
         val url = "https://musicbrainz.org/ws/2/discid/$id?toc=${tocParam(toc)}&cdstubs=no&inc=artist-credits+recordings&fmt=json"
-        val json = get(url) ?: return null
-        val releases = json.optJSONArray("releases") ?: return null
-        if (releases.length() == 0) return null
-        // この Disc ID を含む盤を優先。日本語表示なら日本盤（JP）を優先
+        val json = get(url) ?: return emptyList()
+        val releases = json.optJSONArray("releases") ?: return emptyList()
+        if (releases.length() == 0) return emptyList()
         val list = (0 until releases.length()).map { releases.getJSONObject(it) }
         fun hasDisc(r: JSONObject) = r.optJSONArray("media")?.let { m -> (0 until m.length()).any { i -> m.getJSONObject(i).optJSONArray("discs")?.let { d -> (0 until d.length()).any { d.getJSONObject(it).optString("id") == id } } == true } } == true
+        val mine = lengths(toc)
+        // 盤 → 合う面（ディスク）とずれ
+        val fit = HashMap<JSONObject, Pair<Int, Double>>()
+        for (r in list) {
+            val media = r.optJSONArray("media") ?: continue
+            var best: Pair<Int, Double>? = null
+            for (i in 0 until media.length()) {
+                val m = media.getJSONObject(i)
+                val exact = m.optJSONArray("discs")?.let { d -> (0 until d.length()).any { d.getJSONObject(it).optString("id") == id } } == true
+                val mm = mismatch(m, mine)
+                val score = if (exact) 0.0 else mm ?: continue
+                if (best == null || score < best.second) best = i to score
+            }
+            if (best != null) fit[r] = best
+        }
+        val exact = list.filter { hasDisc(it) }
+        val cands = if (exact.isNotEmpty()) exact else list.filter { (fit[it]?.second ?: 99.0) <= 3.0 }
+        if (cands.isEmpty()) return emptyList()
         val ja = I18n.lang == "ja"
         val pref = if (ja) "JP" else ""
         // 「Pseudo-Release」は別の文字（ローマ字など）に書き直した版。本来の盤を優先し、日本語表示なら日本語の文字で書かれた盤を優先
         fun script(r: JSONObject) = r.optJSONObject("text-representation")?.optString("script").orEmpty()
-        val rel = list.sortedWith(
-            compareByDescending<JSONObject> { hasDisc(it) }
+        val sorted = cands.sortedWith(
+            compareBy<JSONObject> { if (exact.isNotEmpty()) 0.0 else ((fit[it]?.second ?: 9.0) * 2).toInt().toDouble() } // 似た盤は長さの合う順（0.5 秒刻み）
                 .thenByDescending { !it.optString("status").equals("Pseudo-Release", true) }
                 .thenByDescending { ja && script(it) in setOf("Jpan", "Hira", "Kana", "Hani", "Hrkt") }
                 .thenByDescending { it.optString("country") == pref }
                 .thenByDescending { !(ja && script(it) == "Latn") }
-        ).first()
+        )
+        // 同じ曲名・アーティストになる盤（再発盤など）は 1 つにまとめる
+        val out = ArrayList<DiscInfo>(); val seen = HashSet<String>()
         names.clear()
-        if (ja) japaneseNames(rel, list)
+        for (rel in sorted) {
+            if (out.size >= 5) break
+            if (ja) japaneseNames(rel, list)
+            val info = toInfo(rel, toc, id, fit[rel]?.first, exact.isNotEmpty())
+            val key = info.album + "\u0001" + info.albumArtist + "\u0001" + info.titles.toSortedMap().values.joinToString("|")
+            if (seen.add(key)) out += info
+        }
+        return out
+    }
+
+    private fun toInfo(rel: JSONObject, toc: CdToc, id: String, mediumIndex: Int?, exact: Boolean): DiscInfo {
         val media = rel.optJSONArray("media") ?: JSONArray()
         val audioCount = toc.tracks.count { it.audio }
-        var medium: JSONObject? = null
-        var discNo = 0
-        for (i in 0 until media.length()) {
+        var medium: JSONObject? = mediumIndex?.let { media.optJSONObject(it) }
+        var discNo = mediumIndex?.let { medium?.optInt("position", it + 1) } ?: 0
+        if (medium == null) for (i in 0 until media.length()) {
             val m = media.getJSONObject(i)
-            val d = m.optJSONArray("discs")
-            val match = d != null && (0 until d.length()).any { d.getJSONObject(it).optString("id") == id }
-            if (match || (medium == null && m.optInt("track-count") == audioCount)) { medium = m; discNo = m.optInt("position", i + 1); if (match) break }
+            if (m.optInt("track-count") == audioCount) { medium = m; discNo = m.optInt("position", i + 1); break }
         }
         val albumArtist = credit(rel.optJSONArray("artist-credit"))
         val titles = HashMap<Int, String>(); val artists = HashMap<Int, String>()
@@ -97,7 +154,7 @@ object MusicBrainz {
         }
         return DiscInfo(
             album = rel.optString("title"), albumArtist = albumArtist, year = rel.optString("date").take(4),
-            titles = titles, artists = artists, source = "MusicBrainz", releaseId = rel.optString("id"),
+            titles = titles, artists = artists, source = if (exact) "MusicBrainz" else "MusicBrainz*", releaseId = rel.optString("id"),
             discNumber = if (media.length() > 1) discNo else 0, discTotal = if (media.length() > 1) media.length() else 0,
         )
     }

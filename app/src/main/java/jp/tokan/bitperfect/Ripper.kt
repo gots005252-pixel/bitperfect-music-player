@@ -36,6 +36,8 @@ data class RipState(
     val titles: Map<Int, String> = emptyMap(),
     val selected: Set<Int> = emptySet(),
     val lookupFailed: Boolean = false,
+    val candidates: List<DiscInfo> = emptyList(), // MusicBrainz の候補（確からしい順）
+    val candidate: Int = 0,
     val current: Int = 0,          // 取り込み中のトラック番号
     val progress: Float = 0f,      // 全体の進み具合 0〜1
     val speed: Float = 0f,         // 読み取り速度（等倍＝1）
@@ -166,19 +168,32 @@ object Ripper {
         )
         _state.value = base
         cover = null
-        val info = runCatching { MusicBrainz.lookup(toc)?.let { NameRules.apply(ctx, it) } }
-        val i = info.getOrNull()
+        val all = runCatching { MusicBrainz.lookupAll(toc).map { NameRules.apply(ctx, it) } }.getOrDefault(emptyList())
+        val i = all.firstOrNull()
         if (i != null) {
-            _state.update {
-                it.copy(
-                    info = i, album = i.album.ifEmpty { it.album }, artist = i.albumArtist.ifEmpty { it.artist }, year = i.year,
-                    titles = it.titles.mapValues { (n, t) -> i.titles[n]?.ifEmpty { null } ?: t }, step = "",
-                )
-            }
-            cover = MusicBrainz.cover(i.releaseId)
+            cdTextBase = base
+            _state.update { it.copy(candidates = all, candidate = 0) }
+            useCandidate(0)
         } else {
             _state.update { it.copy(lookupFailed = true, step = "", info = if (cdTitles.isNotEmpty()) DiscInfo(it.album, it.artist, "", cdTitles, cdPerformers, "CD-TEXT") else null) }
         }
+    }
+
+    private var cdTextBase: RipState? = null
+
+    /** MusicBrainz の候補を切り替える（曲名・アーティスト・年・ジャケット）。 */
+    fun useCandidate(index: Int) {
+        val s = _state.value
+        val i = s.candidates.getOrNull(index) ?: return
+        val b = cdTextBase ?: s
+        _state.update {
+            it.copy(
+                info = i, candidate = index, album = i.album.ifEmpty { b.album }, artist = i.albumArtist.ifEmpty { b.artist }, year = i.year,
+                titles = b.titles.mapValues { (n, t) -> i.titles[n]?.ifEmpty { null } ?: t }, step = "",
+            )
+        }
+        cover = null
+        scope.launch { val c = MusicBrainz.cover(i.releaseId); if (_state.value.info === i) cover = c }
     }
 
     fun edit(album: String? = null, artist: String? = null, year: String? = null) = _state.update {

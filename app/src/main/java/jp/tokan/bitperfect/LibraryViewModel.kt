@@ -42,7 +42,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
             changeJob?.cancel()
-            changeJob = viewModelScope.launch { kotlinx.coroutines.delay(4000); refresh(quiet = true) }
+            changeJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(4000)
+                // CD の取り込み・書き込み中は読み直さない（曲が 1 曲保存されるたびに読み直すと、ドライブとの通信が乱れやすくなるため）。終わってから 1 回だけ
+                while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
+                refresh(quiet = true)
+            }
         }
     }
 
@@ -55,6 +60,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             ThemeSongs.version.collect { v ->
                 if (v == 0) return@collect
                 kotlinx.coroutines.delay(5000)
+                while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
                 val t = _state.value.tracks
                 withContext(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, t, setOf("anime", "drama", "film")) } }
             }
@@ -79,6 +85,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             }
             byUri = tracks.associateBy { it.uri }
             _state.update { it.copy(loading = false, tracks = tracks, albums = albums, artists = artists, folders = folders) }
+            // 以下の裏の処理（通信・計算が多い）は、CD ドライブを使っている間は終わるまで待つ
+            while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
             // アーティストの写真を裏で先に取っておく（一覧を開いたときにすぐ出るように）
             ArtistPhotos.prefetch(ctx, artists.map { it.name })
             // 主題歌の作品データ（Wikipedia・Wikidata）も裏で用意しておく

@@ -31,6 +31,9 @@ class RipService : Service() {
             try { ctx.startForegroundService(Intent(ctx, RipService::class.java)) } catch (_: Exception) {}
         }
 
+        /** CD ドライブを使っている最中か（USB の通信を乱さないよう、ほかの重い処理を後回しにするため）。 */
+        val driveBusy get() = Ripper.state.value.phase == RipState.Phase.RIPPING || Burner.state.value.busy
+
         /** 電池の最適化の対象外か（対象だとスタンバイ中に止められやすい）。 */
         fun unrestricted(ctx: Context) = (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
 

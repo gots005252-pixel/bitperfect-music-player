@@ -167,6 +167,7 @@ object ThemeSongs {
         if (todo.isNotEmpty()) RipService.start(ctx)
         var done = 0
         for (a in todo) {
+            while (RipService.driveBusy) Thread.sleep(5000) // CD ドライブを使っている間は休む
             progress = I18n.f("Checking Wikipedia… ({0}/{1} artists)", done, todo.size)
             this.done = done; this.total = todo.size
             val hits = runCatching { scanArtist(a, byArtist[a]!!) }.getOrNull() // 通信できないときは記録しない（次の機会に）
@@ -373,6 +374,7 @@ object ThemeSongs {
         if (todo.isNotEmpty()) RipService.start(ctx) // 画面を消しても止めない（通知に進み具合を出す）
         var done = 0
         for (chunk in todo.entries.chunked(10)) {
+            while (RipService.driveBusy) Thread.sleep(5000) // CD ドライブを使っている間は休む
             progress = I18n.f("Checking Wikipedia… ({0}/{1} songs)", done, todo.size)
             this.done = done; this.total = todo.size
             // 1) 曲ごとに検索

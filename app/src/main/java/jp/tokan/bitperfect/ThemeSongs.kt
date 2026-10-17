@@ -100,6 +100,11 @@ object ThemeSongs {
 
     @Volatile private var pending: List<Track>? = null
 
+    /** 調べている途中か（常駐サービスで、スタンバイ中も止めずに続けるため）。 */
+    val busy get() = building?.isAlive == true
+    @Volatile var done = 0; private set
+    @Volatile var total = 0; private set
+
     /** ライブラリを読んだ後、裏で Wikipedia を調べておく（開いたときに待たせないように）。調べている途中に曲が増えたら、終わってから続けて調べる。 */
     fun prefetch(ctx: Context, all: List<Track>) {
         synchronized(this) {
@@ -159,9 +164,11 @@ object ThemeSongs {
         val now = System.currentTimeMillis()
         val todo = byArtist.keys.filter { a -> synchronized(cache) { cache[a] }?.let { now - it.first > 60L * 24 * 3600 * 1000 } ?: true }
             .sortedByDescending { byArtist[it]!!.size }.take(3000)
+        if (todo.isNotEmpty()) RipService.start(ctx)
         var done = 0
         for (a in todo) {
             progress = I18n.f("Checking Wikipedia… ({0}/{1} artists)", done, todo.size)
+            this.done = done; this.total = todo.size
             val hits = runCatching { scanArtist(a, byArtist[a]!!) }.getOrNull() // 通信できないときは記録しない（次の機会に）
             if (hits != null) synchronized(cache) { cache[a] = now to hits }
             done++
@@ -363,9 +370,11 @@ object ThemeSongs {
             if (old != null && now - (old[0].toLongOrNull() ?: 0) < 90L * 24 * 3600 * 1000) continue
             todo.putIfAbsent(k, a to title)
         }
+        if (todo.isNotEmpty()) RipService.start(ctx) // 画面を消しても止めない（通知に進み具合を出す）
         var done = 0
         for (chunk in todo.entries.chunked(10)) {
             progress = I18n.f("Checking Wikipedia… ({0}/{1} songs)", done, todo.size)
+            this.done = done; this.total = todo.size
             // 1) 曲ごとに検索
             val results = LinkedHashMap<String, List<String>>()
             for ((k, at) in chunk) {

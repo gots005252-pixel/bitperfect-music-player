@@ -68,6 +68,13 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
             var on by remember { mutableStateOf(ArtistPhotos.enabled(ctx)) }
             SwitchRow(Icons.Person, "Artist photos", "From Deezer, by artist name", on) { v -> on = v; ArtistPhotos.setEnabled(ctx, v); if (v) ArtistPhotos.forgetMissing(ctx) }
         }
+        item {
+            // CD の取り込み・主題歌の確認などをスタンバイ中も続けるため
+            var free by remember { mutableStateOf(RipService.unrestricted(ctx)) }
+            androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { free = RipService.unrestricted(ctx); kotlinx.coroutines.delay(1500) } }
+            SettingRow(Icons.Disc, "Keep working in standby", tr(if (free) "On (battery optimization off)" else "Off — tap to allow"),
+                onClick = { if (free) runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } else RipService.askUnrestricted(ctx) })
+        }
 
         item { GroupLabel("About") }
         item {

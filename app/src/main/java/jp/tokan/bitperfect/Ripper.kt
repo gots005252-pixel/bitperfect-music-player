@@ -218,6 +218,7 @@ object Ripper {
         job = scope.launch {
             _state.update { it.copy(phase = RipState.Phase.RIPPING, results = emptyMap(), perTrack = emptyMap(), progress = 0f, message = null, saved = 0, trackPos = 0, trackCount = tracks.size, etaSec = -1) }
             RipService.start(app) // 画面を消しても・別のアプリに切り替えても止めない
+            RipService.askOnce(app) // スタンバイ中に止められないよう、電池の最適化の対象外にするか 1 回だけ尋ねる
             appCtx = app; active = dr
             if (quiet) dr.setSpeed(8 * 176) else dr.setSpeed(0xFFFF) // 8 倍速 ＝ 静か
             val passes = if (verify) 2 else 1

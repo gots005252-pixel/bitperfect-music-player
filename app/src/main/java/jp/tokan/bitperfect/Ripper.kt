@@ -38,6 +38,7 @@ data class RipState(
     val lookupFailed: Boolean = false,
     val candidates: List<DiscInfo> = emptyList(), // MusicBrainz の候補（確からしい順）
     val candidate: Int = 0,
+    val searching: Boolean = false, // 名前で探している途中
     val current: Int = 0,          // 取り込み中のトラック番号
     val progress: Float = 0f,      // 全体の進み具合 0〜1
     val speed: Float = 0f,         // 読み取り速度（等倍＝1）
@@ -193,7 +194,25 @@ object Ripper {
             )
         }
         cover = null
-        scope.launch { val c = MusicBrainz.cover(i.releaseId); if (_state.value.info === i) cover = c }
+        scope.launch {
+            val c = if (i.coverUrl.isNotEmpty()) runCatching { CoverArt.download(i.coverUrl) }.getOrNull() else MusicBrainz.cover(i.releaseId)
+            if (_state.value.info === i) cover = c
+        }
+    }
+
+    /** アーティスト名・アルバム名で探す（ディスクの ID で見つからなかったとき）。 */
+    fun searchByName(ctx: Context) {
+        val s = _state.value
+        val toc = s.toc ?: return
+        if (s.phase != RipState.Phase.READY || s.searching) return
+        val app = ctx.applicationContext
+        if (cdTextBase == null) cdTextBase = s
+        _state.update { it.copy(searching = true, message = null) }
+        scope.launch {
+            val found = runCatching { DiscSearch.search(toc, s.artist.trim(), s.album.trim()).map { NameRules.apply(app, it) } }.getOrDefault(emptyList())
+            if (found.isEmpty()) _state.update { it.copy(searching = false, message = "No album with matching track lengths was found. Check the names, or look it up in a browser.") }
+            else { _state.update { it.copy(searching = false, candidates = found, candidate = 0, lookupFailed = false) }; useCandidate(0) }
+        }
     }
 
     fun edit(album: String? = null, artist: String? = null, year: String? = null) = _state.update {

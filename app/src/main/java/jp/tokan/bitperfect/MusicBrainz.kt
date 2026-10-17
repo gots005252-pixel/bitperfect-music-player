@@ -17,6 +17,7 @@ data class DiscInfo(
     val releaseId: String = "",
     val discNumber: Int = 0,
     val discTotal: Int = 0,
+    val coverUrl: String = "",      // ジャケットの画像（MusicBrainz 以外で見つけたとき）
 )
 
 /**

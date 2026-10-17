@@ -143,6 +143,20 @@ fun ScanButton(l: ScanLaunchers, query: String) {
             FitText(if (ScanJob.reading) "Reading…" else "Read track names")
         }
         DropdownMenu(menu, { menu = false }) {
+            // ジャケットのバーコード（JAN・UPC）から：Google Play 開発者サービスの読み取り画面（カメラの許可は不要）
+            val bctx = androidx.compose.ui.platform.LocalContext.current
+            DropdownMenuItem(text = { Text("Scan the barcode") }, onClick = {
+                menu = false
+                runCatching {
+                    val opts = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+                        .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_EAN_13,
+                            com.google.mlkit.vision.barcode.common.Barcode.FORMAT_UPC_A,
+                            com.google.mlkit.vision.barcode.common.Barcode.FORMAT_EAN_8,
+                            com.google.mlkit.vision.barcode.common.Barcode.FORMAT_UPC_E).build()
+                    com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(bctx, opts).startScan()
+                        .addOnSuccessListener { b -> b.rawValue?.filter(Char::isDigit)?.takeIf { it.length >= 8 }?.let { Ripper.searchByBarcode(bctx, it) } }
+                }
+            })
             DropdownMenuItem(text = { Text("Take a photo") }, onClick = { menu = false; l.takePhoto() })
             DropdownMenuItem(text = { Text("Choose a picture") }, onClick = { menu = false; l.pickImage() })
             DropdownMenuItem(text = { Text("From a web page (Google)") }, onClick = {

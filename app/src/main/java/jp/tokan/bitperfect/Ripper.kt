@@ -203,6 +203,21 @@ object Ripper {
         }
     }
 
+    /** ジャケットのバーコードで探す。 */
+    fun searchByBarcode(ctx: Context, code: String) {
+        val s = _state.value
+        val toc = s.toc ?: return
+        if (s.phase != RipState.Phase.READY || s.searching) return
+        val app = ctx.applicationContext
+        if (cdTextBase == null) cdTextBase = s
+        _state.update { it.copy(searching = true, message = null) }
+        scope.launch {
+            val found = runCatching { DiscSearch.byBarcode(toc, code).map { NameRules.apply(app, it) } }.getOrDefault(emptyList())
+            if (found.isEmpty()) _state.update { it.copy(searching = false, message = I18n.f("No album with barcode {0} and the same number of tracks was found.", code)) }
+            else { _state.update { it.copy(searching = false, candidates = found, candidate = 0, lookupFailed = false) }; useCandidate(0) }
+        }
+    }
+
     /** アーティスト名・アルバム名で探す（ディスクの ID で見つからなかったとき）。 */
     fun searchByName(ctx: Context) {
         val s = _state.value

@@ -13,7 +13,7 @@ android {
         // Android 8.0 以上で動く。DAC 直結（BIT_PERFECT）は Android 14 以上でのみ有効（実行時に分岐）
         minSdk = 26
         targetSdk = 37
-        versionCode = 90
+        versionCode = 91
         versionName = "1.1"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") } // 古い 32bit 機・Chromebook にも入るように
         // 起動時の広告（AdMob）。自分の ID は GitHub のリポジトリ変数 ADMOB_APP_ID・ADMOB_OPEN_AD_UNIT に入れる。
@@ -84,4 +84,6 @@ dependencies {
     implementation("com.google.android.gms:play-services-ads:23.6.0")
     // ジャケット・歌詞カードの写真から文字を読む（端末内で処理。日本語・英語。読み取り用のデータをアプリに同梱し、すぐ・通信なしで使える）
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    // ジャケットのバーコード（JAN・UPC）を読む画面（Google Play 開発者サービスが用意。カメラの許可は不要）
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 }

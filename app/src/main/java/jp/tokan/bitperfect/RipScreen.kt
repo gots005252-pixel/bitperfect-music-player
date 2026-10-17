@@ -382,9 +382,10 @@ private fun Disc(
                     // ディスクの ID で見つからないとき：入力したアーティスト名・アルバム名で曲目を探す。Google・Amazon はブラウザで開いて確認
                     if (!busy && s.phase == RipState.Phase.READY && (s.album.isNotBlank() || s.artist.isNotBlank())) {
                         val q = (s.artist + " " + s.album).trim()
-                        fun open(url: String) = runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+                        val lctx = androidx.compose.ui.platform.LocalContext.current
+                        fun open(url: String) { runCatching { lctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(onClick = { Ripper.searchByName(ctx) }, enabled = !s.searching) {
+                            OutlinedButton(onClick = { Ripper.searchByName(lctx) }, enabled = !s.searching) {
                                 if (s.searching) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp)) }
                                 FitText(if (s.searching) "Searching…" else "Find track names")
                             }

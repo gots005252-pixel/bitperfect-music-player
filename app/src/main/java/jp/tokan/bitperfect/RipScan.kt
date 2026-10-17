@@ -1,15 +1,23 @@
 package jp.tokan.bitperfect
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -17,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -27,7 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,90 +44,132 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 「写真から読む」ボタン：ジャケットの裏（曲目）や歌詞カードを撮る・選ぶ → 文字を読み取る →
- * 番号付きの行を曲名に、ほかの行はタップでアルバム名・アーティスト名に入れる。何枚でも続けて読める。
+ * CD の曲名を、ジャケット・歌詞カードの写真や、ブラウザで開いたページの文字から読み取る。
+ * 状態はこのオブジェクトに置く（カメラから戻ったときに画面が作り直されても消えないように）。
  */
-@Composable
-fun ScanFromPhoto(trackNumbers: List<Int>) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var menu by remember { mutableStateOf(false) }
-    var reading by remember { mutableStateOf(false) }
-    var titles by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
-    var others by remember { mutableStateOf<List<String>>(emptyList()) }
-    var show by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var shot by remember { mutableStateOf<Uri?>(null) }
+object ScanJob {
+    var reading by mutableStateOf(false); private set
+    var show by mutableStateOf(false)
+    var titles by mutableStateOf<Map<Int, String>>(emptyMap()); private set
+    var others by mutableStateOf<List<String>>(emptyList()); private set
+    var error by mutableStateOf<String?>(null); private set
+    var browsing by mutableStateOf<String?>(null) // ブラウザで開いているページ（null＝閉じている）
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    fun readImage(uri: Uri, temp: File?) {
+    fun reset() { titles = emptyMap(); others = emptyList(); error = null }
+
+    private fun merge(p: TextScan.Parsed) {
+        titles = titles + p.titles.filterKeys { it !in titles } // 何枚目かの写真なら、まだ無い番号だけ足す
+        others = (others + p.others).distinct().take(30)
+    }
+
+    /** 写真を読む（向きを直し、大きすぎる写真は縮めてから）。 */
+    fun readImage(ctx: Context, uri: Uri, trackCount: Int, temp: File? = null) {
+        val app = ctx.applicationContext
         reading = true; error = null
         scope.launch {
-            val r = runCatching { withContext(Dispatchers.Default) { TextScan.parse(TextScan.read(ctx, uri), trackNumbers.size) } }
+            val r = runCatching { withContext(Dispatchers.Default) { TextScan.parse(TextScan.read(app, load(app, uri)), trackCount) } }
             temp?.delete()
             reading = false
-            r.onSuccess { p ->
-                // 何枚目かの写真なら足し合わせる（まだ無い番号だけ）
-                titles = titles + p.titles.filterKeys { it !in titles }
-                others = (others + p.others).distinct().take(30)
-                show = true
-            }.onFailure { error = it.message ?: it.javaClass.simpleName; show = true }
+            r.onSuccess { merge(it) }.onFailure { error = it.message ?: it.javaClass.simpleName }
+            show = true
         }
     }
 
-    var tempFile by remember { mutableStateOf<File?>(null) }
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val u = shot
-        if (ok && u != null) readImage(u, tempFile) else tempFile?.delete()
+    /** ブラウザで選んだ部分・ページの文字を読む。 */
+    fun readText(text: String, trackCount: Int) {
+        val p = TextScan.parseText(text, trackCount)
+        merge(TextScan.Parsed(p.titles, emptyList()))
+        if (p.titles.isEmpty()) error = tr("No numbered track list was found on this page. Select the track list and try again.") else error = null
+        show = true
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) readImage(u, null) }
 
+    private fun load(ctx: Context, uri: Uri): Bitmap {
+        val cr = ctx.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: throw java.io.IOException("Couldn't open the picture")
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 3000) sample *= 2
+        val bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+            ?: throw java.io.IOException("Couldn't open the picture")
+        val rot = runCatching { cr.openInputStream(uri)?.use { android.media.ExifInterface(it).rotationDegrees } ?: 0 }.getOrDefault(0)
+        return if (rot == 0) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rot.toFloat()) }, true)
+    }
+}
+
+/** 撮影・画像選択の窓口（画面のいちばん外側に置き、カメラから戻っても受け取れるようにする）。 */
+class ScanLaunchers(val takePhoto: () -> Unit, val pickImage: () -> Unit)
+
+@Composable
+fun rememberScanLaunchers(trackCount: Int): ScanLaunchers {
+    val ctx = LocalContext.current
+    var shotPath by rememberSaveable { mutableStateOf<String?>(null) } // 画面が作り直されても覚えておく
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = shotPath?.let(::File)
+        if (ok && f != null && f.length() > 0) ScanJob.readImage(ctx, Uri.fromFile(f), trackCount, f) else f?.delete()
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) ScanJob.readImage(ctx, u, trackCount) }
+    return ScanLaunchers(
+        takePhoto = {
+            val f = File(File(ctx.cacheDir, "scan").apply { mkdirs() }, "scan_${System.currentTimeMillis()}.jpg")
+            shotPath = f.absolutePath
+            runCatching { camera.launch(FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)) }
+        },
+        pickImage = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+    )
+}
+
+/** 「写真・ページから読む」ボタン。 */
+@Composable
+fun ScanButton(l: ScanLaunchers, query: String) {
+    var menu by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { menu = true }, enabled = !reading) {
-            if (reading) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp)) }
-            FitText(if (reading) "Reading…" else "Read from a photo")
+        OutlinedButton(onClick = { menu = true }, enabled = !ScanJob.reading) {
+            if (ScanJob.reading) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp)) }
+            FitText(if (ScanJob.reading) "Reading…" else "Read track names")
         }
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem(text = { Text("Take a photo") }, onClick = {
+            DropdownMenuItem(text = { Text("Take a photo") }, onClick = { menu = false; l.takePhoto() })
+            DropdownMenuItem(text = { Text("Choose a picture") }, onClick = { menu = false; l.pickImage() })
+            DropdownMenuItem(text = { Text("From a web page (Google)") }, onClick = {
                 menu = false
-                val f = File(File(ctx.cacheDir, "scan").apply { mkdirs() }, "scan_${System.currentTimeMillis()}.jpg")
-                tempFile = f
-                val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
-                shot = u
-                runCatching { camera.launch(u) }
-            })
-            DropdownMenuItem(text = { Text("Choose a picture") }, onClick = {
-                menu = false
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                ScanJob.browsing = "https://www.google.com/search?q=" + java.net.URLEncoder.encode("$query 収録曲".trim(), "UTF-8")
             })
         }
     }
+}
 
-    if (show) AlertDialog(
-        onDismissRequest = { show = false },
-        title = { Text("Text from the photo") },
+/** 読み取った結果の確認（曲名に入れる・アルバム名やアーティスト名に入れる）。 */
+@Composable
+fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
+    if (!ScanJob.show) return
+    val titles = ScanJob.titles.toSortedMap().entries.toList()
+    val others = ScanJob.others
+    AlertDialog(
+        onDismissRequest = { ScanJob.show = false },
+        title = { Text("Read track names") },
         text = {
             LazyColumn(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                error?.let { e -> item { Text(tr("Couldn’t read the text:") + " " + e, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) } }
+                ScanJob.error?.let { e -> item { Text(tr("Couldn’t read the text:") + " " + tr(e), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) } }
                 item {
                     Text(I18n.f("Track names: {0} of {1}", titles.size, trackNumbers.size), fontWeight = FontWeight.SemiBold)
                     if (titles.isEmpty()) Text("No numbered track list was found. Photograph the side with “1. title 2. title …”.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                items(titles.toSortedMap().entries.toList().size) { i ->
-                    val (n, t) = titles.toSortedMap().entries.toList()[i]
-                    androidx.compose.material3.Text("$n. $t", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (others.isNotEmpty()) item {
-                    Spacer(Modifier.padding(top = 8.dp))
-                    Text("Other text — tap to use as", fontWeight = FontWeight.SemiBold)
-                }
+                items(titles.size) { i -> androidx.compose.material3.Text("${titles[i].key}. ${titles[i].value}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                if (others.isNotEmpty()) item { Text("Other text — tap to use as", Modifier.padding(top = 8.dp), fontWeight = FontWeight.SemiBold) }
                 items(others.size) { i ->
                     val o = others[i]
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -131,16 +182,51 @@ fun ScanFromPhoto(trackNumbers: List<Int>) {
         },
         confirmButton = {
             TextButton(enabled = titles.isNotEmpty(), onClick = {
-                val order = trackNumbers
-                titles.forEach { (n, t) -> order.getOrNull(n - 1)?.let { Ripper.editTitle(it, t) } }
-                show = false
+                ScanJob.titles.forEach { (n, t) -> trackNumbers.getOrNull(n - 1)?.let { Ripper.editTitle(it, t) } }
+                ScanJob.show = false
             }) { Text("Use track names") }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { show = false; menu = true }) { Text("Another photo") }
-                TextButton(onClick = { show = false }) { Text("Close") }
+                TextButton(onClick = { ScanJob.show = false; l.takePhoto() }) { Text("Another photo") }
+                TextButton(onClick = { ScanJob.show = false }) { Text("Close") }
             }
         },
     )
+}
+
+/**
+ * アプリの中のブラウザ（Google などを開く）。曲目が載ったページを開き、曲目の部分を長押しで選んで（選ばなければページ全体）
+ * 「このページから読み取る」を押すと、番号付きの行を曲名として読み取る。
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun ScanBrowser(trackCount: Int) {
+    val url = ScanJob.browsing ?: return
+    var web by remember { mutableStateOf<WebView?>(null) }
+    Dialog(onDismissRequest = { ScanJob.browsing = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            AndroidView(factory = { c ->
+                WebView(c).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    webViewClient = WebViewClient()
+                    loadUrl(url)
+                    web = this
+                }
+            }, modifier = Modifier.weight(1f).fillMaxWidth())
+            Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { if (web?.canGoBack() == true) web?.goBack() else ScanJob.browsing = null }) { Text("Back") }
+                Spacer(Modifier.weight(1f))
+                Button(onClick = {
+                    // 選んだ部分があればそれを、無ければページ全体の文字を読む
+                    web?.evaluateJavascript("(function(){var s=window.getSelection().toString();return s&&s.length>5?s:document.body.innerText;})()") { js ->
+                        val text = runCatching { org.json.JSONArray("[$js]").getString(0) }.getOrDefault("")
+                        ScanJob.browsing = null
+                        ScanJob.readText(text, trackCount)
+                    }
+                }) { FitText("Read this page") }
+            }
+        }
+    }
 }

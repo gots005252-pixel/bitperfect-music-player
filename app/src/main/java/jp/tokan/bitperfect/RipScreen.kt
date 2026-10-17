@@ -65,7 +65,7 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
     var settings by remember { mutableStateOf(false) }
     var offsetShown by remember { mutableStateOf(0) }
 
-    LaunchedEffect(Unit) { Ripper.start(ctx); verify = Ripper.verify; quiet = Ripper.quiet; offsetShown = Ripper.readOffset }
+    LaunchedEffect(Unit) { Ripper.start(ctx, keep = true); verify = Ripper.verify; quiet = Ripper.quiet; offsetShown = Ripper.readOffset }
     // ディスク待ちの間は 3 秒ごとに確かめる
     LaunchedEffect(s.phase) {
         if (s.phase == RipState.Phase.NO_DISC) { delay(3000); Ripper.start(ctx) }
@@ -76,7 +76,14 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
         view.keepScreenOn = s.phase == RipState.Phase.RIPPING
         onDispose { view.keepScreenOn = false }
     }
-    DisposableEffect(Unit) { onDispose { Ripper.close() } }
+    // 画面を離れたらドライブを手放す（回転などで画面が作り直されるだけのときは手放さない）
+    DisposableEffect(Unit) { onDispose { if ((ctx as? android.app.Activity)?.isChangingConfigurations != true) Ripper.close() } }
+
+    // 曲名の読み取り（写真・ブラウザ）。カメラから戻ったときも受け取れるよう、画面のいちばん外側に置く
+    val trackNumbers = s.toc?.tracks?.filter { it.audio }?.map { it.number }.orEmpty()
+    val scan = rememberScanLaunchers(trackNumbers.size)
+    ScanDialog(scan, trackNumbers)
+    ScanBrowser(trackNumbers.size)
 
     // Android 9 以前は保存先への書き込み許可が要る
     val writePerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) Ripper.rip(ctx, onSaved) }
@@ -383,7 +390,7 @@ private fun Disc(
                     if (!busy && s.phase == RipState.Phase.READY) {
                         val lctx = androidx.compose.ui.platform.LocalContext.current
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ScanFromPhoto(s.toc?.tracks?.filter { it.audio }?.map { it.number }.orEmpty())
+                            ScanButton(scan, (s.artist + " " + s.album).trim())
                             if (s.album.isNotBlank() || s.artist.isNotBlank()) OutlinedButton(onClick = { Ripper.searchByName(lctx) }, enabled = !s.searching) {
                                 if (s.searching) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp)) }
                                 FitText(if (s.searching) "Searching…" else "Find track names")

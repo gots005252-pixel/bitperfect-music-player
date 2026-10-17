@@ -1,7 +1,6 @@
 package jp.tokan.bitperfect
 
 import android.content.Context
-import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
@@ -20,8 +19,8 @@ object TextScan {
 
     data class Parsed(val titles: Map<Int, String>, val others: List<String>)
 
-    suspend fun read(ctx: Context, uri: Uri): List<Line> {
-        val image = InputImage.fromFilePath(ctx, uri)
+    suspend fun read(ctx: Context, bitmap: android.graphics.Bitmap): List<Line> {
+        val image = InputImage.fromBitmap(bitmap, 0)
         val client = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
         try {
             val text = suspendCancellableCoroutine { cont ->
@@ -45,6 +44,24 @@ object TextScan {
     private val credit = Regex("\\s*[(\\[]?(作詞|作曲|編曲|詞|曲|words|music|lyrics|arranged|written)\\s*[:：/].*$", RegexOption.IGNORE_CASE)
 
     private fun clean(s: String) = s.replace(time, "").replace(credit, "").trim().trim('-', '–', '—', '・', '.', '…').trim()
+        .removeSurrounding("「", "」").removeSurrounding("『", "』").removeSurrounding("\"", "\"").removeSurrounding("“", "”").trim()
+
+    /**
+     * ページの文字（ブラウザ）から曲名：番号付きの行。番号が無い一覧（「曲名  3:45」が並ぶ形）なら、その順に 1 曲目から。
+     */
+    fun parseText(text: String, trackCount: Int): Parsed {
+        val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.map { Line(it, 0, 0, 0) }
+        val p = parse(lines, trackCount)
+        if (p.titles.size >= (trackCount + 1) / 2) return p
+        // 番号の無い一覧：曲の長さが後ろに付いた行が、曲数ぶん続いているところ
+        val timed = Regex("^(.+?)\\s+\\d{1,2}:\\d{2}$")
+        val norm = lines.map { Normalizer.normalize(it.text, Normalizer.Form.NFKC).trim() }
+        for (start in norm.indices) {
+            val run = norm.drop(start).takeWhile { timed.matches(it) }
+            if (run.size >= trackCount) return Parsed(run.take(trackCount).mapIndexed { i, l -> (i + 1) to clean(timed.find(l)!!.groupValues[1]) }.toMap(), emptyList())
+        }
+        return p
+    }
 
     /** 曲番号の付いた行を曲名に、残りの行（大きい文字の順）をアルバム名・アーティスト名の候補に。 */
     fun parse(lines: List<Line>, trackCount: Int): Parsed {

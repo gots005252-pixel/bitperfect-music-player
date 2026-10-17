@@ -117,7 +117,9 @@ object Ripper {
     private const val BATCH = 26 * 10 // 1 回に読むセクタ数（約 0.6MB、3.5 秒分）
 
     /** ドライブを探して、ディスクを読み込む。 */
-    fun start(ctx: Context) {
+    fun start(ctx: Context, keep: Boolean = false) {
+        // 画面が作り直されただけ（カメラから戻った・回転など）なら、読み込んだディスクと入力した名前をそのまま使う
+        if (keep && drive != null && _state.value.phase in setOf(RipState.Phase.READY, RipState.Phase.DONE, RipState.Phase.RIPPING)) return
         val app = ctx.applicationContext
         prefs = app.getSharedPreferences("rip", Context.MODE_PRIVATE)
         if (job?.isActive == true) return
@@ -158,6 +160,7 @@ object Ripper {
         if (toc.tracks.none { it.audio }) {
             _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, toc = toc, message = "This disc has no music tracks."); return
         }
+        ScanJob.reset() // 前のディスクの読み取り結果を消す
         val (cdTitles, cdPerformers) = dr.readCdText()
         val audio = toc.tracks.filter { it.audio }
         val base = RipState(

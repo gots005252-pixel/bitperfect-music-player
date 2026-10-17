@@ -72,7 +72,5 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
-        <!-- 文字の読み取り（日本語）のモデルを、インストール時に Google Play 開発者サービスから用意してもらう -->
-        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr_ja" />
     </application>
 </manifest>

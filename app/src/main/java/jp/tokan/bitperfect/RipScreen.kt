@@ -124,7 +124,7 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
             RipState.Phase.NOT_CD_DRIVE -> withSettings { Guide(Icons.Warn, "This USB device isn't a CD drive", listOf("Connect a USB CD/DVD drive, then search again."), "Search again") { Ripper.start(ctx) } }
             RipState.Phase.NO_DISC -> withSettings { Guide(Icons.Disc, "Insert a music CD", listOf("The disc is read automatically once it's in the drive."), "Read disc") { Ripper.start(ctx) } }
             RipState.Phase.ERROR -> withSettings { Guide(Icons.Warn, "Couldn't read the disc", listOfNotNull(s.message, tr("Check the cable and the drive's power, then try again.")), "Try again") { Ripper.start(ctx) } }
-            else -> Disc(s, verify, quiet, offsetShown, onSettings = { settings = true },
+            else -> Disc(s, verify, quiet, scan, offsetShown, onSettings = { settings = true },
                 onVerify = { verify = it; Ripper.verify = it }, onQuiet = { quiet = it; Ripper.quiet = it }, onEdit = { editing = it }, onStart = ::startRip)
         }
     }
@@ -325,7 +325,7 @@ internal fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title:
 
 @Composable
 private fun Disc(
-    s: RipState, verify: Boolean, quiet: Boolean,
+    s: RipState, verify: Boolean, quiet: Boolean, scan: ScanLaunchers,
     offset: Int, onSettings: () -> Unit, onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit, onEdit: (Int) -> Unit, onStart: () -> Unit,
 ) {
     val toc = s.toc ?: return

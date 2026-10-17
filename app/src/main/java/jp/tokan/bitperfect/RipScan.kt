@@ -104,7 +104,9 @@ object ScanJob {
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 3000) sample *= 2
         val bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
             ?: throw java.io.IOException("Couldn't open the picture")
-        val rot = runCatching { cr.openInputStream(uri)?.use { android.media.ExifInterface(it).rotationDegrees } ?: 0 }.getOrDefault(0)
+        val rot = runCatching { cr.openInputStream(uri)?.use { when (android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90; android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270; else -> 0 } } ?: 0 }.getOrDefault(0)
         return if (rot == 0) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rot.toFloat()) }, true)
     }
 }

@@ -334,6 +334,10 @@ object ThemeSongs {
                 val genre = (t.genre ?: "").lowercase()
                 val text = "$title $album"
                 if (!typeHit(type, text, genre)) continue
+                // ジャンル（「Anime」など）だけで当たった曲：アニソン歌手のアルバムの曲が全部入らないよう、
+                // 曲名に主題歌の印があるか、シングルの表題曲（曲名＝アルバム名）のときだけ
+                val genreOnly = !typeHit(type, text, "")
+                if (genreOnly && !themeMarks.any { has(title, it) } && CoverMatch.norm(title) != CoverMatch.norm(album)) continue
                 if (type != "anime" && typeHit("anime", text, genre)) continue // アニメ映画・アニメのドラマ CD などはアニメへ
                 if (instrumental(title)) continue
                 val marked = themeMarks.any { has(title, it) }

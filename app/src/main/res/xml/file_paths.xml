@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- ジャケット・歌詞カードを撮った写真（文字を読み取ったら消す） -->
+    <cache-path name="scan" path="scan/" />
+</paths>

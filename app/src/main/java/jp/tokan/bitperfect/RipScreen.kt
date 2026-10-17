@@ -379,18 +379,15 @@ private fun Disc(
                         OutlinedTextField(s.artist, { Ripper.edit(artist = it) }, label = { FitText("Artist") }, singleLine = true, enabled = !busy, modifier = Modifier.weight(1f))
                         OutlinedTextField(s.year, { Ripper.edit(year = it.filter(Char::isDigit).take(4)) }, label = { FitText("Year") }, singleLine = true, enabled = !busy, modifier = Modifier.width(96.dp))
                     }
-                    // ディスクの ID で見つからないとき：入力したアーティスト名・アルバム名で曲目を探す。Google・Amazon はブラウザで開いて確認
-                    if (!busy && s.phase == RipState.Phase.READY && (s.album.isNotBlank() || s.artist.isNotBlank())) {
-                        val q = (s.artist + " " + s.album).trim()
+                    // ディスクの ID で見つからないとき：ジャケット・歌詞カードの写真から読む／入力した名前で曲目を探す
+                    if (!busy && s.phase == RipState.Phase.READY) {
                         val lctx = androidx.compose.ui.platform.LocalContext.current
-                        fun open(url: String) { runCatching { lctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(onClick = { Ripper.searchByName(lctx) }, enabled = !s.searching) {
+                            ScanFromPhoto(s.toc?.tracks?.filter { it.audio }?.map { it.number }.orEmpty())
+                            if (s.album.isNotBlank() || s.artist.isNotBlank()) OutlinedButton(onClick = { Ripper.searchByName(lctx) }, enabled = !s.searching) {
                                 if (s.searching) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp)) }
                                 FitText(if (s.searching) "Searching…" else "Find track names")
                             }
-                            androidx.compose.material3.TextButton(onClick = { open("https://www.google.com/search?q=" + java.net.URLEncoder.encode("$q 曲目", "UTF-8")) }) { FitText("Google", translate = false) }
-                            androidx.compose.material3.TextButton(onClick = { open("https://www.amazon.co.jp/s?k=" + java.net.URLEncoder.encode("$q CD", "UTF-8")) }) { FitText("Amazon", translate = false) }
                         }
                     }
                 }

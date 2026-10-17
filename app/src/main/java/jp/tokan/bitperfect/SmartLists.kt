@@ -58,6 +58,7 @@ object SmartLists {
             else lines += I18n.f("{0} theme songs found ({1} from Wikipedia/Wikidata, {2} from tags)", total, fromWiki, total - fromWiki)
             if (found.size > 100) lines += tr("100 songs picked for today (changes daily)")
             ThemeSongs.status().takeIf { it.isNotEmpty() }?.let { lines += it + " " + tr("More songs will appear when it finishes (Refresh).") }
+            ThemeSongs.problem().takeIf { it.isNotEmpty() }?.let { lines += tr("Couldn’t check Wikipedia:") + " " + it }
             Result(l, lines.joinToString("\n"), reasons = found.filterValues { it.isNotEmpty() }.mapKeys { it.key.uri.toString() })
         }
         "recent" -> {

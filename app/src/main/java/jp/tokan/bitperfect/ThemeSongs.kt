@@ -99,6 +99,7 @@ object ThemeSongs {
         building = Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             runCatching { entries(app) }
+            runCatching { scanTracks(app, all) }.onFailure { lastError = it.toString(); errors++ }
             runCatching { scanArtists(app, all) }
             progress = ""
         }.apply { isDaemon = true; start() }
@@ -281,12 +282,139 @@ object ThemeSongs {
         return song to if (noArtist) "" else artist
     }
 
+    // ------------------------------------------------ Wikipedia の全文検索（曲ごと）から
+    //
+    // ドラマ・映画・アニメの記事には「主題歌 - 星野源「恋」」のように曲とアーティストが書かれている。
+    // 手持ちの曲ごとに「曲名・アーティスト・主題歌」を全部含む記事を検索し、
+    // 見つかった記事の分類（「2016年のテレビドラマ」「日本のアニメ映画」など）から種類と作品名を決める。
+
+    private fun trackFile(ctx: Context) = File(ctx.filesDir, "theme_songs_tracks.json")
+    private val tcache = HashMap<String, Array<String>>() // キー → [調べた時刻, 種類, 作品名]（種類が空＝主題歌ではない）
+    private var tcacheLoaded = false
+    @Volatile private var searched = 0
+    @Volatile private var errors = 0
+    @Volatile private var lastError = ""
+
+    /** 通信がうまくいかなかったときの説明（一覧のメモに出す）。 */
+    fun problem(): String = if (errors > 0 && errors * 2 >= searched) "Wikipedia: " + lastError else ""
+
+    private fun primaryArtist(a: String) = a.split(Regex("(?i)\\s*(feat\\.?|ft\\.|featuring|×|&|、|,|/| with | x )\\s*")).first().trim()
+
+    /** 検索に使う曲名（「(TV サイズ)」「- 2010 Remaster」などを除く）。 */
+    private fun queryTitle(s: String): String {
+        var t = CoverMatch.cleanTitle(s)
+        repeat(3) { t = t.replace(Regex("\\s*[（(\\[【〔][^）)\\]】〕]*[）)\\]】〕]\\s*$"), "").trim() }
+        return t.replace(Regex("\\s[-–—~〜]\\s.*$"), "").replace("\"", " ").trim()
+    }
+
+    internal fun trackKey(artist: String, title: String) = CoverMatch.norm(primaryArtist(artist)) + "|" + CoverMatch.norm(queryTitle(title))
+
+    private fun loadTracks(ctx: Context) = synchronized(tcache) {
+        if (tcacheLoaded) return@synchronized
+        tcacheLoaded = true
+        runCatching {
+            val o = org.json.JSONObject(trackFile(ctx).readText())
+            for (k in o.keys()) { val a = o.getJSONArray(k); tcache[k] = arrayOf(a.getString(0), a.getString(1), a.getString(2)) }
+        }
+    }
+
+    private fun saveTracks(ctx: Context) = synchronized(tcache) {
+        val o = org.json.JSONObject()
+        for ((k, v) in tcache) o.put(k, JSONArray().put(v[0]).put(v[1]).put(v[2]))
+        runCatching { trackFile(ctx).writeText(o.toString()) }
+    }
+
+    /** 曲ごとの結果（種類, 作品名）。調べていなければ null。 */
+    private fun trackHit(ctx: Context, t: Track): Pair<String, String>? {
+        loadTracks(ctx)
+        val a = t.artist ?: t.albumArtist ?: return null
+        val v = synchronized(tcache) { tcache[trackKey(NameRules.apply(NameRules.load(ctx), a), t.displayTitle)] } ?: return null
+        return if (v[1].isEmpty()) null else v[1] to v[2]
+    }
+
+    private fun scanTracks(ctx: Context, all: List<Track>) {
+        loadTracks(ctx)
+        val rules = NameRules.load(ctx)
+        val now = System.currentTimeMillis()
+        val todo = LinkedHashMap<String, Pair<String, String>>() // キー → (アーティスト, 曲名)
+        for (t in all) {
+            if (t.podcast || t.live || instrumental((t.title ?: "").lowercase())) continue
+            if (t.durationMs in 1..89_999) continue // 1 分半に満たない曲（BGM・ジングル）は調べない
+            val a = primaryArtist(NameRules.apply(rules, t.artist ?: t.albumArtist ?: continue))
+            if (a.isBlank() || Regex("(?i)^(various artists?|v\\.?a\\.?|オムニバス|unknown.*|<unknown>)$").matches(a)) continue
+            val title = queryTitle(t.displayTitle); if (title.isBlank()) continue
+            val k = trackKey(a, title)
+            val old = synchronized(tcache) { tcache[k] }
+            if (old != null && now - (old[0].toLongOrNull() ?: 0) < 90L * 24 * 3600 * 1000) continue
+            todo.putIfAbsent(k, a to title)
+        }
+        var done = 0
+        for (chunk in todo.entries.chunked(10)) {
+            progress = I18n.f("Checking Wikipedia… ({0}/{1} songs)", done, todo.size)
+            // 1) 曲ごとに検索
+            val results = LinkedHashMap<String, List<String>>()
+            for ((k, at) in chunk) {
+                val (a, title) = at
+                val flat = CoverMatch.norm(title)
+                val short = if (flat.any { it.code >= 0x2E80 }) flat.length <= 2 else flat.length <= 4
+                // 短い曲名（「恋」「Hero」など）は「アーティスト 曲名」が続けて書かれている記事だけ
+                val q = if (short) "\"$a $title\" 主題歌" else "\"$title\" \"$a\" 主題歌"
+                val j = runCatching { api("ja", "action=query&list=search&srnamespace=0&srlimit=6&srprop=&srsearch=" + URLEncoder.encode(q, "UTF-8")) }
+                    .onFailure { errors++; lastError = it.javaClass.simpleName + ": " + (it.message ?: "") }.getOrNull()
+                searched++
+                if (j == null) { if (errors < searched) { errors++; if (lastError.isEmpty()) lastError = "no response" }; continue }
+                val arr = j.optJSONObject("query")?.optJSONArray("search")
+                results[k] = if (arr == null) emptyList() else (0 until arr.length()).map { arr.getJSONObject(it).optString("title") }
+            }
+            // 2) 見つかった記事の分類をまとめて取る
+            val pages = results.values.flatten().distinct()
+            val cats = HashMap<String, List<String>>()
+            for (pc in pages.chunked(50)) {
+                val j = runCatching { api("ja", "action=query&prop=categories&cllimit=max&clshow=!hidden&titles=" + URLEncoder.encode(pc.joinToString("|"), "UTF-8")) }.getOrNull() ?: continue
+                val arr = j.optJSONObject("query")?.optJSONArray("pages") ?: continue
+                for (i in 0 until arr.length()) {
+                    val p = arr.getJSONObject(i); val c = p.optJSONArray("categories") ?: continue
+                    cats[p.optString("title")] = (0 until c.length()).map { c.getJSONObject(it).optString("title").substringAfter(':') }
+                }
+            }
+            // 3) 検索の順に、作品の記事の種類を見る
+            for ((k, ps) in results) {
+                var hit: Pair<String, String>? = null
+                for (p in ps) { hit = workType(p, cats[p].orEmpty()); if (hit != null) break }
+                synchronized(tcache) { tcache[k] = arrayOf(now.toString(), hit?.first ?: "", hit?.second ?: "") }
+            }
+            done += chunk.size
+            if (done % 100 == 0) saveTracks(ctx)
+        }
+        if (todo.isNotEmpty()) saveTracks(ctx)
+    }
+
+    private val personCat = Regex("存命人物|\\d+年生|\\d+年没|歌手|俳優|声優|タレント|ミュージシャン|作曲家|作詞家|編曲家|音楽プロデューサー|映画監督|演出家|脚本家|音楽グループ|バンド|ユニット|アイドルグループ|レコード会社|音楽番組|紅白歌合戦|ランキング|ヒットチャート|の音楽$|ディスコグラフィ")
+
+    /** 作品の記事なら（種類, 作品名）。人物・グループ・音楽番組などの記事は null。 */
+    internal fun workType(title: String, cats: List<String>): Pair<String, String>? {
+        if (cats.any { personCat.containsMatchIn(it) }) return null
+        val song = cats.any { Regex("の楽曲$|のシングル$|の曲$|楽曲$").containsMatchIn(it) }
+        val paren = Regex("[（(]([^()（）]+)[)）]\\s*$").find(title)?.groupValues?.get(1).orEmpty()
+        val text = (cats + paren).joinToString("\n")
+        val type = when {
+            Regex("アニメ").containsMatchIn(text) -> "anime"
+            Regex("テレビドラマ|連続ドラマ|ドラマ作品|連続テレビ小説|大河ドラマ|日曜劇場|月9|ドラマ$|ドラマ主題歌").containsMatchIn(text) -> "drama"
+            Regex("映画作品|\\d+年の映画|映画$|映画主題歌|の映画").containsMatchIn(text) && !Regex("映画音楽$").matches(text) -> "film"
+            else -> null
+        } ?: return null
+        return type to if (song) "" else title.replace(Regex("\\s*[（(][^()（）]+[)）]\\s*$"), "")
+    }
+
     // ------------------------------------------------ タグから
 
     private val wordRe = HashMap<String, Regex>()
     private fun has(text: String, k: String): Boolean =
         if (k.all { it.code < 0x2E80 }) synchronized(wordRe) { wordRe.getOrPut(k) { Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(k) + "(?![\\p{L}\\p{N}])") } }.containsMatchIn(text)
         else text.contains(k)
+
+    private fun titleNotes(title: String): String =
+        (Regex("[（(\\[【〔「『<〈]([^）)\\]】〕」』>〉]*)").findAll(title).map { it.groupValues[1] } + Regex("\\s[-–—~〜]\\s(.*)$").findAll(title).map { it.groupValues[1] }).joinToString(" ")
 
     /** サウンドトラック（劇伴）のアルバムか。 */
     private fun soundtrackAlbum(album: String, genre: String): Boolean =
@@ -305,7 +433,7 @@ object ThemeSongs {
         "anime" -> genre.contains("anime") || genre.contains("アニメ") || genre.contains("アニソン") ||
             listOf("アニメ", "anime", "アニソン", "tvアニメ", "tv anime", "劇場アニメ").any { has(text, it) }
         "drama" -> genre.contains("drama") || genre.contains("ドラマ") ||
-            listOf("ドラマ", "drama", "日曜劇場", "連続テレビ小説", "朝ドラ", "月9", "大河ドラマ", "tvドラマ").any { has(text, it) }
+            listOf("ドラマ", "drama", "日曜劇場", "連続テレビ小説", "朝ドラ", "月9", "大河ドラマ", "tvドラマ").any { has(text.replace(Regex("ドラマ(チック|ティック)|dramatic"), ""), it) }
         else -> genre.contains("film") || genre.contains("movie") ||
             listOf("映画", "劇場版", "movie", "the movie", "motion picture", "film").any { has(text, it) }
     }
@@ -332,7 +460,8 @@ object ThemeSongs {
             for (t in ts) {
                 val title = (t.title ?: "").lowercase()
                 val genre = (t.genre ?: "").lowercase()
-                val text = "$title $album"
+                // 曲名そのものの言葉（「ドラマチック」「夏の日のドラマ」など）は使わず、括弧の中・「 - 」の後ろとアルバム名だけ
+                val text = titleNotes(title) + " " + album
                 if (!typeHit(type, text, genre)) continue
                 // ジャンル（「Anime」など）だけで当たった曲：アニソン歌手のアルバムの曲が全部入らないよう、
                 // 曲名に主題歌の印があるか、シングルの表題曲（曲名＝アルバム名）のときだけ
@@ -383,9 +512,11 @@ object ThemeSongs {
                 }
             }
         }
-        // Wikipedia（アーティストごとの曲の記事）で主題歌と分かった曲
+        // Wikipedia（アーティストごとの曲の記事・曲ごとの全文検索）で主題歌と分かった曲
         for (t in all) {
             if (t in out || instrumental((t.title ?: "").lowercase())) continue
+            trackHit(ctx, t)?.let { (ty, w) -> if (ty == type) { out[t] = w } }
+            if (t in out) continue
             val keys = CoverMatch.variants(t.displayTitle)
             val names = listOfNotNull(t.artist, t.albumArtist).map { NameRules.apply(rules, it) }
                 .flatMap { listOf(it) + it.split(Regex("(?i)\\s*(feat\\.?|ft\\.|featuring|×|&|、|,|/| with | x )\\s*")) }.map { it.trim() }.distinct()

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
@@ -299,12 +300,22 @@ fun ScanBrowser(trackCount: Int) {
         }
     }
     Dialog(onDismissRequest = { ScanJob.browsing = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-            // 使い方（初めての人向け）
-            Text(if (auto.isEmpty()) "Open the CD's product page. The track list is found automatically (from the description or the track list)."
-                else I18n.f("Track list found ({0} of {1} songs). Tap “Use these” below.", auto.size, trackCount),
-                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(horizontal = 12.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+        // 画面の上下（時計・ナビゲーションバー）に隠れないよう、その分あける
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).systemBarsPadding()) {
+            // 使い方（初めての人向け）。曲目が見つかったら、ここに「これを使う」ボタンも出す（いちばん目につく所）
+            Row(Modifier.fillMaxWidth().background(if (auto.isEmpty()) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer)
+                .padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (auto.isEmpty()) "Open the CD's product page. The track list is found automatically (from the description or the track list)."
+                    else I18n.f("Track list found ({0} of {1} songs).", auto.size, trackCount),
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = if (auto.isEmpty()) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer)
+                if (auto.isNotEmpty()) Button(onClick = {
+                    ScanJob.browsing = null
+                    ScanJob.found = tr("Found on the page.")
+                    ScanJob.readText(autoText, trackCount)
+                }) { FitText(I18n.f("Use these ({0})", auto.size), translate = false) }
+                else TextButton(onClick = { ScanJob.browsing = null }) { Text("Close") }
+            }
             AndroidView(factory = { c ->
                 WebView(c).apply {
                     settings.javaScriptEnabled = true

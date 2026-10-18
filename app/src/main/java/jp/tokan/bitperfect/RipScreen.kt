@@ -109,7 +109,8 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
         if (s.phase != RipState.Phase.READY) return@LaunchedEffect
         ScanJob.shared = null
         val url = Regex("https?://\\S+").find(t)?.value
-        if (url != null && t.lines().count { it.isNotBlank() } <= 3) ScanJob.browsing = url
+        // Amazon の共有リンクは、商品の番号が分かればブラウザ用の商品ページを直接開く
+        if (url != null && t.lines().count { it.isNotBlank() } <= 3) ScanJob.browsing = ScanJob.amazonPage(url) ?: url
         else ScanJob.readText(t, trackNumbers.size)
     }
 

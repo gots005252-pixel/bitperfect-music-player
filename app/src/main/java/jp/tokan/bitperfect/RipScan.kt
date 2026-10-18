@@ -85,6 +85,26 @@ object ScanJob {
         }
     }
 
+    /**
+     * Amazon のリンク（共有の短いリンク・アプリを開くための dl.amazon… の転送先など）から商品の番号（ASIN）を取り出し、
+     * ブラウザでそのまま開ける商品ページのアドレスにする。取り出せなければ null。
+     */
+    fun amazonPage(link: String): String? {
+        var t = link
+        repeat(5) { val d = runCatching { java.net.URLDecoder.decode(t, "UTF-8") }.getOrDefault(t); if (d == t) return@repeat; t = d }
+        val asin = Regex("(?:/dp/|/gp/product/|/gp/aw/d/|[?&;]asin=|ASIN[=:/])([A-Z0-9]{10})(?![A-Za-z0-9])", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.uppercase()
+            ?: return null
+        return "https://www.amazon.co.jp/dp/$asin"
+    }
+
+    /** アプリを開こうとする転送（Amazon の dl.amazon…/fallback・intent:// など）か。 */
+    fun isAppRedirect(u: Uri): Boolean {
+        val sc = u.scheme ?: return true
+        if (sc != "http" && sc != "https") return true
+        val h = u.host.orEmpty()
+        return h.startsWith("dl.amazon.") || u.path.orEmpty().contains("/fallback")
+    }
+
     /** アプリの中のブラウザで Amazon を開く（商品ページを開くと曲目を自動で探す）。 */
     fun openAmazon(query: String) {
         browsing = "https://www.amazon.co.jp/s?i=popular&k=" + java.net.URLEncoder.encode("$query CD".trim(), "UTF-8")
@@ -289,11 +309,22 @@ fun ScanBrowser(trackCount: Int) {
                 WebView(c).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    // スマホ版の「アプリで開く」転送を避けるため、パソコン版のページとして開く（曲目リストも載っている）
+                    settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+                    settings.useWideViewPort = true; settings.loadWithOverviewMode = true
+                    settings.builtInZoomControls = true; settings.displayZoomControls = false
                     webViewClient = object : WebViewClient() {
                         // Amazon などがアプリを開こうとする（intent:// など）ときは、このブラウザのまま読む
                         override fun shouldOverrideUrlLoading(view: WebView, req: android.webkit.WebResourceRequest): Boolean {
-                            val sc = req.url.scheme ?: return true
-                            return sc != "http" && sc != "https"
+                            if (!ScanJob.isAppRedirect(req.url)) return false
+                            // Amazon アプリへの転送：中に書かれた商品の番号から、ブラウザ用の商品ページを開き直す
+                            ScanJob.amazonPage(req.url.toString())?.let { view.loadUrl(it) }
+                            return true
+                        }
+                        override fun onPageStarted(view: WebView, u: String?, favicon: android.graphics.Bitmap?) {
+                            // サーバーからの転送で dl.amazon… に来てしまったときも同じく開き直す
+                            val uri = u?.let(Uri::parse) ?: return
+                            if (ScanJob.isAppRedirect(uri)) ScanJob.amazonPage(u)?.let { p -> view.stopLoading(); view.loadUrl(p) }
                         }
                     }
                     loadUrl(url)

@@ -29,9 +29,14 @@ object Lan {
 
     /** 許可されない通信先なら IOException。 */
     fun require(url: String) {
-        val u = try { URI(url) } catch (e: Exception) { throw IOException("Invalid URL: $url") }
-        if (u.scheme != "http") return // https は暗号化あり、content:// などは端末内
-        val host = u.host ?: throw IOException("URL has no host")
+        // 「|」など URI では使えない文字を含む URL（Wikipedia の API など）もあるので、ゆるく読める URL で判定する
+        val u = try { java.net.URL(url) } catch (e: Exception) {
+            val scheme = url.substringBefore(':', "").lowercase()
+            if (scheme.isNotEmpty() && scheme != "http") return // content:// などは端末内
+            throw IOException("Invalid URL: $url")
+        }
+        if (u.protocol != "http") return // https は暗号化あり
+        val host = u.host?.takeIf { it.isNotEmpty() } ?: throw IOException("URL has no host")
         if (host.lowercase() in publicHttpHosts) return
         val addrs = InetAddress.getAllByName(host)
         if (addrs.isEmpty() || !addrs.all(::isLocal)) throw IOException("Unencrypted connections are only allowed on the home network (blocked: $host)")

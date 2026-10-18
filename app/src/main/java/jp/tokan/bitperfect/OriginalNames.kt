@@ -60,18 +60,31 @@ object OriginalNames {
     /** JSON を取る（失敗したら理由を problems に残して null）。 */
     private fun get(url: String): JSONObject? {
         val host = runCatching { java.net.URI(url).host }.getOrDefault("")
-        return try {
-            Lan.require(url)
-            val c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
-                connectTimeout = 10000; readTimeout = 20000
-                setRequestProperty("User-Agent", "TokanPlayer/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)")
-                setRequestProperty("Accept", "application/json")
-            }
+        val u = url.replace("|", "%7C")
+        val h = runCatching { java.net.URL(u).host }.getOrDefault(host)
+        // 混んでいる（503・429）ときは少し待って 3 回まで（MusicBrainz は 1 秒に 1 回までの決まり）
+        for (attempt in 0 until 3) {
             try {
-                if (c.responseCode == 200) JSONObject(c.inputStream.bufferedReader().readText())
-                else { if (c.responseCode != 404) problems += "$host: HTTP ${c.responseCode}"; null }
-            } finally { c.disconnect() }
-        } catch (e: Exception) { problems += "$host: ${e.javaClass.simpleName}"; null }
+                Lan.require(u)
+                val c = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 10000; readTimeout = 20000
+                    setRequestProperty("User-Agent", "TokanPlayer/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)")
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    val code = c.responseCode
+                    if (code == 200) return JSONObject(c.inputStream.bufferedReader().readText())
+                    if ((code == 503 || code == 429) && attempt < 2) { Thread.sleep(2000L * (attempt + 1)); continue }
+                    if (code != 404) problems += "$h: HTTP $code"
+                    return null
+                } finally { c.disconnect() }
+            } catch (e: Exception) {
+                if (attempt < 2 && e is java.net.SocketTimeoutException) continue
+                problems += "$h: ${e.javaClass.simpleName}" + (e.message?.take(60)?.let { " ($it)" } ?: "")
+                return null
+            }
+        }
+        return null
     }
 
     /**

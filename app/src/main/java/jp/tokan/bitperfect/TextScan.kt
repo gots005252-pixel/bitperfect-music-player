@@ -19,19 +19,45 @@ object TextScan {
 
     data class Parsed(val titles: Map<Int, String>, val others: List<String>)
 
-    suspend fun read(ctx: Context, bitmap: android.graphics.Bitmap): List<Line> {
+    private fun client() = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+
+    /**
+     * 読み取り用のデータ（日本語）を Google Play 開発者サービスに用意してもらう（アプリには入れず、容量を小さくするため）。
+     * CD の画面を開いたときに呼び、写真を撮るころには使えるようにしておく。
+     */
+    fun prepare(ctx: Context) {
+        runCatching {
+            val c = client()
+            com.google.android.gms.common.moduleinstall.ModuleInstall.getClient(ctx.applicationContext)
+                .installModules(com.google.android.gms.common.moduleinstall.ModuleInstallRequest.newBuilder().addApi(c).build())
+                .addOnCompleteListener { runCatching { c.close() } }
+        }
+    }
+
+    suspend fun read(ctx: Context, bitmap: android.graphics.Bitmap, onWaiting: () -> Unit = {}): List<Line> {
         val image = InputImage.fromBitmap(bitmap, 0)
-        val client = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        prepare(ctx)
+        val client = client()
         try {
-            val text = suspendCancellableCoroutine { cont ->
-                client.process(image)
-                    .addOnSuccessListener { cont.resume(it) }
-                    .addOnFailureListener { cont.resumeWithException(it) }
+            // 読み取り用のデータを取り寄せている途中なら、最大 60 秒待って読み直す
+            var tries = 0
+            while (true) {
+                try {
+                    val text = suspendCancellableCoroutine { cont ->
+                        client.process(image)
+                            .addOnSuccessListener { cont.resume(it) }
+                            .addOnFailureListener { cont.resumeWithException(it) }
+                    }
+                    return text.textBlocks.flatMap { b -> b.lines.map { l ->
+                        val r = l.boundingBox
+                        Line(l.text.trim(), r?.height() ?: 0, r?.top ?: 0, r?.left ?: 0)
+                    } }.filter { it.text.isNotBlank() }
+                } catch (e: com.google.mlkit.common.MlKitException) {
+                    if (e.errorCode != com.google.mlkit.common.MlKitException.UNAVAILABLE || ++tries > 30) throw e
+                    onWaiting()
+                    kotlinx.coroutines.delay(2000)
+                }
             }
-            return text.textBlocks.flatMap { b -> b.lines.map { l ->
-                val r = l.boundingBox
-                Line(l.text.trim(), r?.height() ?: 0, r?.top ?: 0, r?.left ?: 0)
-            } }.filter { it.text.isNotBlank() }
         } finally { client.close() }
     }
 

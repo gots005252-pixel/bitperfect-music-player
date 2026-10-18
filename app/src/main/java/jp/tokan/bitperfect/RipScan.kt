@@ -63,6 +63,7 @@ import java.io.File
  */
 object ScanJob {
     var reading by mutableStateOf(false); private set
+    var preparing by mutableStateOf(false) // 読み取り用のデータを Google Play 開発者サービスが用意している途中
     var show by mutableStateOf(false)
     var titles by mutableStateOf<Map<Int, String>>(emptyMap()); private set
     var others by mutableStateOf<List<String>>(emptyList()); private set
@@ -144,7 +145,8 @@ object ScanJob {
         val app = ctx.applicationContext
         reading = true; error = null
         scope.launch {
-            val r = runCatching { withContext(Dispatchers.Default) { TextScan.parse(TextScan.read(app, load(app, uri)), trackCount) } }
+            val r = runCatching { withContext(Dispatchers.Default) { TextScan.parse(TextScan.read(app, load(app, uri)) { preparing = true }, trackCount) } }
+            preparing = false
             temp?.delete()
             reading = false
             r.onSuccess { merge(it) }.onFailure { error = it.message ?: it.javaClass.simpleName }
@@ -219,7 +221,7 @@ fun ScanButton(l: ScanLaunchers, query: String) {
     Box {
         OutlinedButton(onClick = { menu = true }, enabled = !ScanJob.reading) {
             if (ScanJob.reading) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp)) }
-            FitText(if (ScanJob.reading) "Reading…" else "Read track names")
+            FitText(if (ScanJob.preparing) "Preparing the reader…" else if (ScanJob.reading) "Reading…" else "Read track names")
         }
         DropdownMenu(menu, { menu = false }) {
             val bctx = androidx.compose.ui.platform.LocalContext.current

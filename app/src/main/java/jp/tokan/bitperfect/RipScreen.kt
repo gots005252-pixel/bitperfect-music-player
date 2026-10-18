@@ -82,6 +82,8 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
     // 曲名の読み取り（写真・ブラウザ）。カメラから戻ったときも受け取れるよう、画面のいちばん外側に置く
     val trackNumbers = s.toc?.tracks?.filter { it.audio }?.map { it.number }.orEmpty()
     val scan = rememberScanLaunchers(trackNumbers.size)
+    // 写真の文字の読み取りに使うデータを先に用意してもらう（初回だけ取り寄せ）
+    LaunchedEffect(Unit) { TextScan.prepare(ctx) }
     ScanDialog(scan, trackNumbers)
     ScanBrowser(trackNumbers.size)
     // アプリに戻ってきたとき：コピーした文字に曲目があれば自動で読み取る（Amazon などで曲目をコピーして戻るだけで入る）

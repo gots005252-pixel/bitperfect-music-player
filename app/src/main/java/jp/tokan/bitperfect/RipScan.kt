@@ -66,6 +66,7 @@ object ScanJob {
     var others by mutableStateOf<List<String>>(emptyList()); private set
     var error by mutableStateOf<String?>(null); private set
     var browsing by mutableStateOf<String?>(null) // ブラウザで開いているページ（null＝閉じている）
+    var shared by mutableStateOf<String?>(null)   // ほかのアプリ（Amazon・ブラウザなど）から「共有」で受け取った文字・ページ
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     fun reset() { titles = emptyMap(); others = emptyList(); error = null }
@@ -162,6 +163,17 @@ fun ScanButton(l: ScanLaunchers, query: String) {
             DropdownMenuItem(text = { Text("From Amazon") }, onClick = {
                 menu = false
                 ScanJob.browsing = "https://www.amazon.co.jp/s?i=popular&k=" + java.net.URLEncoder.encode("$query CD".trim(), "UTF-8")
+            })
+            DropdownMenuItem(text = { Text("From an Amazon page") }, onClick = {
+                menu = false
+                ScanJob.browsing = "https://www.amazon.co.jp/s?k=" + java.net.URLEncoder.encode("$query CD".trim(), "UTF-8") + "&i=popular"
+            })
+            val cctx = androidx.compose.ui.platform.LocalContext.current
+            DropdownMenuItem(text = { Text("From copied text") }, onClick = {
+                menu = false
+                val cm = cctx.getSystemService(android.content.ClipboardManager::class.java)
+                val t = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(cctx)?.toString().orEmpty()
+                ScanJob.shared = t.ifBlank { " " }
             })
             DropdownMenuItem(text = { Text("From a web page (Google)") }, onClick = {
                 menu = false

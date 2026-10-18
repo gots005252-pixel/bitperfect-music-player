@@ -64,8 +64,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        // 起動時に 1 回だけ広告。閉じたら（出せなかったときも）前回の続きから自動で再生する
-        if (savedInstanceState == null) AdGate.showOnce(this) { player.resumeLast() }
+        // ほかのアプリから「共有」で曲目（文字・ページ）を受け取ったとき
+        val shared = savedInstanceState == null && takeShared(intent)
+        // 起動時に 1 回だけ広告。閉じたら（出せなかったときも）前回の続きから自動で再生する（共有で開いたときは出さない）
+        if (savedInstanceState == null && !shared) AdGate.showOnce(this) { player.resumeLast() }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        takeShared(intent)
+    }
+
+    /** 共有された文字を CD 取り込み画面へ渡す。 */
+    private fun takeShared(i: android.content.Intent?): Boolean {
+        if (i?.action != android.content.Intent.ACTION_SEND) return false
+        val t = i.getStringExtra(android.content.Intent.EXTRA_TEXT) ?: i.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString() ?: return false
+        ScanJob.shared = t
+        return true
     }
 }
 
@@ -90,6 +105,8 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     // 最上位の区分（下部ナビ）：音楽・ポッドキャスト・設定
     var section by rememberSaveable { mutableStateOf(Section.MUSIC) }
     val openSection: (Section) -> Unit = { sec -> while (stack.size > 1) pop(); section = sec }
+    // 共有で曲目を受け取ったら CD の画面へ
+    LaunchedEffect(ScanJob.shared) { if (ScanJob.shared != null) openSection(Section.CD) }
     val podList = rememberLazyListState(); val setList = rememberLazyListState(); val radioList = rememberLazyListState()
     val activity = LocalContext.current as? android.app.Activity
     // トップで「戻る」：音楽以外なら音楽へ、音楽ならアプリを閉じず裏へ回す（再生は続く）

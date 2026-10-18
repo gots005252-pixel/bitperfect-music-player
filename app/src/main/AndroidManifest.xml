@@ -51,6 +51,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Amazon・ブラウザなどから曲目（文字・ページ）を「共有」で受け取る（CD 取り込みの曲名に使う） -->
+            <intent-filter android:label="@string/share_tracks">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
         <service
             android:name=".PlaybackService"

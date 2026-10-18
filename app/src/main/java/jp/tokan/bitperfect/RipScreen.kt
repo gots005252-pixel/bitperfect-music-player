@@ -84,6 +84,15 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
     val scan = rememberScanLaunchers(trackNumbers.size)
     ScanDialog(scan, trackNumbers)
     ScanBrowser(trackNumbers.size)
+    // 「共有」・コピーで受け取った文字：曲目を読む（ページのアドレスだけならアプリ内のブラウザで開く）
+    LaunchedEffect(ScanJob.shared, s.phase) {
+        val t = ScanJob.shared ?: return@LaunchedEffect
+        if (s.phase != RipState.Phase.READY) return@LaunchedEffect
+        ScanJob.shared = null
+        val url = Regex("https?://\\S+").find(t)?.value
+        if (url != null && t.lines().count { it.isNotBlank() } <= 3) ScanJob.browsing = url
+        else ScanJob.readText(t, trackNumbers.size)
+    }
 
     // Android 9 以前は保存先への書き込み許可が要る
     val writePerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) Ripper.rip(ctx, onSaved) }

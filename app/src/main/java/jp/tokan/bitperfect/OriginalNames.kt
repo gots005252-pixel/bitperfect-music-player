@@ -43,6 +43,10 @@ import java.text.Normalizer
  *   2. 同じ日本盤が MusicBrainz にあれば、その曲の元の録音の名前（原題）
  *   3. iTunes の日本のストアの同じアルバムを、アメリカのストアで引いた曲名
  *   4. その歌手の、長さがほぼ同じ録音（読み方が近いもの）＝要確認
+ *  Wikipedia・Wikidata（古い歌手に強い）も使う：
+ *   歌手名：日本語版 Wikipedia の歌手の記事 → 英語版の記事名
+ *   曲名：Wikidata の曲（日本語名が同じで、歌手が同じもの）の英語名／日本語版の曲の記事 → 英語版の記事名／
+ *        歌手の記事・ディスコグラフィの「邦題（原題）」「原題（邦題：〜）」の書き方
  */
 object OriginalNames {
     private val jp = Regex("[\\p{IsHiragana}\\p{IsKatakana}\\p{IsHan}]")
@@ -75,6 +79,124 @@ object OriginalNames {
         }.getOrNull()
         synchronized(artistCache) { artistCache[name] = r }
         return r
+    }
+
+    // ---------------------------------------------------------------- Wikipedia・Wikidata
+
+    private fun wiki(lang: String, params: String): JSONObject? {
+        CoverArt.throttle("wiki", 150)
+        return CoverArt.json("https://$lang.wikipedia.org/w/api.php?format=json&formatversion=2&$params")
+    }
+
+    private fun wikidata(params: String): JSONObject? {
+        CoverArt.throttle("wiki", 150)
+        return CoverArt.json("https://www.wikidata.org/w/api.php?format=json&formatversion=2&$params")
+    }
+
+    /** 英語版の記事名から「(band)」「(singer)」「(song)」「(John Denver song)」などを除く。 */
+    private fun stripQualifier(t: String) = t.replace(Regex("\\s*\\([^()]*\\)\\s*$"), "").trim()
+
+    private val musicianCat = Regex("歌手|バンド|ミュージシャン|音楽グループ|シンガー|グループ|演奏家|作曲家|デュオ|トリオ|アイドル|ラッパー")
+
+    /** 日本語版 Wikipedia の歌手の記事：(記事名, 英語版の記事名（英語名）, Wikidata の ID)。歌手の記事でなければ null。 */
+    data class WikiArtist(val jaTitle: String, val en: String?, val qid: String?)
+    private val wikiArtistCache = HashMap<String, WikiArtist?>()
+
+    fun wikiArtist(name: String): WikiArtist? {
+        synchronized(wikiArtistCache) { if (name in wikiArtistCache) return wikiArtistCache[name] }
+        val r = runCatching {
+            val j = wiki("ja", "action=query&redirects=1&prop=langlinks|pageprops|categories&lllang=en&ppprop=wikibase_item|disambiguation&cllimit=max&clshow=!hidden&titles=" + enc(name)) ?: return@runCatching null
+            val p = j.optJSONObject("query")?.optJSONArray("pages")?.optJSONObject(0) ?: return@runCatching null
+            if (p.optBoolean("missing") || p.optJSONObject("pageprops")?.has("disambiguation") == true) return@runCatching null
+            val cats = p.optJSONArray("categories")?.let { c -> (0 until c.length()).map { c.getJSONObject(it).optString("title") } }.orEmpty()
+            if (cats.none { musicianCat.containsMatchIn(it) }) return@runCatching null
+            val en = p.optJSONArray("langlinks")?.optJSONObject(0)?.optString("title")?.let(::stripQualifier)?.takeIf { latin(it) }
+            WikiArtist(p.optString("title"), en, p.optJSONObject("pageprops")?.optString("wikibase_item")?.takeIf { it.isNotEmpty() })
+        }.getOrNull()
+        synchronized(wikiArtistCache) { wikiArtistCache[name] = r }
+        return r
+    }
+
+    /** 歌手の記事・ディスコグラフィの文章から「邦題 → 原題」の組。 */
+    private val pairCache = HashMap<String, List<Pair<String, String>>>()
+
+    private fun articlePairs(wa: WikiArtist): List<Pair<String, String>> {
+        synchronized(pairCache) { pairCache[wa.jaTitle]?.let { return it } }
+        val out = ArrayList<Pair<String, String>>()
+        runCatching {
+            val titles = listOf(wa.jaTitle, wa.jaTitle + "のディスコグラフィ", wa.jaTitle + "の作品", wa.jaTitle + "の楽曲一覧")
+            val j = wiki("ja", "action=query&redirects=1&prop=revisions&rvprop=content&rvslots=main&titles=" + enc(titles.joinToString("|"))) ?: return@runCatching
+            val pages = j.optJSONObject("query")?.optJSONArray("pages") ?: return@runCatching
+            val en = "([A-Za-z0-9][A-Za-z0-9 ,'’!?&.\\-:/]{1,80}?)"
+            val ja = "([^「」（）()\\n]{1,60}?)"
+            val pats = listOf(
+                // 「邦題」（原題：Original） ／ 「邦題」(Original)
+                Regex("「$ja」\\s*[（(]\\s*(?:原題\\s*[:：]?\\s*)?[\"“]?$en[\"”]?\\s*[)）]") to false,
+                // 「Original」（邦題：「邦題」） ／ "Original"（邦題「邦題」）
+                Regex("[「\"“]$en[」\"”]\\s*[（(]\\s*邦題\\s*[:：]?\\s*「?$ja」?\\s*[)）]") to true,
+                // Original（邦題：邦題）
+                Regex("$en\\s*[（(]\\s*邦題\\s*[:：]\\s*「?$ja」?\\s*[)）]") to true,
+            )
+            for (i in 0 until pages.length()) {
+                val text = ThemeSongs.cleanWiki(pages.getJSONObject(i).optJSONArray("revisions")?.optJSONObject(0)?.optJSONObject("slots")?.optJSONObject("main")?.optString("content").orEmpty())
+                for ((re, enFirst) in pats) for (m in re.findAll(text)) {
+                    val a = m.groupValues[1].trim(); val b = m.groupValues[2].trim()
+                    val (jp, orig) = if (enFirst) b to a else a to b
+                    if (japanese(jp) && latin(orig) && orig.any { it.isLetter() }) out += jp to orig
+                }
+            }
+        }
+        synchronized(pairCache) { pairCache[wa.jaTitle] = out }
+        return out
+    }
+
+    /** Wikidata：日本語名がこの曲名で、歌い手がこの歌手（Wikidata の ID）の曲の英語名。 */
+    private fun wikidataTitle(title: String, artistQid: String): String? {
+        val s = wikidata("action=wbsearchentities&language=ja&uselang=ja&type=item&limit=10&search=" + enc(title)) ?: return null
+        val ids = s.optJSONArray("search")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).optString("id") } }.orEmpty().filter { it.isNotEmpty() }
+        if (ids.isEmpty()) return null
+        val e = wikidata("action=wbgetentities&props=labels|claims&languages=en|ja&ids=" + ids.joinToString("|")) ?: return null
+        val ents = e.optJSONObject("entities") ?: return null
+        for (id in ids) {
+            val o = ents.optJSONObject(id) ?: continue
+            val jaLabel = o.optJSONObject("labels")?.optJSONObject("ja")?.optString("value").orEmpty()
+            if (!ThemeSongs.sameTitle(jaLabel, title)) continue
+            val claims = o.optJSONObject("claims") ?: continue
+            // 歌い手（P175）・作詞作曲者（P86・P676）のどれかがこの歌手
+            val people = listOf("P175", "P86", "P676").flatMap { p ->
+                claims.optJSONArray(p)?.let { a -> (0 until a.length()).mapNotNull { a.getJSONObject(it).optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") } }.orEmpty()
+            }
+            if (artistQid !in people) continue
+            val en = o.optJSONObject("labels")?.optJSONObject("en")?.optString("value").orEmpty()
+            if (latin(en)) return en
+        }
+        return null
+    }
+
+    /** 日本語版の曲の記事（「邦題」「邦題 (歌手の曲)」）→ 英語版の記事名、または記事名そのものが原題。歌手の曲であることを分類で確かめる。 */
+    private fun wikiSongArticle(title: String, wa: WikiArtist): String? {
+        val base = Regex("\\s*[(（][^()（）]*[)）]\\s*$").replace(title, "").trim().ifEmpty { title }
+        val cands = listOf(base, "$base (${wa.jaTitle}の曲)", "$base (${wa.jaTitle}の楽曲)", "$base (曲)")
+        val j = wiki("ja", "action=query&redirects=1&prop=langlinks|categories|pageprops&lllang=en&cllimit=max&clshow=!hidden&ppprop=disambiguation|wikibase_item&titles=" + enc(cands.joinToString("|"))) ?: return null
+        val pages = j.optJSONObject("query")?.optJSONArray("pages") ?: return null
+        val an = CoverMatch.norm(wa.jaTitle)
+        for (i in 0 until pages.length()) {
+            val p = pages.getJSONObject(i)
+            if (p.optBoolean("missing") || p.optJSONObject("pageprops")?.has("disambiguation") == true) continue
+            val cats = p.optJSONArray("categories")?.let { c -> (0 until c.length()).map { c.getJSONObject(it).optString("title") } }.orEmpty()
+            if (cats.none { CoverMatch.norm(it).contains(an) }) continue // その歌手の曲の記事だけ
+            val t = stripQualifier(p.optString("title"))
+            if (latin(t)) return t
+            p.optJSONArray("langlinks")?.optJSONObject(0)?.optString("title")?.let(::stripQualifier)?.takeIf { latin(it) }?.let { return it }
+        }
+        return null
+    }
+
+    /** 英語名 → MusicBrainz の歌手の ID（名前が完全に同じ人の中で最も確からしい人）。 */
+    private fun mbidOf(name: String): String? {
+        CoverArt.throttle("mb", 1100)
+        val arr = CoverArt.json("https://musicbrainz.org/ws/2/artist?query=${enc("artist:\"" + name.replace("\"", "") + "\"")}&limit=5&fmt=json")?.optJSONArray("artists") ?: return null
+        return (0 until arr.length()).map { arr.getJSONObject(it) }.firstOrNull { it.optInt("score") >= 95 && CoverMatch.norm(it.optString("name")) == CoverMatch.norm(name) }?.optString("id")
     }
 
     // ---------------------------------------------------------------- 曲名
@@ -146,17 +268,29 @@ object OriginalNames {
         val total = todo.size
         for ((_, g) in groups) {
             val jpArtist = g.firstNotNullOfOrNull { t -> listOfNotNull(t.albumArtist, t.artist).firstOrNull { japanese(it) } }
+            val wa = jpArtist?.let { wikiArtist(NameRules.apply(rules, it)) ?: wikiArtist(it) }
             val en = jpArtist?.let { englishArtist(NameRules.apply(rules, it)) ?: englishArtist(it) }
+                ?: wa?.en?.let { e -> e to (runCatching { mbidOf(e) }.getOrNull() ?: "") }
             val enName = en?.first ?: g.firstNotNullOfOrNull { t -> listOfNotNull(t.albumArtist, t.artist).firstOrNull { latin(it) } }
             // 1. 曲名の中の原題
             for (t in g) embedded(t.title ?: "")?.let { titleOf[t] = it to "title" }
             val rest = { g.filter { japanese(it.title) && it !in titleOf } }
+            // Wikipedia・Wikidata：歌手の記事の「邦題（原題）」、Wikidata の曲、日本語版の曲の記事
+            if (wa != null && rest().isNotEmpty()) {
+                val pairs = runCatching { articlePairs(wa) }.getOrDefault(emptyList())
+                for (t in rest()) pairs.firstOrNull { ThemeSongs.sameTitle(it.first, t.title ?: "") }?.let { titleOf[t] = it.second to "Wikipedia" }
+                for (t in rest()) {
+                    val title = t.title ?: continue
+                    (wa.qid?.let { q -> runCatching { wikidataTitle(title, q) }.getOrNull() }?.let { it to "Wikidata" }
+                        ?: runCatching { wikiSongArticle(title, wa) }.getOrNull()?.let { it to "Wikipedia" })?.let { titleOf[t] = it }
+                }
+            }
             // 2. MusicBrainz の同じ日本盤 → 元の録音の名前
             if (rest().isNotEmpty() && !g.first().album.isNullOrBlank()) runCatching { mbRelease(g, enName, jpArtist, titleOf) }
             // 3. iTunes（日本のストアのアルバム → アメリカのストアの曲名）
             if (rest().isNotEmpty() && !g.first().album.isNullOrBlank()) runCatching { itunes(g, jpArtist ?: enName ?: "", titleOf) }
             // 4. その歌手の、長さがほぼ同じ録音（読みが近いもの）
-            if (en != null) for (t in rest()) runCatching { byDuration(t, en.second)?.let { titleOf[t] = it to "MusicBrainz"; guessed += t } }
+            if (en != null && en.second.isNotEmpty()) for (t in rest()) runCatching { byDuration(t, en.second)?.let { titleOf[t] = it to "MusicBrainz"; guessed += t } }
             for (t in g) {
                 val newTitle = titleOf[t]?.first?.takeIf { japanese(t.title) && it != t.title }
                 val newArtist = en?.first?.takeIf { japanese(t.artist) }

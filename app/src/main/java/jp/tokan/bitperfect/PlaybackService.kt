@@ -47,6 +47,7 @@ class PlaybackService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var stopJob: kotlinx.coroutines.Job? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var wake: android.os.PowerManager.WakeLock? = null
     private var foreground = false
 
     /** 通知の作り直しが必要な項目だけ（再生位置の毎秒更新では作り直さない）。 */
@@ -62,12 +63,13 @@ class PlaybackService : Service() {
         )
         session = MediaSession(this, "TokanPlayer").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = engine.play()
-                override fun onPause() = engine.pause()
-                override fun onSkipToNext() = engine.next()
-                override fun onSkipToPrevious() = engine.previous()
-                override fun onStop() = engine.stop()
-                override fun onSeekTo(pos: Long) = engine.seekTo(pos)
+                // イヤホン・Bluetooth 機器のボタン、ロック画面・車からの操作もここに来る（勝手に止まる原因の切り分け用に記録）
+                override fun onPlay() { DiagLog.add("control", "play (headset button / lock screen / car)"); engine.play() }
+                override fun onPause() { DiagLog.add("control", "pause (headset button / lock screen / car)"); engine.pause() }
+                override fun onSkipToNext() { DiagLog.add("control", "next (headset button / lock screen / car)"); engine.next() }
+                override fun onSkipToPrevious() { DiagLog.add("control", "previous (headset button / lock screen / car)"); engine.previous() }
+                override fun onStop() { DiagLog.add("control", "stop (headset / lock screen / car)"); engine.stop() }
+                override fun onSeekTo(pos: Long) { DiagLog.add("control", "seek to ${pos / 1000}s (external)"); engine.seekTo(pos) }
             })
             setSessionActivity(openAppIntent())
             isActive = true
@@ -83,6 +85,7 @@ class PlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // フォアグラウンドサービスは開始から数秒以内に通知を出す必要がある
         if (!foreground) update(Key(engine.state.value.current, engine.state.value.playState, engine.artwork.value, engine.state.value.durationMs, 0))
+        intent?.action?.let { DiagLog.add("control", "notification: $it") }
         when (intent?.action) {
             ACTION_TOGGLE -> engine.togglePlay()
             ACTION_NEXT -> engine.next()
@@ -114,6 +117,7 @@ class PlaybackService : Service() {
         run {
             // 停止したら常駐をやめて通知を消す
             releaseWifi()
+            releaseWake()
             // startForegroundService で起動された直後は、止める場合でも一度 startForeground が必要
             if (!foreground) startFg(
                 Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_note).setContentTitle(getString(R.string.app_name)).build(),
@@ -173,6 +177,19 @@ class PlaybackService : Service() {
         // ネットワーク（DLNA）の曲を画面オフで流し続けるため Wi-Fi を起こしておく
         // AV アンプへ送っている間も（アンプがスマホから曲を取りに来るため）
         if (playing && (t.isRemote || PlayerEngine.get(application).state.value.castName != null)) acquireWifi() else releaseWifi()
+        // 画面が消えても音を作る処理（デコード・音量補正）を止めさせない（機種によってはスタンバイで Bluetooth の音が途切れる）
+        if (playing) acquireWake() else releaseWake()
+    }
+
+    private fun acquireWake() {
+        if (wake?.isHeld == true) return
+        wake = (getSystemService(POWER_SERVICE) as android.os.PowerManager)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "TokanPlayer:play").apply { setReferenceCounted(false); acquire(4 * 60 * 60 * 1000L) }
+    }
+
+    private fun releaseWake() {
+        wake?.let { if (it.isHeld) runCatching { it.release() } }
+        wake = null
     }
 
     /** 常駐開始（種類「メディア再生」の指定は Android 10 から）。 */
@@ -205,6 +222,7 @@ class PlaybackService : Service() {
     override fun onDestroy() {
         scope.cancel()
         releaseWifi()
+        releaseWake()
         session.release()
         super.onDestroy()
     }

@@ -17,6 +17,8 @@ class PcmPlayer(private val listener: Listener) {
         fun onRouted(device: AudioDeviceInfo?)
         fun onFinished(inexactSamples: Long)
         fun onError(message: String)
+        /** 動作記録（音切れ・遅い処理など）。 */
+        fun onDiag(message: String) {}
     }
 
     private var track: AudioTrack? = null
@@ -40,6 +42,7 @@ class PcmPlayer(private val listener: Listener) {
         device: AudioDeviceInfo,
         enhancer: Enhancer? = null,
         outFormat: PcmFormat = expected,
+        bufferMs: Int = 0,
     ): Boolean {
         stop()
         val frame = outFormat.frameBytes
@@ -48,7 +51,9 @@ class PcmPlayer(private val listener: Listener) {
             listener.onError("AudioTrack does not accept this output format (getMinBufferSize=$minBuf)")
             return false
         }
-        val bufBytes = (minBuf * 4 / frame) * frame
+        // Bluetooth（OS 経由）は電波の混雑や他の処理で書き込みが遅れやすいので、余裕を持たせる（bufferMs）
+        val wantBytes = maxOf(minBuf * 4, (format.sampleRate.toLong() * frame * bufferMs / 1000).toInt())
+        val bufBytes = (wantBytes / frame) * frame
         val t = try {
             AudioTrack.Builder()
                 .setAudioAttributes(attributes)
@@ -62,6 +67,7 @@ class PcmPlayer(private val listener: Listener) {
         }
         t.setPreferredDevice(device)
         t.addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener { listener.onRouted(it.routedDevice) }, main)
+        listener.onDiag("AudioTrack ${describeAudioFormat(format)} · min buffer ${minBuf / frame} frames · buffer ${bufBytes / frame} frames (${bufBytes.toLong() / frame * 1000 / format.sampleRate} ms, got ${t.bufferSizeInFrames}) · preferred device id=${device.id} ${device.productName}")
         track = t
         running = true
         paused = false
@@ -72,6 +78,8 @@ class PcmPlayer(private val listener: Listener) {
 
     private fun feed(openSource: () -> PcmSource, expected: PcmFormat, t: AudioTrack, frames: Int, fx: Enhancer?, outFormat: PcmFormat) {
         var src: PcmSource? = null
+        // 音を途切れさせないよう、裏の処理（Wikipedia の確認など）より優先して動かす
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
         try {
             src = openSource()
             if (src.output != expected) {
@@ -83,8 +91,14 @@ class PcmPlayer(private val listener: Listener) {
             val obuf = if (fx != null) ByteArray(frames * outFormat.frameBytes) else buf
             var applied = gain
             var written = 0L // 書き込んだフレーム数（最後まで鳴り終えたかの確認用）
+            // 音切れ（アンダーラン）の見張り：数秒ごとに OS の数を見て、増えていたら記録する
+            var underruns = runCatching { t.underrunCount }.getOrDefault(0)
+            var checkAt = android.os.SystemClock.elapsedRealtime() + 2_000
+            var slowest = 0L      // この間で一番遅かった「デコード＋処理」（ミリ秒）
+            val chunkMs = frames * 1000L / outFormat.sampleRate
             t.play()
             while (running) {
+                val t0 = android.os.SystemClock.elapsedRealtime()
                 var n = src.read(buf)
                 if (n < 0) break
                 val target = gain
@@ -97,6 +111,20 @@ class PcmPlayer(private val listener: Listener) {
                     Gain.apply(buf, n, expected, applied, target)
                 }
                 applied = target
+                val took = android.os.SystemClock.elapsedRealtime() - t0
+                if (took > slowest) slowest = took
+                if (t0 >= checkAt) {
+                    checkAt = t0 + 2_000
+                    val u = runCatching { t.underrunCount }.getOrDefault(underruns)
+                    if (u > underruns) {
+                        val pos = (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) / outFormat.sampleRate
+                        listener.onDiag("Sound dropout: underrun +${u - underruns} (total $u) at ${pos}s · slowest decode+process ${slowest} ms (buffer chunk ${chunkMs} ms) · routed to ${t.routedDevice?.let { "${it.productName} type=${it.type}" } ?: "?"}")
+                        underruns = u
+                    } else if (slowest > chunkMs) {
+                        listener.onDiag("Slow decode+process: ${slowest} ms for a ${chunkMs} ms chunk (no dropout yet)")
+                    }
+                    slowest = 0
+                }
                 var off = 0
                 while (off < n && running) {
                     // byte[] 版の write は PCM float の AudioTrack では必ず ERROR_INVALID_OPERATION(-3) になるため、
@@ -105,6 +133,7 @@ class PcmPlayer(private val listener: Listener) {
                     val w = t.write(bb, n - off, AudioTrack.WRITE_BLOCKING)
                     // ERROR_DEAD_OBJECT などは USB DAC 切断時に起こりうる
                     if (w < 0) throw IllegalStateException("AudioTrack.write error $w (output device may have been lost)")
+                    if (w == 0 && !paused) Thread.sleep(5) // 出力側が受け取らない（切断の途中など）：空回りしない
                     off += w
                     written += w / outFormat.frameBytes
                     // 一時停止で write が途中で返った場合、残りは捨てずに再開を待つ

@@ -113,6 +113,7 @@ object ThemeSongs {
             building = Thread {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 var list: List<Track>? = all
+                DiagLog.add("bg", "theme-song check started (${all.size} songs)")
                 while (list != null) {
                     runCatching { entries(app) }
                     runCatching { scanTracks(app, list) }.onFailure { lastError = it.toString(); errors++ }
@@ -121,6 +122,7 @@ object ThemeSongs {
                     list = synchronized(this) { pending.also { pending = null } }
                 }
                 progress = ""
+                DiagLog.add("bg", "theme-song check finished")
             }.apply { isDaemon = true; start() }
         }
     }
@@ -289,7 +291,8 @@ object ThemeSongs {
 
     private var lastCall = 0L
     internal fun api(lang: String, params: String): org.json.JSONObject? {
-        synchronized(this) { val w = lastCall + 100 - System.currentTimeMillis(); if (w > 0) Thread.sleep(w); lastCall = System.currentTimeMillis() }
+        // Bluetooth で再生中は間隔を空ける（Wi-Fi と Bluetooth は同じ 2.4 GHz 帯を分け合い、通信が続くと音が途切れやすい）
+        synchronized(this) { val w = lastCall + (if (PlayerEngine.btPlaying) 1200 else 100) - System.currentTimeMillis(); if (w > 0) Thread.sleep(w); lastCall = System.currentTimeMillis() }
         val url = "https://$lang.wikipedia.org/w/api.php?format=json&formatversion=2&maxlag=5&$params"
         Lan.require(url)
         val c = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 10000; readTimeout = 30000; setRequestProperty("User-Agent", UA) }

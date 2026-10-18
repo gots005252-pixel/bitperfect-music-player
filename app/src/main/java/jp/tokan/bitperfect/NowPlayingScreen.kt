@@ -367,6 +367,12 @@ private fun DetailsSheet(s: UiState) {
         if (s.messages.isNotEmpty()) item {
             Section("Log", null) { s.messages.asReversed().forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) } }
         }
+        item {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            Section("Playback log", "The full record (device changes, dropouts, errors) is also under Settings → Playback log.") {
+                androidx.compose.material3.OutlinedButton(onClick = { DiagLog.share(ctx) }) { Text("Send log") }
+            }
+        }
     }
 }
 

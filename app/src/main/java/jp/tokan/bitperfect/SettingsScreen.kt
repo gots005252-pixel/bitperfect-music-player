@@ -83,6 +83,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
         item {
             SettingRow(Icons.Globe, "Language", I18n.languages.firstOrNull { it.first == I18n.mode }?.second ?: tr("System default"), onClick = { sheet = "language" }) { Chevron() }
         }
+        item { SettingRow(Icons.Note, "Playback log", tr("For finding the cause of Bluetooth dropouts and stops"), onClick = { sheet = "log" }) { Chevron() } }
         item { SettingRow(Icons.Info2, "Tokan Player", "$version · ${s.deviceInfo}", active = false) }
     }
 
@@ -94,6 +95,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
             }
         }
         "colors" -> ModalBottomSheet(onDismissRequest = { sheet = null }) { ColorPicker(ctx) { sheet = null } }
+        "log" -> ModalBottomSheet(onDismissRequest = { sheet = null }) { DiagLogSheet() }
         "language" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
             SheetTitle("Language")
             // 地域別に 8 分類し、各言語はその言語自身の表記で 2 列の格子に並べる

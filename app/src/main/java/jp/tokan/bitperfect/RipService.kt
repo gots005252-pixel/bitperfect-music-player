@@ -86,6 +86,9 @@ class RipService : Service() {
             while (true) {
                 val busy = Ripper.state.value.phase == RipState.Phase.RIPPING || Burner.state.value.busy || CoverJob.busy || ThemeSongs.busy
                 if (!busy) break
+                // Bluetooth で再生中は、CD を使っていなければ Wi-Fi を全力で起こしておかない（電波の取り合いで音が途切れるため）
+                val wantWifi = !PlayerEngine.btPlaying || Ripper.state.value.phase == RipState.Phase.RIPPING
+                wifi?.let { w -> runCatching { if (wantWifi && !w.isHeld) { w.acquire(); DiagLog.add("bg", "Wi-Fi lock on") } else if (!wantWifi && w.isHeld) { w.release(); DiagLog.add("bg", "Wi-Fi lock off during Bluetooth playback") } } }
                 getSystemService(NotificationManager::class.java).notify(NOTIF_ID, build())
                 delay(1000)
             }
@@ -98,7 +101,7 @@ class RipService : Service() {
     override fun onDestroy() {
         loop?.cancel()
         runCatching { wake?.release() }
-        runCatching { wifi?.release() }
+        runCatching { wifi?.takeIf { it.isHeld }?.release() }
         super.onDestroy()
     }
 

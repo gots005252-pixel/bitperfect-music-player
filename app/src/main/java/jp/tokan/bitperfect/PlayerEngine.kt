@@ -84,7 +84,12 @@ class PlayerEngine private constructor(private val app: Application) {
     companion object {
         @Volatile private var instance: PlayerEngine? = null
         fun get(app: Application): PlayerEngine = instance ?: synchronized(this) { instance ?: PlayerEngine(app).also { instance = it } }
+
+        /** Bluetooth で鳴らしている最中か（裏の通信を控えめにする目安。Wi-Fi と Bluetooth は同じ電波帯を分け合うため）。 */
+        val btPlaying: Boolean get() = instance?.let { it.btOut && it._state.value.playState == PlayState.PLAYING } == true
     }
+
+    @Volatile private var btOut = false
 
     private val ctx: Context get() = app
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -134,9 +139,11 @@ class PlayerEngine private constructor(private val app: Application) {
 
     private val player = PcmPlayer(object : PcmPlayer.Listener {
         override fun onRouted(device: AudioDeviceInfo?) {
+            DiagLog.add("audio", "routed to " + (device?.let(UsbAudioMonitor::short) ?: "unknown"))
             _state.update { it.copy(routedDevice = device?.let { d -> "${d.productName} (type=${d.type})" } ?: "Unknown") }
         }
         override fun onFinished(inexactSamples: Long) = advanceAfterEnd()
+        override fun onDiag(message: String) = DiagLog.add("audio", message)
         override fun onError(message: String) {
             addMessage("Error: $message", banner = true)
             // 曲の途中で読めなくなった（ファイルの傷・デコーダーやネットの停止）→ 止めずに次の曲へ。
@@ -175,9 +182,18 @@ class PlayerEngine private constructor(private val app: Application) {
             }
     }
 
-    private val monitor = UsbAudioMonitor(audioManager, ::onUsbChanged)
+    private val monitor = UsbAudioMonitor(audioManager, ::onUsbChanged) { usb }
 
     init {
+        DiagLog.init(ctx)
+        // イヤホン・Bluetooth が外れる瞬間（OS が「音がスピーカーへ移る」と知らせる）：まず音を止めて、外れたかどうかは機器の一覧で判断する
+        runCatching {
+            val r = object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: Context?, i: Intent?) { onBecomingNoisy() }
+            }
+            val f = android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED) else ctx.registerReceiver(r, f)
+        }
         _state.update {
             it.copy(
                 // 初回は耳を守るため少し下げて始める（目標 −14 LUFS に合わせて −12 dB）
@@ -216,21 +232,81 @@ class PlayerEngine private constructor(private val app: Application) {
 
     // ---------- USB ----------
 
+    /** 再生中に外れた出力機器（Bluetooth は一瞬切れて戻ることがあるので、少し待つ）。 */
+    private class Lost(val device: AudioDeviceInfo, val index: Int, val posMs: Long)
+    private var lost: Lost? = null
+    private var lostJob: Job? = null
+    private var noisyJob: Job? = null
+
+    private fun onBecomingNoisy() {
+        val s = _state.value
+        DiagLog.add("device", "becoming noisy (audio about to move to the speaker) · state=${s.playState} · outputs: ${monitor.outputsText()}")
+        if (renderer != null || s.playState != PlayState.PLAYING || onSpeaker) return
+        player.pause()
+        // 機器が外れなかった（一覧に残っている）なら、そのまま続ける
+        noisyJob?.cancel()
+        noisyJob = scope.launch {
+            delay(2500)
+            val d = usb
+            if (lost == null && d != null && _state.value.playState == PlayState.PLAYING && monitor.currentOutput()?.id == d.id) {
+                DiagLog.add("device", "device still connected after 'noisy' — resuming")
+                player.resume()
+            }
+        }
+    }
+
+    /** 戻ってきた機器で、外れた位置から（一時停止中なら一時停止のまま）続ける。 */
+    private fun restartOn(l: Lost) {
+        lost = null; lostJob?.cancel()
+        val s = _state.value
+        if (s.index != l.index) return
+        if (s.playState == PlayState.PAUSED) { player.stop(); startOutput(l.posMs, resumePaused = true) } else playIndex(l.index, l.posMs)
+    }
+
     @android.annotation.SuppressLint("NewApi") // Android 14 未満では BIT_PERFECT の問い合わせをしない（中で分岐済み）
     private fun onUsbChanged(device: AudioDeviceInfo?) {
         val previous = usb
         usb = device
         if (device != null) speakerOk = false
-        // スピーカーで再生中にイヤホン等をつないだら、そちらへ切り替えて続きから
-        if (previous == null && device != null && onSpeaker && isActive() && renderer == null) {
+        DiagLog.add("device", "output = ${device?.let(UsbAudioMonitor::short) ?: "none"} (was ${previous?.let(UsbAudioMonitor::short) ?: "none"}) · state=${_state.value.playState}")
+        val l = lost
+        val back = l?.let { x -> audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { UsbAudioMonitor.same(it, x.device) } }
+        if (l != null && back != null) {
+            // 一瞬切れた機器が戻ってきた → 同じ位置から続ける
+            usb = back
+            DiagLog.add("device", "${back.productName} came back — continuing at ${l.posMs / 1000}s")
+            if (isActive()) restartOn(l) else { lost = null; lostJob?.cancel() }
+        } else if (previous == null && device != null && onSpeaker && isActive() && renderer == null) {
+            // スピーカーで再生中にイヤホン等をつないだら、そちらへ切り替えて続きから
             val s = _state.value
             playIndex(s.index, s.positionMs)
-        }
-        // 再生中の機器が外れたら止める（別の機器やスピーカーから急に音が出ないように）
-        if (previous != null && previous.id != device?.id && isActive() && renderer == null) {
-            val what = when { UsbAudioMonitor.isBluetooth(previous) -> "Bluetooth device"; UsbAudioMonitor.isWired(previous) -> "Headphones"; else -> "USB DAC" }
-            addMessage(I18n.f("{0} disconnected, so playback stopped. Reconnect and press play.", tr(what)), banner = true)
-            stop(clearFor = previous)
+        } else if (previous != null && previous.id != device?.id && isActive() && renderer == null && lost == null) {
+            val s = _state.value
+            val stillThere = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.id == previous.id }
+            if (stillThere && device != null) {
+                // より上の種類の機器（USB DAC・有線）がつながった：そちらで続きから
+                DiagLog.add("device", "switching to ${device.productName} (higher priority output)")
+                playIndex(s.index, s.positionMs)
+            } else {
+                // 外れた：まず音を止め（スピーカーから鳴らないように）、同じ機器が戻るか少し待つ
+                player.pause()
+                val lo = Lost(previous, s.index, s.positionMs)
+                lost = lo
+                DiagLog.add("device", "lost ${UsbAudioMonitor.short(previous)} at ${s.positionMs / 1000}s — waiting 4 s for it to come back")
+                lostJob?.cancel()
+                lostJob = scope.launch {
+                    delay(4000)
+                    if (lost !== lo) return@launch
+                    val now = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { UsbAudioMonitor.same(it, previous) }
+                    if (now != null) { usb = now; restartOn(lo); return@launch }
+                    DiagLog.add("device", "${previous.productName} did not come back — stopping")
+                    lost = null
+                    // 戻らない：止める（別の機器やスピーカーから急に音が出ないように）
+                    val what = when { UsbAudioMonitor.isBluetooth(previous) -> "Bluetooth device"; UsbAudioMonitor.isWired(previous) -> "Headphones"; else -> "USB DAC" }
+                    addMessage(I18n.f("{0} disconnected, so playback stopped. Reconnect and press play.", tr(what)), banner = true)
+                    stop(clearFor = previous)
+                }
+            }
         }
         // OS を通さずに出せる形式（BIT_PERFECT 経路）の一覧
         val formats = device?.takeIf { Build.VERSION.SDK_INT >= 34 }?.let { d ->
@@ -411,7 +487,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (_state.value.playState != PlayState.PAUSED) return
         val r = renderer
         if (r != null) scope.launch(castIo) { runCatching { Renderers.play(r) } }
-        else { requestFocus(); player.resume() }
+        else { requestFocus(); if (lost == null) player.resume() } // 機器が外れて待っている間は鳴らさない（戻ったら続ける）
         _state.update { it.copy(playState = PlayState.PLAYING) }
     }
 
@@ -647,7 +723,11 @@ class PlayerEngine private constructor(private val app: Application) {
         positionBaseMs = startMs
         fx?.resetState()
         val attrs = if (bt && !direct) btAttributes else mediaAttributes
-        if (!player.start({ takeHeld(track.uri, startMs) ?: PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt)) {
+        btOut = bt
+        DiagLog.add("play", "start at ${startMs / 1000}s · ${track.ext.ifEmpty { "?" }} ${fmt.describe()} → ${describeAudioFormat(trackFormat)} · device ${UsbAudioMonitor.short(device)} · " +
+            "${if (direct) "direct" else "system mixer"} · fx=${fx != null} · remote=${track.isRemote} · background: themeCheck=${ThemeSongs.busy} cover=${CoverJob.busy} cd=${RipService.driveBusy}")
+        // Bluetooth は 0.5 秒分ためてから送る（電波の混雑・他の処理で書き込みが遅れても途切れにくく）
+        if (!player.start({ takeHeld(track.uri, startMs) ?: PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt, bufferMs = if (bt && !direct) 500 else 0)) {
             return stop(clearFor = device)
         }
         if (resumePaused) player.pause() else requestFocus()
@@ -736,6 +816,8 @@ class PlayerEngine private constructor(private val app: Application) {
         dropHeld()
         renderer?.let { r -> if (isActive() || _state.value.playState == PlayState.LOADING) scope.launch(castIo) { runCatching { Renderers.stop(r) } } }
         onSpeaker = false
+        btOut = false
+        lost = null; lostJob?.cancel(); noisyJob?.cancel()
         positionJob?.cancel()
         player.stop()
         pausedByFocus = false
@@ -956,6 +1038,13 @@ class PlayerEngine private constructor(private val app: Application) {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(mediaAttributes)
             .setOnAudioFocusChangeListener({ change ->
+                DiagLog.add("focus", when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS -> "lost (another app took audio) → pause"
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "lost for a moment (call / notification) → pause"
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "lost briefly (can duck) → pause"
+                    AudioManager.AUDIOFOCUS_GAIN -> "regained" + if (pausedByFocus) " → resume" else ""
+                    else -> "change $change"
+                } + " · state=${_state.value.playState}")
                 when (change) {
                     AudioManager.AUDIOFOCUS_LOSS -> { pausedByFocus = false; pause() }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
@@ -974,8 +1063,10 @@ class PlayerEngine private constructor(private val app: Application) {
     fun notify(m: String) = _state.update { it.copy(toast = m) }
     fun dismissBanner() = _state.update { it.copy(banner = null) }
 
-    private fun addMessage(m: String, banner: Boolean = false) =
+    private fun addMessage(m: String, banner: Boolean = false) {
+        DiagLog.add(if (banner) "error" else "play", m)
         _state.update { it.copy(messages = (it.messages + m).takeLast(30), banner = if (banner) m else it.banner) }
+    }
 
     private fun khz(rate: Int): String {
         val k = rate / 1000.0

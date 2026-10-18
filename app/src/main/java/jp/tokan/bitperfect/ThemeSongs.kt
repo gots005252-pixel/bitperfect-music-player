@@ -252,7 +252,10 @@ object ThemeSongs {
             if (Regex("挿入歌|(?i)insert song").containsMatchIn(before.takeLast(6))) continue
             // 同じ文に「」で別の曲名（カップリング曲など）だけが書かれていれば、その曲のこと
             if (song.isNotEmpty()) {
-                val names = Regex("「([^」]{1,100})」").findAll(before + after).map { it.groupValues[1] }.toList()
+                // 「カップヌードル」のCMソング のような商品名（すぐ後に CM の言葉が続くもの）は曲名ではないので除く
+                val sent = before + m.value + after
+                val names = Regex("「([^」]{1,100})」").findAll(sent).filter { q -> !cmWord.containsMatchIn(sent.substring(q.range.last + 1).take(5)) }
+                    .map { it.groupValues[1] }.toList()
                 if (names.isNotEmpty() && names.none { sameTitle(it, song) }) continue
             }
             // 「CMソング」「コマーシャルソング」などはそれだけで CM。「イメージソング」は前に CM・広告の言葉があるときだけ

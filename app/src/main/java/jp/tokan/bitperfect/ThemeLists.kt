@@ -148,6 +148,10 @@ object ThemeLists {
         return out
     }
 
+    /** CM ソングのテーマか（「CM」「CMソング」「コマーシャル」など）。 */
+    fun isCm(theme: String) = terms(theme).any { cmTerm.matches(it) }
+    private val cmTerm = Regex("^(cm|ｃｍ|cmソング|cm曲|コマーシャル|コマーシャルソング|commercial|commercials|cf|cmソングス)$")
+
     // ------------------------------------------------ 作る
 
     fun build(ctx: Context, theme: String, all: List<Track>): SmartLists.Result {
@@ -180,7 +184,7 @@ object ThemeLists {
         }
         for (t in artistHit) add(t, 4.0, t.displayArtist)
         // 「CM」「コマーシャル」「CMソング」：CM に使われた曲（Wikipedia の曲の記事・タグから）
-        if (plain.any { Regex("^(cm|ｃｍ|cmソング|cm曲|コマーシャル|コマーシャルソング|commercial|commercials|cf|cmソングス)$").matches(it) })
+        if (plain.any { cmTerm.matches(it) })
             runCatching { ThemeSongs.find(ctx, "cm", all).first }.getOrNull()?.forEach { (t, w) -> add(t, 6.0, tr("CM song") + if (w.isNotEmpty()) " · $w" else "") }
         // 2. Wikipedia の「〜を題材とした楽曲」（曲名とアーティストの組）
         val wiki = if (plain.isNotEmpty()) wikiSongs(jaWords, enWords) else emptyList()
@@ -202,7 +206,13 @@ object ThemeLists {
         val onlyFilters = plain.isEmpty() || (score.isEmpty() && (yFrom != 0 || westOnly || jpOnly || gWords.isNotEmpty()) && words.all { w -> genres.any { it.first.contains(w) } })
         val pool = if (onlyFilters) all.filter(::pass).associateWith { 1.0 } else score.filterKeys(::pass)
         if (onlyFilters) pool.keys.forEach { why[it] = listOfNotNull(if (yFrom > 0) "${yFrom}s" else null, it.genre).joinToString(" · ") }
-        if (pool.isEmpty()) return SmartLists.Result(emptyList(), I18n.f("No songs matched “{0}”. Try another word (e.g. rain, drive, love, 80s, jazz, an artist name).", theme))
+        if (pool.isEmpty()) {
+            // CM ソングは Wikipedia の確認が終わるまで見つからないことがある（終わると自動で作り直す）
+            val st = ThemeSongs.status()
+            if (plain.any { cmTerm.matches(it) } && st.isNotEmpty())
+                return SmartLists.Result(emptyList(), st + "\n" + tr("CM songs are found from Wikipedia articles of your songs. The list fills in automatically as the check goes on."))
+            return SmartLists.Result(emptyList(), I18n.f("No songs matched “{0}”. Try another word (e.g. rain, drive, love, 80s, jazz, an artist name).", theme))
+        }
         val seq = if (pool.size > 50) SmartLists.djSequence(pool, pool.keys.toList(), { false }, 50, java.util.Random(theme.hashCode().toLong()))
             else pool.entries.sortedByDescending { it.value }.map { it.key }
         val fromWiki = seq.count { why[it]?.startsWith("Wikipedia") == true }

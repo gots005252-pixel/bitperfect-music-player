@@ -52,7 +52,8 @@ object SmartLists {
     /** 日替わりの一覧（その日のうちは同じ、日が変わると作り直す）。 */
     private fun daily(kind: String) = kind in setOf("shuffle", "season", "news", "anime", "drama", "film", "cm")
 
-    private fun stamp(ctx: Context, kind: String) = if (kind in setOf("anime", "drama", "film", "cm")) ThemeSongs.dataStamp(ctx) else 0L
+    private fun stamp(ctx: Context, kind: String) =
+        if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) ThemeSongs.dataStamp(ctx) else 0L
 
     /** 前回作った一覧（端末から消えた曲は除く）と、作り直しが要るか。無ければ null。 */
     fun saved(ctx: Context, kind: String, all: List<Track>): Pair<Result, Boolean>? = runCatching {

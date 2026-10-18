@@ -106,8 +106,10 @@ fun TopActions(extra: List<Pair<String, () -> Unit>> = emptyList(), onSearch: ((
         IconButton(onClick = { open = true }) { Icon(Icons.More, "Menu") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             extra.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
-            if (extra.isNotEmpty()) androidx.compose.material3.HorizontalDivider()
-            bar.menu.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
+            // 画面ごとの項目と同じ名前の共通項目（「タグ編集」など）は出さない（同じ名前のボタンが 2 つ並ばないように）
+            val common = bar.menu.filter { (l, _) -> extra.none { it.first == l } }
+            if (extra.isNotEmpty() && common.isNotEmpty()) androidx.compose.material3.HorizontalDivider()
+            common.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
         }
     }
     IconButton(onClick = bar.settings) { Icon(Icons.Settings, "Settings") }

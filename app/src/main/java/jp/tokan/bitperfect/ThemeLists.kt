@@ -30,6 +30,13 @@ object ThemeLists {
         prefs(ctx).edit().putString("list", org.json.JSONArray(l).toString()).apply(); version++
     }
 
+    /** テーマの言葉を変える（一覧の同じ位置のまま）。 */
+    fun rename(ctx: Context, old: String, new: String) {
+        val n = new.trim(); if (n.isEmpty() || n == old) return
+        val l = list(ctx).map { if (it == old) n else it }.distinct().let { if (n in it) it else listOf(n) + it }
+        prefs(ctx).edit().putString("list", org.json.JSONArray(l).toString()).apply(); version++
+    }
+
     fun remove(ctx: Context, theme: String) {
         prefs(ctx).edit().putString("list", org.json.JSONArray(list(ctx).filter { it != theme }).toString()).apply(); version++
     }

@@ -36,6 +36,13 @@ import kotlinx.coroutines.withContext
 fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
     val ctx = LocalContext.current
     var reload by remember { mutableIntStateOf(0) }
+    // テーマの言葉を直す（直したテーマで作り直して開き直す）
+    var editTheme by remember { mutableStateOf(false) }
+    if (editTheme) NameDialog("Edit theme", kind.removePrefix("theme:"), "Make", { n ->
+        editTheme = false
+        val t = n.trim()
+        if (t.isNotEmpty() && t != kind.removePrefix("theme:")) { ThemeLists.rename(ctx, kind.removePrefix("theme:"), t); nav.back(); nav.go(Route.SmartR("theme:$t")) }
+    }, { editTheme = false })
     // 季節・天気：初めて開いたときだけ、天気のためにおおよその位置の許可を尋ねる（断っても季節だけで選ぶ）
     val loc = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { reload++ }
     LaunchedEffect(kind) {
@@ -66,7 +73,10 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
     Column(Modifier.fillMaxSize()) {
         val menu = ArrayList<Pair<String, () -> Unit>>()
         menu += "Refresh" to { reload++ }
-        if (kind.startsWith("theme:")) menu += "Delete this theme" to { ThemeLists.remove(ctx, kind.removePrefix("theme:")); nav.back() }
+        if (kind.startsWith("theme:")) {
+            menu += "Edit theme" to { editTheme = true }
+            menu += "Delete this theme" to { ThemeLists.remove(ctx, kind.removePrefix("theme:")); nav.back() }
+        }
         DetailTop(nav, menu)
         Text(SmartLists.title(kind), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (updating && res != null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))

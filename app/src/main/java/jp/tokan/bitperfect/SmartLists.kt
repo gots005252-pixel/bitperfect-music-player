@@ -17,12 +17,13 @@ import java.util.Calendar
  * （端末内で決まった手順で選ぶ方式。文章を作る生成 AI は使っていない）。
  */
 object SmartLists {
-    val kinds = listOf("ranking", "shuffle", "recent", "season", "news", "anime", "drama", "film")
+    val kinds = listOf("ranking", "shuffle", "recent", "season", "news", "anime", "drama", "film", "cm")
 
     fun title(kind: String) = when (kind) {
         "anime" -> "Anime theme songs"
         "drama" -> "TV drama theme songs"
         "film" -> "Movie theme songs"
+        "cm" -> "CM songs"
         "ranking" -> "Your most played"
         "shuffle" -> "All songs, shuffled"
         "recent" -> "Recently released"
@@ -49,9 +50,9 @@ object SmartLists {
     private fun today(): Int { val c = Calendar.getInstance(); return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR) }
 
     /** 日替わりの一覧（その日のうちは同じ、日が変わると作り直す）。 */
-    private fun daily(kind: String) = kind in setOf("shuffle", "season", "news", "anime", "drama", "film")
+    private fun daily(kind: String) = kind in setOf("shuffle", "season", "news", "anime", "drama", "film", "cm")
 
-    private fun stamp(ctx: Context, kind: String) = if (kind in setOf("anime", "drama", "film")) ThemeSongs.dataStamp(ctx) else 0L
+    private fun stamp(ctx: Context, kind: String) = if (kind in setOf("anime", "drama", "film", "cm")) ThemeSongs.dataStamp(ctx) else 0L
 
     /** 前回作った一覧（端末から消えた曲は除く）と、作り直しが要るか。無ければ null。 */
     fun saved(ctx: Context, kind: String, all: List<Track>): Pair<Result, Boolean>? = runCatching {
@@ -104,7 +105,7 @@ object SmartLists {
             Result(l, if (l.isEmpty()) tr("Songs you play for 30 seconds or more are counted.") else tr("Counted when you play a song for 30 seconds or more."), c)
         }
         "shuffle" -> Result(all.shuffled(), I18n.f("{0} in random order", countLabel(all.size, "song")))
-        "anime", "drama", "film" -> {
+        "anime", "drama", "film", "cm" -> {
             val (found0, fromWiki) = ThemeSongs.find(ctx, kind, all)
             val found = LinkedHashMap(found0)
             // 100 曲を超えるときは日替わりで 100 曲

@@ -231,7 +231,7 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 }
                 items(SmartLists.kinds, key = { "smart:$it" }) { k ->
                     ListRow(lead = { IconBox(when (k) { "ranking" -> Icons.Queue; "shuffle" -> Icons.Shuffle; "recent" -> Icons.Album; "season" -> Icons.Globe; "news" -> Icons.Radio; "anime" -> Icons.Person; "drama" -> Icons.Disc; else -> Icons.Play }, accent = true) },
-                        title = tr(SmartLists.title(k)), sub = tr(when (k) { "ranking" -> "By how often you play"; "shuffle" -> "Every song in random order"; "recent" -> "Newest release years first"; "season" -> "Matches today’s season and weather"; "news" -> "Matches today’s news"; "anime" -> "Opening/ending and theme songs of anime"; "drama" -> "Theme songs of TV dramas"; else -> "Theme songs of films" })) {
+                        title = tr(SmartLists.title(k)), sub = tr(when (k) { "ranking" -> "By how often you play"; "shuffle" -> "Every song in random order"; "recent" -> "Newest release years first"; "season" -> "Matches today’s season and weather"; "news" -> "Matches today’s news"; "anime" -> "Opening/ending and theme songs of anime"; "drama" -> "Theme songs of TV dramas"; "cm" -> "Songs used in TV commercials"; else -> "Theme songs of films" })) {
                         nav.go(Route.SmartR(k))
                     }
                 }

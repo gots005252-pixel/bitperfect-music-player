@@ -56,7 +56,9 @@ class MainActivity : ComponentActivity() {
             val dark = isSystemInDarkTheme()
             val scheme = if (android.os.Build.VERSION.SDK_INT >= 31) { if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx) }
                 else if (dark) androidx.compose.material3.darkColorScheme() else androidx.compose.material3.lightColorScheme()
-            MaterialTheme(colorScheme = scheme) {
+            // 利用者が選んだ文字と背景の色（設定 → 文字と背景の色）
+            AppColors.load(ctx)
+            MaterialTheme(colorScheme = AppColors.apply(scheme)) {
                 // 右から左に書く言語（アラビア語など）を選んだら画面の並びも反転する
                 val dir = if (I18n.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
                 androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides dir) {

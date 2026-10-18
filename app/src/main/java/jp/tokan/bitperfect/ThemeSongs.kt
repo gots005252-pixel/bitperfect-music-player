@@ -83,7 +83,7 @@ object ThemeSongs {
 
     data class Hit(val key: String, val type: String, val work: String)
 
-    private fun artistFile(ctx: Context) = File(ctx.filesDir, "theme_songs_artists2.json")
+    private fun artistFile(ctx: Context) = File(ctx.filesDir, "theme_songs_artists3.json")
     @Volatile private var building: Thread? = null
     @Volatile private var progress = ""
     private val cache = HashMap<String, Pair<Long, List<Hit>>>()
@@ -224,7 +224,7 @@ object ThemeSongs {
             val cats = p.optJSONArray("categories")
             if (cats != null) for (k in 0 until cats.length()) {
                 val c = cats.getJSONObject(k).optString("title")
-                if (Regex("(?i)(主題歌|テーマ曲|テーマソング|アニメソング|theme song|songs written for (films|animated films)|anime songs|film theme|television theme|drama theme)").containsMatchIn(c))
+                if (Regex("(?i)(主題歌|テーマ曲|テーマソング|アニメソング|cmソング|ｃｍソング|コマーシャルソング|theme song|songs written for (films|animated films)|anime songs|film theme|television theme|drama theme|commercial|advertising jingles)").containsMatchIn(c))
                     catType(c)?.let { found.putIfAbsent(it, "") }
             }
             found.forEach { (t, w) -> out += Hit(key, t, w) }
@@ -232,7 +232,10 @@ object ThemeSongs {
         return out
     }
 
-    private val themeWord = Regex("(主題歌|テーマソング|テーマ曲|オープニングテーマ|エンディングテーマ|オープニング曲|エンディング曲|(?i:theme song|opening theme|ending theme|theme tune|title song))")
+    private val themeWord = Regex("(主題歌|テーマソング|テーマ曲|オープニングテーマ|エンディングテーマ|オープニング曲|エンディング曲|CMソング|ＣＭソング|CM曲|CMイメージソング|コマーシャルソング|イメージソング|(?i:theme song|opening theme|ending theme|theme tune|title song|commercial song|commercial jingle))")
+
+    /** CM（コマーシャル）の言葉。 */
+    private val cmWord = Regex("CM|ＣＭ|コマーシャル|テレビ広告|広告ソング|(?i:\\bcommercials?\\b|\\badvert)")
 
     /** 記事の文章から「（作品の種類）『作品名』主題歌」を読み取る。 */
     internal fun textTypes(raw: String, song: String = ""): List<Pair<String, String>> {
@@ -252,7 +255,11 @@ object ThemeSongs {
                 val names = Regex("「([^」]{1,100})」").findAll(before + after).map { it.groupValues[1] }.toList()
                 if (names.isNotEmpty() && names.none { sameTitle(it, song) }) continue
             }
-            val type = kind(before, last = true) ?: kind(after, last = false) ?: continue
+            // 「CMソング」「コマーシャルソング」などはそれだけで CM。「イメージソング」は前に CM・広告の言葉があるときだけ
+            val type = (if (cmWord.containsMatchIn(m.value)) "cm" else null)
+                ?: (if (m.value == "イメージソング") (if (cmWord.containsMatchIn(before.takeLast(40))) "cm" else null) else null)
+                ?: (if (m.value == "イメージソング") continue else null)
+                ?: kind(before, last = true) ?: kind(after, last = false) ?: continue
             val work = Regex("『([^』]{1,60})』").findAll(before).lastOrNull()?.groupValues?.get(1)
                 ?: Regex("『([^』]{1,60})』").find(after)?.groupValues?.get(1) ?: ""
             out += type to work.replace(Regex("\\|.*"), "").trim()
@@ -296,6 +303,7 @@ object ThemeSongs {
             n.contains("アニメ") || n.contains("anime") || n.contains("animated") -> "anime"
             n.contains("映画") || n.contains("film") || n.contains("movie") -> "film"
             n.contains("ドラマ") || n.contains("drama") || n.contains("連続テレビ小説") || n.contains("television") -> "drama"
+            n.contains("cmソング") || n.contains("cm曲") || n.contains("コマーシャル") || n.contains("commercial") || n.contains("ｃｍ") -> "cm"
             else -> null
         }
     }
@@ -508,6 +516,7 @@ object ThemeSongs {
             val tm = themeWord.findAll(near).lastOrNull() ?: continue
             // 主題歌の言葉より後（曲名に近い所）に挿入歌などの言葉があれば挿入歌
             if (insertWord.findAll(near).any { it.range.first > tm.range.first }) continue
+            if (cmWord.containsMatchIn(tm.value)) return "cm"
             return kind(near, last = true) ?: heads.values.reversed().firstNotNullOfOrNull { kind(it, last = true) } ?: ""
         }
         return null
@@ -637,6 +646,15 @@ object ThemeSongs {
             if (m.isNotEmpty()) out[t] = m
         }
         val fromWiki = out.keys.toSet()
+        // タグ：曲名の括弧の中・アルバム名に「CM」「コマーシャル」などがある曲は CM ソング（ほかの種類と重なってもよい）
+        for (t in all) {
+            if (instrumental((t.title ?: "").lowercase())) continue
+            val text = titleNotes(t.title ?: "") + " " + (t.album ?: "")
+            if (Regex("CMソング|ＣＭソング|CM曲|CMイメージ|コマーシャルソング|(?<![A-Za-z])C\\.?M(?![A-Za-z])|ＣＭ|(?i:commercial)").containsMatchIn(text)) {
+                val m = out.getOrPut(t) { LinkedHashMap() } as LinkedHashMap
+                if (m["cm"] == null) m["cm"] = ""
+            }
+        }
         for (ty in listOf("anime", "drama", "film")) tagMatches(ty, all).forEach { t ->
             if (t in fromWiki) return@forEach
             val m = out.getOrPut(t) { LinkedHashMap() } as LinkedHashMap

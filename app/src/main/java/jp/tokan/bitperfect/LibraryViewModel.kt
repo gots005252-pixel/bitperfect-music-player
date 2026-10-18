@@ -62,7 +62,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 kotlinx.coroutines.delay(5000)
                 while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
                 val t = _state.value.tracks
-                withContext(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, t, setOf("anime", "drama", "film")) } }
+                withContext(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, t, setOf("anime", "drama", "film", "cm")) } }
             }
         }
     }

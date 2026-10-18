@@ -179,6 +179,9 @@ object ThemeLists {
             if (h > 0) add(t, h.toDouble(), words.firstOrNull { w -> (t.title ?: "").lowercase().contains(w) }?.let { I18n.f("“{0}” in the title", it) } ?: tr("Matches the theme"))
         }
         for (t in artistHit) add(t, 4.0, t.displayArtist)
+        // 「CM」「コマーシャル」「CMソング」：CM に使われた曲（Wikipedia の曲の記事・タグから）
+        if (plain.any { Regex("^(cm|ｃｍ|cmソング|cm曲|コマーシャル|コマーシャルソング|commercial|commercials|cf|cmソングス)$").matches(it) })
+            runCatching { ThemeSongs.find(ctx, "cm", all).first }.getOrNull()?.forEach { (t, w) -> add(t, 6.0, tr("CM song") + if (w.isNotEmpty()) " · $w" else "") }
         // 2. Wikipedia の「〜を題材とした楽曲」（曲名とアーティストの組）
         val wiki = if (plain.isNotEmpty()) wikiSongs(jaWords, enWords) else emptyList()
         if (wiki.isNotEmpty()) {

@@ -55,7 +55,7 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
     }
     // 前回作った一覧をすぐ出す。曲の追加・削除・日付の変わり目・Wikipedia の結果が増えたときは、裏で作り直して入れ替える
     val themeVer by ThemeSongs.version.collectAsState()
-    val ver = if (kind in setOf("anime", "drama", "film")) themeVer else 0
+    val ver = if (kind in setOf("anime", "drama", "film", "cm")) themeVer else 0
     var res by remember(kind) { mutableStateOf<SmartLists.Result?>(null) }
     var updating by remember(kind) { mutableStateOf(false) }
     var handled by remember(kind) { mutableIntStateOf(0) }

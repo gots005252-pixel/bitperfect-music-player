@@ -71,7 +71,7 @@ object ScanJob {
     var shared by mutableStateOf<String?>(null)   // ほかのアプリ（Amazon・ブラウザなど）から「共有」で受け取った文字・ページ
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    fun reset() { titles = emptyMap(); others = emptyList(); error = null; lastClip = null }
+    fun reset() { titles = emptyMap(); others = emptyList(); error = null; lastClip = null; meta = Meta() }
 
     /** ジャケットのバーコード（JAN・UPC）を読む画面（Google Play 開発者サービス。カメラの許可は不要）→ 見つけた番号で探す。 */
     fun scanBarcode(ctx: Context) {
@@ -128,7 +128,7 @@ object ScanJob {
         if (t.isBlank() || t == lastClip) return
         lastClip = t
         val p = TextScan.parseText(t, trackCount)
-        if (p.titles.size >= (trackCount + 1) / 2) { merge(TextScan.Parsed(p.titles, emptyList())); error = null; found = tr("Found a track list in the copied text."); show = true }
+        if (p.titles.size >= (trackCount + 1) / 2) { metaFromText(t).let { if (it.album.isNotEmpty()) meta = it }; merge(TextScan.Parsed(p.titles, emptyList())); error = null; found = tr("Found a track list in the copied text."); show = true }
     }
 
     /** 自動で見つけたときの説明（読み取り結果の上に出す）。 */
@@ -153,7 +153,22 @@ object ScanJob {
     }
 
     /** ブラウザで選んだ部分・ページの文字を読む。 */
+    /** ページ・共有の文字から分かったアルバムの情報（アルバム名・アーティスト・年・ジャケット画像）。 */
+    data class Meta(val album: String = "", val artist: String = "", val year: String = "", val cover: String = "")
+    var meta by mutableStateOf(Meta())
+
+    /** 共有された文字「Amazon.co.jp: アルバム名 : アーティスト: ミュージック https://…」などから。 */
+    fun metaFromText(t: String): Meta {
+        val m = Regex("Amazon\\.co\\.jp[:：]\\s*(.+?)\\s*[:：]\\s*(.+?)\\s*[:：]\\s*(ミュージック|Music|CD)").find(t) ?: return Meta()
+        return Meta(album = cleanAlbum(m.groupValues[1]), artist = m.groupValues[2].trim())
+    }
+
+    /** 「[CD]」「(Amazon.co.jp限定)」などの売り場の飾りを除く。 */
+    fun cleanAlbum(s: String) = s.replace(Regex("\\s*[\\[［](CD|ＣＤ|Blu-spec CD2?|SHM-CD|限定盤?|Limited Edition)[\\]］]\\s*", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("\\s*[(（]Amazon[^)）]*[)）]"), "").trim()
+
     fun readText(text: String, trackCount: Int) {
+        metaFromText(text).let { if (it.album.isNotEmpty() && meta.album.isEmpty()) meta = it }
         val p = TextScan.parseText(text, trackCount)
         merge(TextScan.Parsed(p.titles, emptyList()))
         if (p.titles.isEmpty()) error = tr("No numbered track list was found on this page. Select the track list and try again.") else error = null
@@ -239,6 +254,15 @@ fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
         text = {
             LazyColumn(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ScanJob.found?.let { f -> item { Text(f, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) } }
+                // アルバム名・アーティスト・年（ページから分かったもの）
+                val m = ScanJob.meta
+                if (m.album.isNotEmpty() || m.artist.isNotEmpty()) item {
+                    Column(Modifier.padding(bottom = 6.dp)) {
+                        if (m.album.isNotEmpty()) androidx.compose.material3.Text(tr("Album") + "： " + m.album, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (m.artist.isNotEmpty()) androidx.compose.material3.Text(tr("Artist") + "： " + m.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (m.year.isNotEmpty()) androidx.compose.material3.Text(tr("Year") + "： " + m.year, maxLines = 1)
+                    }
+                }
                 ScanJob.error?.let { e -> item { Text(tr("Couldn’t read the text:") + " " + tr(e), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) } }
                 item {
                     Text(I18n.f("Track names: {0} of {1}", titles.size, trackNumbers.size), fontWeight = FontWeight.SemiBold)
@@ -260,8 +284,12 @@ fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
         confirmButton = {
             TextButton(enabled = titles.isNotEmpty(), onClick = {
                 ScanJob.titles.forEach { (n, t) -> trackNumbers.getOrNull(n - 1)?.let { Ripper.editTitle(it, t) } }
+                // アルバム名・アーティスト・年・ジャケットも入れる
+                val m = ScanJob.meta
+                Ripper.edit(album = m.album.ifEmpty { null }, artist = m.artist.ifEmpty { null }, year = m.year.ifEmpty { null })
+                Ripper.setCoverUrl(m.cover)
                 ScanJob.show = false; ScanJob.found = null
-            }) { Text("Use track names") }
+            }) { Text(if (ScanJob.meta.album.isNotEmpty() || ScanJob.meta.artist.isNotEmpty()) "Use these names" else "Use track names") }
         },
         dismissButton = {
             Row {
@@ -276,6 +304,14 @@ fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
  * アプリの中のブラウザ（Google などを開く）。曲目が載ったページを開き、曲目の部分を長押しで選んで（選ばなければページ全体）
  * 「このページから読み取る」を押すと、番号付きの行を曲名として読み取る。
  */
+/** Amazon の商品ページの商品名・アーティスト・発売日・画像（JSON の文字列で返す）。 */
+private const val META_JS = "(function(){function q(s){var e=document.querySelector(s);return e?(e.innerText||e.textContent||'').trim():'';}" +
+    "var t=q('#productTitle')||q('#title');" +
+    "var a='';var bl=document.querySelectorAll('#bylineInfo a, #bylineInfo .author a, .contributorNameID');for(var i=0;i<bl.length&&!a;i++){var x=(bl[i].innerText||'').trim();if(x&&!/\\u30b9\\u30c8\\u30a2|store|\\u691c\\u7d22|search/i.test(x))a=x;}" +
+    "var d='';var li=document.querySelectorAll('#detailBullets_feature_div li, #productDetails_detailBullets_sections1 tr, #detailBulletsWrapper_feature_div li');for(var j=0;j<li.length;j++){var s=li[j].innerText||'';if(/\\u767a\\u58f2|Release date|Date First Available/.test(s)){d=s;break;}}" +
+    "var im=document.querySelector('#landingImage, #imgBlkFront, #main-image');var u=im?(im.getAttribute('data-old-hires')||im.getAttribute('src')||''):'';" +
+    "return JSON.stringify({t:t,a:a,d:d,i:u});})()"
+
 /** ページの文字（見えない・畳まれた部分も含む。段落・改行ごとに行を分ける）。 */
 private const val PAGE_TEXT_JS = "(function(){var out=[];var B=/^(P|DIV|LI|TR|H1|H2|H3|H4|H5|H6|UL|OL|TABLE|SECTION|ARTICLE|DT|DD|BR)$/;function w(n){if(n.nodeType===3){out.push(n.nodeValue);return;}if(n.nodeType!==1)return;var t=n.tagName;if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT'||t==='SVG')return;if(t==='BR'){out.push('\\n');return;}var b=B.test(t);if(b)out.push('\\n');for(var c=n.firstChild;c;c=c.nextSibling)w(c);if(b)out.push('\\n');}if(document.body)w(document.body);return out.join('').replace(/[ \\t\\u00a0]+/g,' ').replace(/\\n\\s*\\n+/g,'\\n');})()"
 
@@ -286,6 +322,7 @@ fun ScanBrowser(trackCount: Int) {
     var web by remember { mutableStateOf<WebView?>(null) }
     var auto by remember { mutableStateOf<Map<Int, String>>(emptyMap()) } // 開いているページで自動で見つけた曲目
     var autoText by remember { mutableStateOf("") }
+    var pageMeta by remember { mutableStateOf(ScanJob.Meta()) }
     // 開いているページを 1.5 秒ごとに確かめ、曲目（1 から順の番号付きの行が曲数の半分以上）があれば下に知らせる
     androidx.compose.runtime.LaunchedEffect(web) {
         val w = web ?: return@LaunchedEffect
@@ -296,6 +333,15 @@ fun ScanBrowser(trackCount: Int) {
                 val text = runCatching { org.json.JSONArray("[$js]").getString(0) }.getOrDefault("")
                 val p = TextScan.parseText(text, trackCount)
                 if (p.titles.size >= (trackCount + 1) / 2) { auto = p.titles; autoText = text } else auto = emptyMap()
+            }
+            // 商品名（アルバム名）・アーティスト・発売年・ジャケット画像
+            w.evaluateJavascript(META_JS) { js ->
+                runCatching {
+                    val o = org.json.JSONObject(org.json.JSONArray("[$js]").getString(0))
+                    val album = ScanJob.cleanAlbum(o.optString("t"))
+                    if (album.isNotEmpty()) pageMeta = ScanJob.Meta(album, o.optString("a").replace(Regex("\\s*[(（](アーティスト|Artist|演奏|作曲|Composer|Performer)[)）].*$"), "").trim(),
+                        Regex("(19|20)\\d{2}").find(o.optString("d"))?.value.orEmpty(), o.optString("i"))
+                }
             }
         }
     }
@@ -310,6 +356,7 @@ fun ScanBrowser(trackCount: Int) {
                     Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     color = if (auto.isEmpty()) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer)
                 if (auto.isNotEmpty()) Button(onClick = {
+                    ScanJob.meta = pageMeta
                     ScanJob.browsing = null
                     ScanJob.found = tr("Found on the page.")
                     ScanJob.readText(autoText, trackCount)
@@ -346,6 +393,7 @@ fun ScanBrowser(trackCount: Int) {
                 TextButton(onClick = { if (web?.canGoBack() == true) web?.goBack() else ScanJob.browsing = null }) { Text("Back") }
                 Spacer(Modifier.weight(1f))
                 if (auto.isNotEmpty()) Button(onClick = {
+                    ScanJob.meta = pageMeta
                     ScanJob.browsing = null
                     ScanJob.found = tr("Found on the page.")
                     ScanJob.readText(autoText, trackCount)

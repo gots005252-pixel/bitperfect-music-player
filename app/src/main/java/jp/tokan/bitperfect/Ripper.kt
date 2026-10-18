@@ -70,6 +70,12 @@ object Ripper {
     private var job: Job? = null
     private var cover: ByteArray? = null
 
+    /** ジャケット画像を差し替える（Amazon の商品ページなどで見つけた画像）。 */
+    fun setCoverUrl(url: String) {
+        if (url.isBlank()) return
+        scope.launch { runCatching { CoverArt.download(url) }.getOrNull()?.let { cover = it } }
+    }
+
     // 設定（保存）
     var verify: Boolean
         get() = prefs?.getBoolean("rip_verify", true) ?: true

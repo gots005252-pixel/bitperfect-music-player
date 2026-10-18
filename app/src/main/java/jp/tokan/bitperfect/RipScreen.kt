@@ -84,6 +84,16 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
     val scan = rememberScanLaunchers(trackNumbers.size)
     ScanDialog(scan, trackNumbers)
     ScanBrowser(trackNumbers.size)
+    // アプリに戻ってきたとき：コピーした文字に曲目があれば自動で読み取る（Amazon などで曲目をコピーして戻るだけで入る）
+    val lifecycle = @Suppress("DEPRECATION") androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, s.phase, trackNumbers.size) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME && Ripper.state.value.phase == RipState.Phase.READY)
+                ScanJob.checkClipboard(ctx, trackNumbers.size)
+        }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
     // 「共有」・コピーで受け取った文字：曲目を読む（ページのアドレスだけならアプリ内のブラウザで開く）
     LaunchedEffect(ScanJob.shared, s.phase) {
         val t = ScanJob.shared ?: return@LaunchedEffect
@@ -395,6 +405,11 @@ private fun Disc(
                         OutlinedTextField(s.artist, { Ripper.edit(artist = it) }, label = { FitText("Artist") }, singleLine = true, enabled = !busy, modifier = Modifier.weight(1f))
                         OutlinedTextField(s.year, { Ripper.edit(year = it.filter(Char::isDigit).take(4)) }, label = { FitText("Year") }, singleLine = true, enabled = !busy, modifier = Modifier.width(96.dp))
                     }
+                    // 曲名が見つからなかったとき：入れ方の案内（押せばそのまま始まる）
+                    var guideClosed by androidx.compose.runtime.saveable.rememberSaveable(s.toc?.leadout) { mutableStateOf(false) }
+                    val noNames = s.titles.values.count { it.isNotBlank() } < (s.titles.size + 1) / 2
+                    if (!busy && s.phase == RipState.Phase.READY && !guideClosed && (s.lookupFailed || s.info == null) && noNames && !s.searching)
+                        NamesGuide(scan, (s.artist + " " + s.album).trim()) { guideClosed = true }
                     // ディスクの ID で見つからないとき：ジャケット・歌詞カードの写真から読む／入力した名前で曲目を探す
                     if (!busy && s.phase == RipState.Phase.READY) {
                         val lctx = androidx.compose.ui.platform.LocalContext.current

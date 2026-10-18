@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,7 +70,48 @@ object ScanJob {
     var shared by mutableStateOf<String?>(null)   // ほかのアプリ（Amazon・ブラウザなど）から「共有」で受け取った文字・ページ
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    fun reset() { titles = emptyMap(); others = emptyList(); error = null }
+    fun reset() { titles = emptyMap(); others = emptyList(); error = null; lastClip = null }
+
+    /** ジャケットのバーコード（JAN・UPC）を読む画面（Google Play 開発者サービス。カメラの許可は不要）→ 見つけた番号で探す。 */
+    fun scanBarcode(ctx: Context) {
+        runCatching {
+            val opts = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_EAN_13,
+                    com.google.mlkit.vision.barcode.common.Barcode.FORMAT_UPC_A,
+                    com.google.mlkit.vision.barcode.common.Barcode.FORMAT_EAN_8,
+                    com.google.mlkit.vision.barcode.common.Barcode.FORMAT_UPC_E).build()
+            com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(ctx, opts).startScan()
+                .addOnSuccessListener { b -> b.rawValue?.filter(Char::isDigit)?.takeIf { it.length >= 8 }?.let { Ripper.searchByBarcode(ctx, it) } }
+        }
+    }
+
+    /** アプリの中のブラウザで Amazon を開く（商品ページを開くと曲目を自動で探す）。 */
+    fun openAmazon(query: String) {
+        browsing = "https://www.amazon.co.jp/s?i=popular&k=" + java.net.URLEncoder.encode("$query CD".trim(), "UTF-8")
+    }
+
+    /** 最後に確かめたコピーの中身（同じものを何度も尋ねないため）。 */
+    var lastClip: String? = null
+
+    /**
+     * アプリに戻ってきたとき、コピーされた文字に曲目（「1. 曲名」が曲数の半分以上）があれば、読み取り結果として出す。
+     * Amazon などで曲目をコピーしてから戻るだけで入るように。
+     */
+    fun checkClipboard(ctx: Context, trackCount: Int) {
+        if (trackCount <= 0 || show || browsing != null) return
+        val cm = ctx.getSystemService(android.content.ClipboardManager::class.java) ?: return
+        // 文字以外（画像など）や空なら読まない
+        val desc = cm.primaryClipDescription ?: return
+        if (!desc.hasMimeType("text/*")) return
+        val t = runCatching { cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString() }.getOrNull().orEmpty()
+        if (t.isBlank() || t == lastClip) return
+        lastClip = t
+        val p = TextScan.parseText(t, trackCount)
+        if (p.titles.size >= (trackCount + 1) / 2) { merge(TextScan.Parsed(p.titles, emptyList())); error = null; found = tr("Found a track list in the copied text."); show = true }
+    }
+
+    /** 自動で見つけたときの説明（読み取り結果の上に出す）。 */
+    var found by mutableStateOf<String?>(null)
 
     private fun merge(p: TextScan.Parsed) {
         titles = titles + p.titles.filterKeys { it !in titles } // 何枚目かの写真なら、まだ無い番号だけ足す
@@ -144,30 +186,11 @@ fun ScanButton(l: ScanLaunchers, query: String) {
             FitText(if (ScanJob.reading) "Reading…" else "Read track names")
         }
         DropdownMenu(menu, { menu = false }) {
-            // ジャケットのバーコード（JAN・UPC）から：Google Play 開発者サービスの読み取り画面（カメラの許可は不要）
             val bctx = androidx.compose.ui.platform.LocalContext.current
-            DropdownMenuItem(text = { Text("Scan the barcode") }, onClick = {
-                menu = false
-                runCatching {
-                    val opts = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
-                        .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_EAN_13,
-                            com.google.mlkit.vision.barcode.common.Barcode.FORMAT_UPC_A,
-                            com.google.mlkit.vision.barcode.common.Barcode.FORMAT_EAN_8,
-                            com.google.mlkit.vision.barcode.common.Barcode.FORMAT_UPC_E).build()
-                    com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(bctx, opts).startScan()
-                        .addOnSuccessListener { b -> b.rawValue?.filter(Char::isDigit)?.takeIf { it.length >= 8 }?.let { Ripper.searchByBarcode(bctx, it) } }
-                }
-            })
+            DropdownMenuItem(text = { Text("Scan the barcode") }, onClick = { menu = false; ScanJob.scanBarcode(bctx) })
             DropdownMenuItem(text = { Text("Take a photo") }, onClick = { menu = false; l.takePhoto() })
             DropdownMenuItem(text = { Text("Choose a picture") }, onClick = { menu = false; l.pickImage() })
-            DropdownMenuItem(text = { Text("From Amazon") }, onClick = {
-                menu = false
-                ScanJob.browsing = "https://www.amazon.co.jp/s?i=popular&k=" + java.net.URLEncoder.encode("$query CD".trim(), "UTF-8")
-            })
-            DropdownMenuItem(text = { Text("From an Amazon page") }, onClick = {
-                menu = false
-                ScanJob.browsing = "https://www.amazon.co.jp/s?k=" + java.net.URLEncoder.encode("$query CD".trim(), "UTF-8") + "&i=popular"
-            })
+            DropdownMenuItem(text = { Text("Find on Amazon") }, onClick = { menu = false; ScanJob.openAmazon(query) })
             val cctx = androidx.compose.ui.platform.LocalContext.current
             DropdownMenuItem(text = { Text("From copied text") }, onClick = {
                 menu = false
@@ -190,10 +213,11 @@ fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
     val titles = ScanJob.titles.toSortedMap().entries.toList()
     val others = ScanJob.others
     AlertDialog(
-        onDismissRequest = { ScanJob.show = false },
+        onDismissRequest = { ScanJob.show = false; ScanJob.found = null },
         title = { Text("Read track names") },
         text = {
             LazyColumn(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ScanJob.found?.let { f -> item { Text(f, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) } }
                 ScanJob.error?.let { e -> item { Text(tr("Couldn’t read the text:") + " " + tr(e), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) } }
                 item {
                     Text(I18n.f("Track names: {0} of {1}", titles.size, trackNumbers.size), fontWeight = FontWeight.SemiBold)
@@ -215,7 +239,7 @@ fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
         confirmButton = {
             TextButton(enabled = titles.isNotEmpty(), onClick = {
                 ScanJob.titles.forEach { (n, t) -> trackNumbers.getOrNull(n - 1)?.let { Ripper.editTitle(it, t) } }
-                ScanJob.show = false
+                ScanJob.show = false; ScanJob.found = null
             }) { Text("Use track names") }
         },
         dismissButton = {
@@ -236,8 +260,27 @@ fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
 fun ScanBrowser(trackCount: Int) {
     val url = ScanJob.browsing ?: return
     var web by remember { mutableStateOf<WebView?>(null) }
+    var auto by remember { mutableStateOf<Map<Int, String>>(emptyMap()) } // 開いているページで自動で見つけた曲目
+    var autoText by remember { mutableStateOf("") }
+    // 開いているページを 1.5 秒ごとに確かめ、曲目（1 から順の番号付きの行が曲数の半分以上）があれば下に知らせる
+    androidx.compose.runtime.LaunchedEffect(web) {
+        val w = web ?: return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(1500)
+            w.evaluateJavascript("(function(){return document.body?document.body.innerText:'';})()") { js ->
+                val text = runCatching { org.json.JSONArray("[$js]").getString(0) }.getOrDefault("")
+                val p = TextScan.parseText(text, trackCount)
+                if (p.titles.size >= (trackCount + 1) / 2) { auto = p.titles; autoText = text } else auto = emptyMap()
+            }
+        }
+    }
     Dialog(onDismissRequest = { ScanJob.browsing = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            // 使い方（初めての人向け）
+            Text(if (auto.isEmpty()) "Open the CD's product page. The track list is found automatically (from the description or the track list)."
+                else I18n.f("Track list found ({0} of {1} songs). Tap “Use these” below.", auto.size, trackCount),
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(horizontal = 12.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
             AndroidView(factory = { c ->
                 WebView(c).apply {
                     settings.javaScriptEnabled = true
@@ -250,7 +293,12 @@ fun ScanBrowser(trackCount: Int) {
             Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { if (web?.canGoBack() == true) web?.goBack() else ScanJob.browsing = null }) { Text("Back") }
                 Spacer(Modifier.weight(1f))
-                Button(onClick = {
+                if (auto.isNotEmpty()) Button(onClick = {
+                    ScanJob.browsing = null
+                    ScanJob.found = tr("Found on the page.")
+                    ScanJob.readText(autoText, trackCount)
+                }) { FitText(I18n.f("Use these ({0})", auto.size), translate = false) }
+                else OutlinedButton(onClick = {
                     // 選んだ部分があればそれを、無ければページ全体の文字を読む
                     web?.evaluateJavascript("(function(){var s=window.getSelection().toString();return s&&s.length>5?s:document.body.innerText;})()") { js ->
                         val text = runCatching { org.json.JSONArray("[$js]").getString(0) }.getOrDefault("")
@@ -259,6 +307,36 @@ fun ScanBrowser(trackCount: Int) {
                     }
                 }) { FitText("Read this page") }
             }
+        }
+    }
+}
+
+/**
+ * 曲名が見つからなかったときの案内：どうすれば入れられるかを、押せば始まるボタンで示す（初めての人向け）。
+ */
+@Composable
+fun NamesGuide(l: ScanLaunchers, query: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    androidx.compose.material3.Card(Modifier.fillMaxWidth(), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Track names weren't found online", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                TextButton(onClick = onClose) { Text("Close") }
+            }
+            Text("Choose one of these. The names are filled in automatically.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            @Composable fun Step(title: String, sub: String, onClick: (() -> Unit)?) {
+                Row(Modifier.fillMaxWidth().let { if (onClick != null) it.clickable(onClick = onClick) else it }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(title, fontWeight = FontWeight.Medium, color = if (onClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSecondaryContainer)
+                        Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                    if (onClick != null) Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Step("Scan the barcode", "Point the camera at the barcode on the back of the case.") { ScanJob.scanBarcode(ctx) }
+            Step("Find on Amazon", "Open the CD's page in the app — the track list is read automatically.") { ScanJob.openAmazon(query) }
+            Step("Share from the Amazon app", "On the CD's page in the Amazon app: Share → Tokan Player. Or copy the track list and come back here.", null)
+            Step("Take a photo", "Photograph the track list on the back cover or the lyric booklet.") { l.takePhoto() }
         }
     }
 }

@@ -54,6 +54,47 @@ object OriginalNames {
     private fun latin(s: String) = s.isNotBlank() && !jp.containsMatchIn(s)
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
+    /** 通信でうまくいかなかったこと（画面に出す。原因が分かるように）。 */
+    val problems: MutableSet<String> = java.util.Collections.synchronizedSet(LinkedHashSet())
+
+    /** JSON を取る（失敗したら理由を problems に残して null）。 */
+    private fun get(url: String): JSONObject? {
+        val host = runCatching { java.net.URI(url).host }.getOrDefault("")
+        return try {
+            Lan.require(url)
+            val c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 10000; readTimeout = 20000
+                setRequestProperty("User-Agent", "TokanPlayer/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                if (c.responseCode == 200) JSONObject(c.inputStream.bufferedReader().readText())
+                else { if (c.responseCode != 404) problems += "$host: HTTP ${c.responseCode}"; null }
+            } finally { c.disconnect() }
+        } catch (e: Exception) { problems += "$host: ${e.javaClass.simpleName}"; null }
+    }
+
+    /**
+     * カタカナの名前を比べるための形：「・」「＝」「ー」・空白をなくし、「ヴァ→バ」「ヂ→ジ」などの書き方の違いをそろえる
+     * （「ジョン・デンバー」「ジョン・デンヴァー」「ジョンデンバー」を同じとみなす）。
+     */
+    fun kanaKey(s: String): String {
+        var t = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase().map { c -> if (c in 'ぁ'..'ゖ') (c + 0x60) else c }.joinToString("")
+        listOf("ヴァ" to "バ", "ヴィ" to "ビ", "ヴェ" to "ベ", "ヴォ" to "ボ", "ヴュ" to "ビュ", "ヴ" to "ブ", "ヂ" to "ジ", "ヅ" to "ズ", "ヰ" to "イ", "ヱ" to "エ", "ヲ" to "オ",
+            "ティ" to "テイ", "ディ" to "デイ", "ァ" to "ア", "ィ" to "イ", "ゥ" to "ウ", "ェ" to "エ", "ォ" to "オ").forEach { (a, b) -> t = t.replace(a, b) }
+        return t.replace(Regex("[\\sー\\-・･=＝·.,'’&]"), "")
+    }
+
+    /** 検索に使う表記の揺れ（「ヴァ」と「バ」、中黒の有無）。 */
+    private fun kanaForms(s: String): List<String> {
+        val base = s.trim()
+        val v = linkedSetOf(base, base.replace("・", " "), base.replace("・", "").replace("＝", ""))
+        val toV = listOf("バ" to "ヴァ", "ビ" to "ヴィ", "ブ" to "ヴ", "ベ" to "ヴェ", "ボ" to "ヴォ")
+        val toB = listOf("ヴァ" to "バ", "ヴィ" to "ビ", "ヴェ" to "ベ", "ヴォ" to "ボ", "ヴ" to "ブ")
+        for (x in v.toList()) { var a = x; toB.forEach { (p, q) -> a = a.replace(p, q) }; v += a; var b = x; toV.forEach { (p, q) -> b = b.replace(p, q) }; v += b }
+        return v.filter { it.isNotBlank() }.take(6)
+    }
+
     data class Proposal(val track: Track, val title: String?, val artist: String?, val source: String, val sure: Boolean)
 
     // ---------------------------------------------------------------- 歌手名
@@ -65,14 +106,14 @@ object OriginalNames {
         if (!japanese(name)) return null
         synchronized(artistCache) { if (name in artistCache) return artistCache[name] }
         val r = runCatching {
-            val q = "alias:\"${name.replace("\"", "")}\" OR artist:\"${name.replace("\"", "")}\""
+            val q = kanaForms(name).joinToString(" OR ") { f -> val x = f.replace("\"", ""); "alias:\"$x\" OR artist:\"$x\"" }
             CoverArt.throttle("mb", 1100)
-            val arr = CoverArt.json("https://musicbrainz.org/ws/2/artist?query=${enc(q)}&limit=8&fmt=json")?.optJSONArray("artists") ?: return@runCatching null
-            val want = CoverMatch.norm(name)
+            val arr = get("https://musicbrainz.org/ws/2/artist?query=${enc(q)}&limit=8&fmt=json")?.optJSONArray("artists") ?: return@runCatching null
+            val want = kanaKey(name)
             (0 until arr.length()).map { arr.getJSONObject(it) }.filter { it.optInt("score") >= 80 }.firstNotNullOfOrNull { a ->
                 val n = a.optString("name")
                 val al = a.optJSONArray("aliases")?.let { x -> (0 until x.length()).map { x.getJSONObject(it).optString("name") } }.orEmpty()
-                val hit = al.any { CoverMatch.norm(it) == want } || CoverMatch.norm(a.optString("sort-name")) == want
+                val hit = al.any { kanaKey(it) == want } || kanaKey(a.optString("sort-name")) == want || kanaKey(n) == want
                 // 本来の名前がラテン文字の歌手だけ（日本人の歌手は対象外）
                 if (hit && latin(n)) n to a.optString("id") else null
             }
@@ -85,12 +126,12 @@ object OriginalNames {
 
     private fun wiki(lang: String, params: String): JSONObject? {
         CoverArt.throttle("wiki", 150)
-        return CoverArt.json("https://$lang.wikipedia.org/w/api.php?format=json&formatversion=2&$params")
+        return get("https://$lang.wikipedia.org/w/api.php?format=json&formatversion=2&$params")
     }
 
     private fun wikidata(params: String): JSONObject? {
         CoverArt.throttle("wiki", 150)
-        return CoverArt.json("https://www.wikidata.org/w/api.php?format=json&formatversion=2&$params")
+        return get("https://www.wikidata.org/w/api.php?format=json&formatversion=2&$params")
     }
 
     /** 英語版の記事名から「(band)」「(singer)」「(song)」「(John Denver song)」などを除く。 */
@@ -104,17 +145,53 @@ object OriginalNames {
 
     fun wikiArtist(name: String): WikiArtist? {
         synchronized(wikiArtistCache) { if (name in wikiArtistCache) return wikiArtistCache[name] }
+        fun check(titles: List<String>): WikiArtist? {
+            val j = wiki("ja", "action=query&redirects=1&prop=langlinks|pageprops|categories&lllang=en&ppprop=wikibase_item|disambiguation&cllimit=max&clshow=!hidden&titles=" + enc(titles.joinToString("|"))) ?: return null
+            val pages = j.optJSONObject("query")?.optJSONArray("pages") ?: return null
+            for (i in 0 until pages.length()) {
+                val p = pages.getJSONObject(i)
+                if (p.optBoolean("missing") || p.optJSONObject("pageprops")?.has("disambiguation") == true) continue
+                val cats = p.optJSONArray("categories")?.let { c -> (0 until c.length()).map { c.getJSONObject(it).optString("title") } }.orEmpty()
+                if (cats.none { musicianCat.containsMatchIn(it) }) continue
+                val en = p.optJSONArray("langlinks")?.optJSONObject(0)?.optString("title")?.let(::stripQualifier)?.takeIf { latin(it) }
+                return WikiArtist(p.optString("title"), en, p.optJSONObject("pageprops")?.optString("wikibase_item")?.takeIf { it.isNotEmpty() })
+            }
+            return null
+        }
         val r = runCatching {
-            val j = wiki("ja", "action=query&redirects=1&prop=langlinks|pageprops|categories&lllang=en&ppprop=wikibase_item|disambiguation&cllimit=max&clshow=!hidden&titles=" + enc(name)) ?: return@runCatching null
-            val p = j.optJSONObject("query")?.optJSONArray("pages")?.optJSONObject(0) ?: return@runCatching null
-            if (p.optBoolean("missing") || p.optJSONObject("pageprops")?.has("disambiguation") == true) return@runCatching null
-            val cats = p.optJSONArray("categories")?.let { c -> (0 until c.length()).map { c.getJSONObject(it).optString("title") } }.orEmpty()
-            if (cats.none { musicianCat.containsMatchIn(it) }) return@runCatching null
-            val en = p.optJSONArray("langlinks")?.optJSONObject(0)?.optString("title")?.let(::stripQualifier)?.takeIf { latin(it) }
-            WikiArtist(p.optString("title"), en, p.optJSONObject("pageprops")?.optString("wikibase_item")?.takeIf { it.isNotEmpty() })
+            // 表記の揺れ（ヴァ／バ・中黒）と「(歌手)」「(バンド)」付きの記事名で引く → だめなら全文検索で、名前の形が同じ記事
+            check(kanaForms(name).flatMap { listOf(it, "$it (歌手)", "$it (バンド)", "$it (ミュージシャン)") }.distinct().take(20))
+                ?: run {
+                    val sr = wiki("ja", "action=query&list=search&srlimit=8&srnamespace=0&srsearch=" + enc(name))?.optJSONObject("query")?.optJSONArray("search")
+                    val hits = (0 until (sr?.length() ?: 0)).map { sr!!.getJSONObject(it).optString("title") }
+                        .filter { kanaKey(stripQualifier(it)) == kanaKey(name) }
+                    if (hits.isEmpty()) null else check(hits)
+                }
+                ?: wikidataArtist(name)
         }.getOrNull()
         synchronized(wikiArtistCache) { wikiArtistCache[name] = r }
         return r
+    }
+
+    /** Wikidata：日本語名（別名も）がこの名前の歌手・バンド → 英語名。日本語版の記事名も分かれば。 */
+    private fun wikidataArtist(name: String): WikiArtist? {
+        val s = wikidata("action=wbsearchentities&language=ja&uselang=ja&type=item&limit=10&search=" + enc(name)) ?: return null
+        val ids = s.optJSONArray("search")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.orEmpty()
+            .filter { o -> kanaKey(o.optString("label")) == kanaKey(name) || (o.optJSONObject("match")?.optString("text")?.let { kanaKey(it) == kanaKey(name) } == true) }
+            .map { it.optString("id") }
+        if (ids.isEmpty()) return null
+        val e = wikidata("action=wbgetentities&props=labels|claims|sitelinks&languages=en|ja&sitefilter=jawiki&ids=" + ids.joinToString("|"))?.optJSONObject("entities") ?: return null
+        for (id in ids) {
+            val o = e.optJSONObject(id) ?: continue
+            val claims = o.optJSONObject("claims") ?: continue
+            // 職業（P106）・ジャンル（P136）・レーベル（P264）・音楽活動の開始（P2031）のどれかがある＝音楽家・バンド
+            if (listOf("P106", "P136", "P264", "P2031", "P1303").none { claims.has(it) }) continue
+            val en = o.optJSONObject("labels")?.optJSONObject("en")?.optString("value").orEmpty()
+            if (!latin(en)) continue
+            val ja = o.optJSONObject("sitelinks")?.optJSONObject("jawiki")?.optString("title") ?: name
+            return WikiArtist(ja, en, id)
+        }
+        return null
     }
 
     /** 歌手の記事・ディスコグラフィの文章から「邦題 → 原題」の組。 */
@@ -195,7 +272,7 @@ object OriginalNames {
     /** 英語名 → MusicBrainz の歌手の ID（名前が完全に同じ人の中で最も確からしい人）。 */
     private fun mbidOf(name: String): String? {
         CoverArt.throttle("mb", 1100)
-        val arr = CoverArt.json("https://musicbrainz.org/ws/2/artist?query=${enc("artist:\"" + name.replace("\"", "") + "\"")}&limit=5&fmt=json")?.optJSONArray("artists") ?: return null
+        val arr = get("https://musicbrainz.org/ws/2/artist?query=${enc("artist:\"" + name.replace("\"", "") + "\"")}&limit=5&fmt=json")?.optJSONArray("artists") ?: return null
         return (0 until arr.length()).map { arr.getJSONObject(it) }.firstOrNull { it.optInt("score") >= 95 && CoverMatch.norm(it.optString("name")) == CoverMatch.norm(name) }?.optString("id")
     }
 
@@ -259,6 +336,7 @@ object OriginalNames {
 
     /** 選んだ曲を調べて、直す候補を作る。progress(済んだ数, 全体)。 */
     fun lookup(tracks: List<Track>, rules: Map<String, String>, progress: (Int, Int) -> Unit): List<Proposal> {
+        problems.clear()
         val todo = tracks.filter { japanese(it.title) || japanese(it.artist) || japanese(it.albumArtist) }
         val out = ArrayList<Proposal>()
         val titleOf = HashMap<Track, Pair<String, String>>() // 曲 → (原題, 出どころ)
@@ -289,6 +367,7 @@ object OriginalNames {
             if (rest().isNotEmpty() && !g.first().album.isNullOrBlank()) runCatching { mbRelease(g, enName, jpArtist, titleOf) }
             // 3. iTunes（日本のストアのアルバム → アメリカのストアの曲名）
             if (rest().isNotEmpty() && !g.first().album.isNullOrBlank()) runCatching { itunes(g, jpArtist ?: enName ?: "", titleOf) }
+            if (rest().isNotEmpty() && enName != null && !g.first().album.isNullOrBlank()) runCatching { itunes(g, enName, titleOf, byLength = true) }
             // 4. その歌手の、長さがほぼ同じ録音（読みが近いもの）
             if (en != null && en.second.isNotEmpty()) for (t in rest()) runCatching { byDuration(t, en.second)?.let { titleOf[t] = it to "MusicBrainz"; guessed += t } }
             for (t in g) {
@@ -306,11 +385,11 @@ object OriginalNames {
         val album = g.first().album ?: return
         val q = "release:\"${album.replace("\"", "")}\"" + (listOfNotNull(enName, jpArtist).takeIf { it.isNotEmpty() }?.joinToString(" OR ", " AND (", ")") { "artist:\"${it.replace("\"", "")}\"" } ?: "")
         CoverArt.throttle("mb", 1100)
-        val r = CoverArt.json("https://musicbrainz.org/ws/2/release?query=${enc(q)}&limit=5&fmt=json")?.optJSONArray("releases") ?: return
+        val r = get("https://musicbrainz.org/ws/2/release?query=${enc(q)}&limit=5&fmt=json")?.optJSONArray("releases") ?: return
         for (i in 0 until minOf(r.length(), 3)) {
             val id = r.getJSONObject(i).optString("id")
             CoverArt.throttle("mb", 1100)
-            val rel = CoverArt.json("https://musicbrainz.org/ws/2/release/$id?inc=recordings&fmt=json") ?: continue
+            val rel = get("https://musicbrainz.org/ws/2/release/$id?inc=recordings&fmt=json") ?: continue
             val media = rel.optJSONArray("media") ?: continue
             var hits = 0
             for (m in 0 until media.length()) {
@@ -333,25 +412,35 @@ object OriginalNames {
         }
     }
 
-    private fun itunes(g: List<Track>, artist: String, titleOf: HashMap<Track, Pair<String, String>>) {
+    /**
+     * iTunes：日本のストアで同じアルバムを探し、アメリカのストアの曲名を使う。byLength なら英語名の歌手のアルバムのうち、
+     * 曲数が同じで曲の長さが（曲番号ごとに）ほぼ合うもの（日本盤と同じ曲順の海外盤）。
+     */
+    private fun itunes(g: List<Track>, artist: String, titleOf: HashMap<Track, Pair<String, String>>, byLength: Boolean = false) {
         val album = g.first().album ?: return
         CoverArt.throttle("apple", 3000)
-        val r = CoverArt.json("https://itunes.apple.com/search?term=${enc("$artist $album".trim())}&entity=album&limit=10&country=JP")?.optJSONArray("results") ?: return
-        for (i in 0 until minOf(r.length(), 4)) {
+        val term = if (byLength) artist else "$artist $album".trim()
+        val r = get("https://itunes.apple.com/search?term=${enc(term)}&entity=album&limit=${if (byLength) 50 else 10}&country=JP")?.optJSONArray("results") ?: return
+        val n = g.maxOf { it.trackNo }.coerceAtLeast(g.size)
+        var looked = 0
+        for (i in 0 until r.length()) {
             val a = r.getJSONObject(i)
-            if (!CoverMatch.variants(a.optString("collectionName")).any { it in CoverMatch.variants(album) }) continue
+            if (byLength) { if (a.optInt("trackCount") != n || looked++ >= 6) continue }
+            else if (i >= 4 || !CoverMatch.variants(a.optString("collectionName")).any { it in CoverMatch.variants(album) }) continue
             CoverArt.throttle("apple", 3000)
-            val songs = CoverArt.json("https://itunes.apple.com/lookup?id=${a.optLong("collectionId")}&entity=song&country=US")?.optJSONArray("results") ?: continue
-            var hits = 0
+            val songs = get("https://itunes.apple.com/lookup?id=${a.optLong("collectionId")}&entity=song&country=US")?.optJSONArray("results") ?: continue
+            var hits = 0; val found = HashMap<Track, Pair<String, String>>()
             for (k in 0 until songs.length()) {
                 val s = songs.getJSONObject(k)
                 if (s.optString("wrapperType") != "track") continue
                 val name = s.optString("trackName"); if (!latin(name)) continue
                 val pos = s.optInt("trackNumber"); val disc = s.optInt("discNumber", 1); val len = s.optLong("trackTimeMillis") / 1000.0
                 val t = g.firstOrNull { x -> x !in titleOf && x.trackNo == pos && (x.discNo == 0 || x.discNo == disc) && (len <= 0 || kotlin.math.abs(secs(x) - len) <= 4) } ?: continue
-                titleOf[t] = name.replace(Regex("\\s*[(\\[](\\d{4} )?Remaster(ed)?( \\d{4})?( Version)?[)\\]]", RegexOption.IGNORE_CASE), "") to "iTunes"; hits++
+                if (byLength && t.trackNo != pos) continue
+                found[t] = name.replace(Regex("\\s*[(\\[](\\d{4} )?Remaster(ed)?( \\d{4})?( Version)?[)\\]]", RegexOption.IGNORE_CASE), "") to "iTunes"; hits++
             }
-            if (hits > 0) return
+            // 長さで探したときは、曲の 6 割以上が合う盤だけ（たまたま合った別の盤を使わない）
+            if (hits > 0 && (!byLength || hits * 10 >= g.size * 6)) { titleOf.putAll(found); return }
         }
     }
 
@@ -360,7 +449,7 @@ object OriginalNames {
         val ms = t.durationMs; if (ms <= 0) return null
         val q = "arid:$arid AND dur:[${ms - 3000} TO ${ms + 3000}]"
         CoverArt.throttle("mb", 1100)
-        val arr = CoverArt.json("https://musicbrainz.org/ws/2/recording?query=${enc(q)}&limit=40&fmt=json")?.optJSONArray("recordings") ?: return null
+        val arr = get("https://musicbrainz.org/ws/2/recording?query=${enc(q)}&limit=40&fmt=json")?.optJSONArray("recordings") ?: return null
         val names = (0 until arr.length()).map { arr.getJSONObject(it).optString("title") }.filter { latin(it) }.distinct()
         val jpTitle = t.title ?: return null
         val best = names.maxByOrNull { soundLike(jpTitle, it) } ?: return null
@@ -385,6 +474,7 @@ fun OriginalNamesScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> 
     var done by remember { mutableStateOf(0) }
     var total by remember { mutableStateOf(0) }
     var searching by remember { mutableStateOf(true) }
+    var problem by remember { mutableStateOf("") }
     val rows = remember { mutableStateListOf<OriginalItem>() }
     var albumArtistToo by remember { mutableStateOf(true) }
     var keepRule by remember { mutableStateOf(true) }
@@ -394,20 +484,25 @@ fun OriginalNamesScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> 
     }
     LaunchedEffect(Unit) {
         val rules = NameRules.load(ctx)
-        val list = withContext(Dispatchers.IO) { runCatching { OriginalNames.lookup(tracks, rules) { d, t -> done = d; total = t } }.getOrDefault(emptyList()) }
+        val res = withContext(Dispatchers.IO) { runCatching { OriginalNames.lookup(tracks, rules) { d, t -> done = d; total = t } } }
+        val list = res.getOrDefault(emptyList())
+        problem = (listOfNotNull(res.exceptionOrNull()?.let { it.javaClass.simpleName + ": " + (it.message ?: "") }) + OriginalNames.problems).take(4).joinToString("\n")
         rows.clear(); rows.addAll(list.map { OriginalItem(it) }); searching = false
     }
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav)
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("English names and original titles", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("For Western artists registered in Japanese: artist names come from MusicBrainz; original titles from the title itself, MusicBrainz and iTunes. Items marked “check” were guessed from the song length and how the title sounds.",
+            Text("For Western artists registered in Japanese: artist names come from MusicBrainz, Wikipedia and Wikidata; original titles from the title itself, Wikipedia, Wikidata, MusicBrainz and iTunes. Items marked “check” were guessed from the song length and how the title sounds.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (searching) {
                 Text(if (total > 0) I18n.f("Looking up… {0} / {1}", done, total) else tr("Looking up…"), style = MaterialTheme.typography.bodySmall)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             } else if (rows.isEmpty()) Text("Nothing to change: no Japanese names of Western artists were found, or no English names were found for them.",
                 style = MaterialTheme.typography.bodyMedium)
+            // 通信がうまくいかなかったとき（原因が分かるように）
+            if (!searching && problem.isNotEmpty()) androidx.compose.material3.Text(tr("Couldn’t reach:") + "\n" + problem,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         HorizontalDivider(Modifier.padding(top = 8.dp))
         LazyColumn(Modifier.weight(1f)) {

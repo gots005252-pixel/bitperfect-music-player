@@ -255,6 +255,9 @@ fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
  * アプリの中のブラウザ（Google などを開く）。曲目が載ったページを開き、曲目の部分を長押しで選んで（選ばなければページ全体）
  * 「このページから読み取る」を押すと、番号付きの行を曲名として読み取る。
  */
+/** ページの文字（見えない・畳まれた部分も含む。段落・改行ごとに行を分ける）。 */
+private const val PAGE_TEXT_JS = "(function(){var out=[];var B=/^(P|DIV|LI|TR|H1|H2|H3|H4|H5|H6|UL|OL|TABLE|SECTION|ARTICLE|DT|DD|BR)$/;function w(n){if(n.nodeType===3){out.push(n.nodeValue);return;}if(n.nodeType!==1)return;var t=n.tagName;if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT'||t==='SVG')return;if(t==='BR'){out.push('\\n');return;}var b=B.test(t);if(b)out.push('\\n');for(var c=n.firstChild;c;c=c.nextSibling)w(c);if(b)out.push('\\n');}if(document.body)w(document.body);return out.join('').replace(/[ \\t\\u00a0]+/g,' ').replace(/\\n\\s*\\n+/g,'\\n');})()"
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun ScanBrowser(trackCount: Int) {
@@ -267,7 +270,8 @@ fun ScanBrowser(trackCount: Int) {
         val w = web ?: return@LaunchedEffect
         while (true) {
             kotlinx.coroutines.delay(1500)
-            w.evaluateJavascript("(function(){return document.body?document.body.innerText:'';})()") { js ->
+            // 畳まれた「説明」などの見えない部分も含めて読む（行の区切りは段落・改行から）
+            w.evaluateJavascript(PAGE_TEXT_JS) { js ->
                 val text = runCatching { org.json.JSONArray("[$js]").getString(0) }.getOrDefault("")
                 val p = TextScan.parseText(text, trackCount)
                 if (p.titles.size >= (trackCount + 1) / 2) { auto = p.titles; autoText = text } else auto = emptyMap()
@@ -285,7 +289,13 @@ fun ScanBrowser(trackCount: Int) {
                 WebView(c).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    webViewClient = WebViewClient()
+                    webViewClient = object : WebViewClient() {
+                        // Amazon などがアプリを開こうとする（intent:// など）ときは、このブラウザのまま読む
+                        override fun shouldOverrideUrlLoading(view: WebView, req: android.webkit.WebResourceRequest): Boolean {
+                            val sc = req.url.scheme ?: return true
+                            return sc != "http" && sc != "https"
+                        }
+                    }
                     loadUrl(url)
                     web = this
                 }
@@ -300,10 +310,14 @@ fun ScanBrowser(trackCount: Int) {
                 }) { FitText(I18n.f("Use these ({0})", auto.size), translate = false) }
                 else OutlinedButton(onClick = {
                     // 選んだ部分があればそれを、無ければページ全体の文字を読む
-                    web?.evaluateJavascript("(function(){var s=window.getSelection().toString();return s&&s.length>5?s:document.body.innerText;})()") { js ->
+                    web?.evaluateJavascript("(function(){var s=window.getSelection().toString();return s&&s.length>5?s:null;})()") { sel ->
+                      val picked = runCatching { org.json.JSONArray("[$sel]").optString(0, "") }.getOrDefault("").takeIf { it.isNotBlank() && it != "null" }
+                      if (picked != null) { ScanJob.browsing = null; ScanJob.readText(picked, trackCount) }
+                      else web?.evaluateJavascript(PAGE_TEXT_JS) { js ->
                         val text = runCatching { org.json.JSONArray("[$js]").getString(0) }.getOrDefault("")
                         ScanJob.browsing = null
                         ScanJob.readText(text, trackCount)
+                      }
                     }
                 }) { FitText("Read this page") }
             }

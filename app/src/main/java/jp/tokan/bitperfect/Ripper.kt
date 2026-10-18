@@ -270,6 +270,10 @@ object Ripper {
         job = scope.launch {
             _state.update { it.copy(phase = RipState.Phase.RIPPING, results = emptyMap(), perTrack = emptyMap(), progress = 0f, message = null, saved = 0, trackPos = 0, trackCount = tracks.size, etaSec = -1) }
             RipService.start(app) // 画面を消しても・別のアプリに切り替えても止めない
+            // 常駐サービスとは別に、取り込みそのものでも CPU を起こしておく（サービスの開始が遅れた・断られたときの備え）
+            val wl = (app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "TokanPlayer:rip").apply { setReferenceCounted(false); acquire(8 * 60 * 60 * 1000L) }
+            kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { runCatching { wl.release() } }
             RipService.askOnce(app) // スタンバイ中に止められないよう、電池の最適化の対象外にするか 1 回だけ尋ねる
             appCtx = app; active = dr
             if (quiet) dr.setSpeed(8 * 176) else dr.setSpeed(0xFFFF) // 8 倍速 ＝ 静か

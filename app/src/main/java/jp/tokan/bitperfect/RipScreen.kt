@@ -94,6 +94,15 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
+    // コピーした文字は、画面に入力の焦点が戻ってからでないと読めない（Android 10 以降）。焦点が戻ったときにも確かめる
+    val rootView = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(rootView, trackNumbers.size) {
+        val l = android.view.ViewTreeObserver.OnWindowFocusChangeListener { has ->
+            if (has && Ripper.state.value.phase == RipState.Phase.READY) rootView.postDelayed({ ScanJob.checkClipboard(ctx, trackNumbers.size) }, 300)
+        }
+        rootView.viewTreeObserver.addOnWindowFocusChangeListener(l)
+        onDispose { runCatching { rootView.viewTreeObserver.removeOnWindowFocusChangeListener(l) } }
+    }
     // 「共有」・コピーで受け取った文字：曲目を読む（ページのアドレスだけならアプリ内のブラウザで開く）
     LaunchedEffect(ScanJob.shared, s.phase) {
         val t = ScanJob.shared ?: return@LaunchedEffect

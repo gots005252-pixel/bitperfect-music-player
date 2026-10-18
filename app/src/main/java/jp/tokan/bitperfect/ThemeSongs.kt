@@ -83,7 +83,7 @@ object ThemeSongs {
 
     data class Hit(val key: String, val type: String, val work: String)
 
-    private fun artistFile(ctx: Context) = File(ctx.filesDir, "theme_songs_artists.json")
+    private fun artistFile(ctx: Context) = File(ctx.filesDir, "theme_songs_artists2.json")
     @Volatile private var building: Thread? = null
     @Volatile private var progress = ""
     private val cache = HashMap<String, Pair<Long, List<Hit>>>()
@@ -220,7 +220,7 @@ object ThemeSongs {
             val key = CoverMatch.variants(song).firstOrNull { it in mine } ?: continue
             val text = p.optJSONArray("revisions")?.optJSONObject(0)?.optJSONObject("slots")?.optJSONObject("main")?.optString("content").orEmpty().take(12000)
             val found = LinkedHashMap<String, String>()
-            textTypes(text).forEach { (t, w) -> if (found[t].isNullOrEmpty()) found[t] = w }
+            textTypes(text, song).forEach { (t, w) -> if (found[t].isNullOrEmpty()) found[t] = w }
             val cats = p.optJSONArray("categories")
             if (cats != null) for (k in 0 until cats.length()) {
                 val c = cats.getJSONObject(k).optString("title")
@@ -235,7 +235,7 @@ object ThemeSongs {
     private val themeWord = Regex("(主題歌|テーマソング|テーマ曲|オープニングテーマ|エンディングテーマ|オープニング曲|エンディング曲|(?i:theme song|opening theme|ending theme|theme tune|title song))")
 
     /** 記事の文章から「（作品の種類）『作品名』主題歌」を読み取る。 */
-    internal fun textTypes(raw: String): List<Pair<String, String>> {
+    internal fun textTypes(raw: String, song: String = ""): List<Pair<String, String>> {
         val text = raw.replace(Regex("(?s)<ref[^>/]*/>|<ref[^>]*>.*?</ref>|<!--.*?-->"), "")
             .replace(Regex("\\[\\[(?:[^\\]|]*\\|)?([^\\]]*)\\]\\]"), "$1").replace("'''", "").replace("''", "")
             .replace(Regex("<br\\s*/?>"), "\n")
@@ -247,6 +247,11 @@ object ThemeSongs {
             val e0 = Regex("[。\\n]|\\. ").find(text, m.range.last + 1)?.range?.first ?: text.length
             val after = text.substring(m.range.last + 1, minOf(e0, m.range.last + 1 + 90))
             if (Regex("挿入歌|(?i)insert song").containsMatchIn(before.takeLast(6))) continue
+            // 同じ文に「」で別の曲名（カップリング曲など）だけが書かれていれば、その曲のこと
+            if (song.isNotEmpty()) {
+                val names = Regex("「([^」]{1,100})」").findAll(before + after).map { it.groupValues[1] }.toList()
+                if (names.isNotEmpty() && names.none { sameTitle(it, song) }) continue
+            }
             val type = kind(before, last = true) ?: kind(after, last = false) ?: continue
             val work = Regex("『([^』]{1,60})』").findAll(before).lastOrNull()?.groupValues?.get(1)
                 ?: Regex("『([^』]{1,60})』").find(after)?.groupValues?.get(1) ?: ""
@@ -311,7 +316,7 @@ object ThemeSongs {
     // 手持ちの曲ごとに「曲名・アーティスト・主題歌」を全部含む記事を検索し、
     // 見つかった記事の分類（「2016年のテレビドラマ」「日本のアニメ映画」など）から種類と作品名を決める。
 
-    private fun trackFile(ctx: Context) = File(ctx.filesDir, "theme_songs_tracks2.json")
+    private fun trackFile(ctx: Context) = File(ctx.filesDir, "theme_songs_tracks3.json")
     private val tcache = HashMap<String, Array<String>>() // キー → [調べた時刻, 種類, 作品名]（種類が空＝主題歌ではない）
     private var tcacheLoaded = false
     @Volatile private var searched = 0
@@ -421,7 +426,7 @@ object ThemeSongs {
                 for (p in ps.take(3)) {
                     val w = workInfo(p, cats[p].orEmpty()) ?: continue
                     val text = texts[p] ?: continue
-                    hit = if (w.song) textTypes(text.take(15000)).firstOrNull()
+                    hit = if (w.song) (if (sameTitle(w.name, title)) textTypes(text.take(15000), title).firstOrNull() else null)
                         else songContext(text, title, a)?.let { ty -> ty.ifEmpty { w.types.singleOrNull() }?.let { it to w.name } }
                     if (hit != null) break
                 }
@@ -463,19 +468,42 @@ object ThemeSongs {
      * 書かれていなければ（挿入歌などを含む）null。書かれていれば作品の種類（その行の言葉 → 見出し「テレビドラマ」「テレビアニメ」「映画」などの順で探す）、
      * 種類が分からなければ空文字。
      */
+    /**
+     * 曲名が同じか（冗長に比べる）：全角半角・大文字小文字・記号・ひらがな／カタカナの違い、
+     * 「(TV size)」「- Remaster」などの付け足し、括弧の有無を無視する。短い曲名（2 文字以下）は完全に同じときだけ。
+     */
+    internal fun sameTitle(a: String, b: String): Boolean {
+        val na = CoverMatch.norm(a); val nb = CoverMatch.norm(b)
+        if (na.isEmpty() || nb.isEmpty()) return false
+        if (na == nb) return true
+        if (minOf(na.length, nb.length) <= 2) return false
+        return CoverMatch.variants(a).any { it.length >= 3 && it in CoverMatch.variants(b) }
+    }
+
+    /** アーティストの名前が文中にあるか（「The」の有無・記号・かな・「〜 feat. 〜」の主な名前などの違いを無視）。 */
+    internal fun artistIn(text: String, artist: String): Boolean {
+        val t = CoverMatch.norm(text)
+        val vs = (CoverMatch.artistVariants(artist) + CoverMatch.artistVariants(primaryArtist(artist))).map { CoverMatch.norm(it) }.filter { it.length >= 2 }
+        return vs.any { t.contains(it) }
+    }
+
+    private val quoted = Regex("[「『\"“]([^」』\"”]{1,100})[」』\"”]")
+
     internal fun songContext(raw: String, title: String, artist: String): String? {
         val lines = cleanWiki(raw).split('\n')
-        val tn = CoverMatch.norm(title); val an = CoverMatch.norm(artist)
+        val tn = CoverMatch.norm(title)
         if (tn.isEmpty()) return null
         val heads = sortedMapOf<Int, String>()
         for ((i, line) in lines.withIndex()) {
             val h = Regex("^(=+)\\s*(.*?)\\s*=+$").find(line.trim())
             if (h != null) { val lv = h.groupValues[1].length; heads.keys.filter { it >= lv }.toList().forEach { heads.remove(it) }; heads[lv] = h.groupValues[2]; continue }
-            if (!CoverMatch.norm(line).contains(tn)) continue
+            // 曲名は「」『』などで囲まれた名前として、まるごと同じものだけ（別の曲名の一部に含まれるだけのものは除く）
+            val q = quoted.findAll(line).firstOrNull { sameTitle(it.groupValues[1], title) } ?: continue
             val prev = lines.subList(maxOf(0, i - 2), i).filter { !it.trim().startsWith("=") }.joinToString(" ")
-            val next = lines.subList(minOf(lines.size, i + 1), minOf(lines.size, i + 4)).joinToString(" ")
-            if (an.isNotEmpty() && !CoverMatch.norm("$prev $line $next").contains(an)) continue
-            val idx = line.lowercase().indexOf(title.lowercase()).let { if (it < 0) line.length else it }
+            val next = lines.subList(minOf(lines.size, i + 1), minOf(lines.size, i + 4)).takeWhile { !it.trim().startsWith("=") }.joinToString(" ")
+            // アーティストも同じ曲の記述（同じ行・すぐ前後の行）にあること：曲名とアーティストの組で確かめる
+            if (artist.isNotBlank() && !artistIn("$prev $line $next", artist)) continue
+            val idx = q.range.first
             val near = (prev + " " + line.substring(0, idx)).takeLast(120)
             val tm = themeWord.findAll(near).lastOrNull() ?: continue
             // 主題歌の言葉より後（曲名に近い所）に挿入歌などの言葉があれば挿入歌

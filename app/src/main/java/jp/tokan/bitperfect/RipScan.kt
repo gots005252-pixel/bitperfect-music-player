@@ -72,7 +72,7 @@ object ScanJob {
     var shared by mutableStateOf<String?>(null)   // ほかのアプリ（Amazon・ブラウザなど）から「共有」で受け取った文字・ページ
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    fun reset() { titles = emptyMap(); others = emptyList(); error = null; lastClip = null; meta = Meta() }
+    fun reset() { titles = emptyMap(); others = emptyList(); error = null; lastClip = null; meta = Meta(); runs = emptyList() }
 
     /** ジャケットのバーコード（JAN・UPC）を読む画面（Google Play 開発者サービス。カメラの許可は不要）→ 見つけた番号で探す。 */
     fun scanBarcode(ctx: Context) {
@@ -169,8 +169,28 @@ object ScanJob {
     fun cleanAlbum(s: String) = s.replace(Regex("\\s*[\\[［](CD|ＣＤ|Blu-spec CD2?|SHM-CD|限定盤?|Limited Edition)[\\]］]\\s*", RegexOption.IGNORE_CASE), " ")
         .replace(Regex("\\s*[(（]Amazon[^)）]*[)）]"), "").trim()
 
+    /** ページに複数枚ぶんの曲目があるとき（Disc 1・Disc 2 …）、その一覧と選んでいるもの。 */
+    var runs by mutableStateOf<List<TextScan.Run>>(emptyList())
+    var runIndex by mutableStateOf(0)
+    private var runTracks = 0
+
+    /** 別の枚（Disc）の曲目に切り替える。 */
+    fun useRun(k: Int) {
+        val r = runs.getOrNull(k) ?: return
+        runIndex = k
+        titles = r.titles.filterKeys { it <= runTracks }
+    }
+
     fun readText(text: String, trackCount: Int) {
         metaFromText(text).let { if (it.album.isNotEmpty() && meta.album.isEmpty()) meta = it }
+        val rs = TextScan.runs(text).filter { it.titles.size >= 3 }
+        runTracks = trackCount
+        if (rs.size > 1) {
+            // 複数枚組：曲数が同じ枚を選んでおき、ほかの枚にも切り替えられるようにする
+            runs = rs; useRun(TextScan.pickRun(rs, trackCount)); error = null; show = true
+            return
+        }
+        runs = emptyList()
         val p = TextScan.parseText(text, trackCount)
         merge(TextScan.Parsed(p.titles, emptyList()))
         if (p.titles.isEmpty()) error = tr("No numbered track list was found on this page. Select the track list and try again.") else error = null
@@ -245,6 +265,7 @@ fun ScanButton(l: ScanLaunchers, query: String) {
 }
 
 /** 読み取った結果の確認（曲名に入れる・アルバム名やアーティスト名に入れる）。 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
     if (!ScanJob.show) return
@@ -256,6 +277,20 @@ fun ScanDialog(l: ScanLaunchers, trackNumbers: List<Int>) {
         text = {
             LazyColumn(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ScanJob.found?.let { f -> item { Text(f, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) } }
+                // 複数枚組：どの枚（Disc）の曲目を使うか
+                if (ScanJob.runs.size > 1) item {
+                    Column(Modifier.padding(bottom = 6.dp)) {
+                        Text(I18n.f("This disc has {0} tracks. Choose which disc's list to use:", trackNumbers.size), style = MaterialTheme.typography.bodySmall)
+                        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ScanJob.runs.forEachIndexed { k, r ->
+                                val label = (r.label.ifEmpty { I18n.f("List {0}", k + 1) }.let { if (it.startsWith("Disc ")) I18n.f("Disc {0}", it.removePrefix("Disc ")) else it }) +
+                                    " · " + countLabel(r.titles.size, "song")
+                                androidx.compose.material3.FilterChip(selected = k == ScanJob.runIndex, onClick = { ScanJob.useRun(k) },
+                                    label = { androidx.compose.material3.Text(label, maxLines = 1) })
+                            }
+                        }
+                    }
+                }
                 // アルバム名・アーティスト・年（ページから分かったもの）
                 val m = ScanJob.meta
                 if (m.album.isNotEmpty() || m.artist.isNotEmpty()) item {

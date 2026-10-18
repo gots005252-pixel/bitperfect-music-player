@@ -75,7 +75,64 @@ object TextScan {
     /**
      * ページの文字（ブラウザ）から曲名：番号付きの行。番号が無い一覧（「曲名  3:45」が並ぶ形）なら、その順に 1 曲目から。
      */
+    /** 番号が順に続くまとまり 1 つ（複数枚組なら 1 枚ぶん）。label は「Disc 2」などの見出し（無ければ空）。 */
+    data class Run(val label: String, val titles: Map<Int, String>)
+
+    private val discHead = Regex("(?i)(?:disc|disk|cd|ディスク|ﾃﾞｨｽｸ)\\s*[:：.\\-]?\\s*(\\d{1,2})")
+
+    /**
+     * ページの中の「番号が順に続くまとまり」をすべて（複数枚組の Disc 1・Disc 2 … を別々に）。
+     * 2 枚目が「1.」から始まる場合も、「21.」のように続き番号の場合も 1 曲目からに振り直す。3 曲以上のものだけ。
+     */
+    fun runs(text: String): List<Run> {
+        val norm = text.split('\n').map { Normalizer.normalize(it, Normalizer.Form.NFKC).replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() }
+        val out = ArrayList<Run>()
+        var label = ""
+        var i = 0
+        while (i < norm.size) {
+            val m = numbered.find(norm[i])
+            if (m == null) {
+                // 「Disc 2」「ディスク：2」などの見出し（短い行だけ）
+                if (norm[i].length <= 24) discHead.find(norm[i])?.let { label = "Disc " + it.groupValues[1].toInt() }
+                i++; continue
+            }
+            val start = m.groupValues[1].toInt()
+            val cur = ArrayList<String>()
+            var j = i; var gap = 0
+            while (j < norm.size && cur.size < 99) {
+                val mj = numbered.find(norm[j])
+                if (mj != null && mj.groupValues[1].toInt() == start + cur.size) {
+                    val t = clean(mj.groupValues[2])
+                    if (!t.any { it.isLetter() }) break
+                    cur += t; gap = 0
+                } else if (mj != null && mj.groupValues[1].toInt() == 1 && cur.isNotEmpty()) break // 次の枚の 1 曲目
+                else if (mj == null && norm[j].length <= 24 && discHead.containsMatchIn(norm[j])) break // 次の枚の見出し
+                else if (++gap > 2) break
+                j++
+            }
+            if (cur.size >= 3) {
+                val r = Run(label, cur.mapIndexed { k, t -> (k + 1) to t }.toMap())
+                if (out.none { it.titles == r.titles }) out += r
+                label = ""
+            }
+            i = if (cur.size < 3) i + 1 else j
+        }
+        return out
+    }
+
+    /** 曲数がこのディスクと同じまとまりを優先して選ぶ（無ければ曲数の近い・多い方）。 */
+    fun pickRun(runs: List<Run>, trackCount: Int): Int {
+        if (runs.isEmpty()) return -1
+        val exact = runs.indexOfFirst { it.titles.size == trackCount }
+        if (exact >= 0) return exact
+        return runs.indices.minByOrNull { k -> val n = runs[k].titles.size; if (n >= trackCount) n - trackCount else (trackCount - n) * 2 } ?: 0
+    }
+
     fun parseText(text: String, trackCount: Int): Parsed {
+        // 複数枚組（Disc 1・Disc 2 …）：曲数が同じ枚を選ぶ
+        val rs = runs(text)
+        val k = pickRun(rs, trackCount)
+        if (k >= 0 && rs[k].titles.size >= (trackCount + 1) / 2) return Parsed(rs[k].titles.filterKeys { it <= trackCount }, emptyList())
         val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.map { Line(it, 0, 0, 0) }
         // ページには番号付きの行がほかにもある（ランキング・レビューなど）ので、「1. 2. 3. …」と順に続くまとまりのうち
         // いちばん長いものを曲目とする（Amazon の「説明」「曲目リスト」など）

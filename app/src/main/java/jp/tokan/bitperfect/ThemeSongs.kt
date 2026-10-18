@@ -278,7 +278,7 @@ object ThemeSongs {
     }
 
     private var lastCall = 0L
-    private fun api(lang: String, params: String): org.json.JSONObject? {
+    internal fun api(lang: String, params: String): org.json.JSONObject? {
         synchronized(this) { val w = lastCall + 100 - System.currentTimeMillis(); if (w > 0) Thread.sleep(w); lastCall = System.currentTimeMillis() }
         val url = "https://$lang.wikipedia.org/w/api.php?format=json&formatversion=2&maxlag=5&$params"
         Lan.require(url)

@@ -147,6 +147,9 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     val artistsState = rememberLazyListState()
     val playlistsState = rememberLazyListState()
     var newPlaylist by remember { mutableStateOf(false) }
+    var themeDialog by remember { mutableStateOf(false) }
+    val themeCtx = androidx.compose.ui.platform.LocalContext.current
+    val themes = remember(ThemeLists.version) { ThemeLists.list(themeCtx) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // 曲名・アーティスト名の索引：横並びタブ＝文字の種類、縦並びタブ＝文字の順に 5〜9 区切り
     var songScript by rememberSaveable { mutableStateOf("") }   // "" = 先頭の文字の種類
@@ -217,6 +220,13 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 }
                 // 自動のプレイリスト（編集・CD 書き込みはできない）
                 item { Text("Automatic", Modifier.padding(start = 20.dp, top = 12.dp, bottom = 2.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
+                // 好きなテーマで作る（作ったテーマは下に並び、次からすぐ開ける）
+                item {
+                    ListRow(lead = { IconBox(Icons.Search, accent = true) }, title = "Make one from a theme…", sub = "e.g. rain, drive, love, 80s Western, jazz, an artist") { themeDialog = true }
+                }
+                items(themes, key = { "theme:$it" }) { th ->
+                    ListRow(lead = { IconBox(Icons.Playlist, accent = true) }, title = th, sub = tr("Theme playlist")) { nav.go(Route.SmartR("theme:$th")) }
+                }
                 items(SmartLists.kinds, key = { "smart:$it" }) { k ->
                     ListRow(lead = { IconBox(when (k) { "ranking" -> Icons.Queue; "shuffle" -> Icons.Shuffle; "recent" -> Icons.Album; "season" -> Icons.Globe; "news" -> Icons.Radio; "anime" -> Icons.Person; "drama" -> Icons.Disc; else -> Icons.Play }, accent = true) },
                         title = tr(SmartLists.title(k)), sub = tr(when (k) { "ranking" -> "By how often you play"; "shuffle" -> "Every song in random order"; "recent" -> "Newest release years first"; "season" -> "Matches today’s season and weather"; "news" -> "Matches today’s news"; "anime" -> "Opening/ending and theme songs of anime"; "drama" -> "Theme songs of TV dramas"; else -> "Theme songs of films" })) {
@@ -231,6 +241,10 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
         }
     }
     if (newPlaylist) NameDialog("New playlist", "", "Create", { vm.createPlaylist(it); newPlaylist = false }, { newPlaylist = false })
+    if (themeDialog) NameDialog("Theme for a playlist", "", "Make", { th ->
+        themeDialog = false
+        if (th.isNotBlank()) { ThemeLists.add(themeCtx, th.trim()); nav.go(Route.SmartR("theme:" + th.trim())) }
+    }, { themeDialog = false })
 }
 
 

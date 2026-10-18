@@ -27,6 +27,7 @@ object SmartLists {
         "shuffle" -> "All songs, shuffled"
         "recent" -> "Recently released"
         "season" -> "For the season & weather"
+        in themeKinds -> kind.removePrefix("theme:")
         else -> "Picks from the news"
     }
 
@@ -35,7 +36,12 @@ object SmartLists {
     /** 一覧を作る（通信することがあるので UI スレッド外で呼ぶ）。 */
     // ------------------------------------------------ 保存（次に開いたときすぐ出す）
 
-    private fun file(ctx: Context, kind: String) = java.io.File(java.io.File(ctx.filesDir, "smart").apply { mkdirs() }, "$kind.json")
+    /** 好きなテーマのプレイリスト（「theme:雨」など）。 */
+    private object ThemeKinds { operator fun contains(k: String) = k.startsWith("theme:") }
+    private val themeKinds = ThemeKinds
+
+    private fun file(ctx: Context, kind: String) = java.io.File(java.io.File(ctx.filesDir, "smart").apply { mkdirs() },
+        if (kind.startsWith("theme:")) "theme_" + Integer.toHexString(kind.hashCode()) + ".json" else "$kind.json")
 
     /** ライブラリの「形」（曲の追加・削除で変わる）。 */
     fun signature(all: List<Track>): Long = all.fold(all.size.toLong()) { a, t -> a + t.uri.toString().hashCode() * 31L + t.durationMs }
@@ -118,6 +124,7 @@ object SmartLists {
             Result(l, tr("By release year (newest first)"))
         }
         "season" -> season(ctx, all)
+        in themeKinds -> ThemeLists.build(ctx, kind.removePrefix("theme:"), all)
         else -> news(ctx, all)
     }
 
@@ -151,7 +158,7 @@ object SmartLists {
     }
 
     /** 曲名（重め）・アルバム名・ジャンルに言葉がいくつ当たるか。日本語 1 文字の言葉は当たりやすいので軽く数える。 */
-    private fun hit(t: Track, keys: List<String>): Int {
+    internal fun hit(t: Track, keys: List<String>): Int {
         val title = (t.title ?: "").lowercase(); val album = (t.album ?: "").lowercase(); val genre = (t.genre ?: "").lowercase()
         return keys.distinct().sumOf { k0 ->
             val k = k0.lowercase(); val w = if (k.length == 1 && k[0].code >= 0x2E80) 1 else 2
@@ -160,7 +167,7 @@ object SmartLists {
     }
 
     /** 洋楽か（曲名とアーティスト名に日本語の文字が無い）。 */
-    private fun western(t: Track): Boolean = (t.displayTitle + " " + t.displayArtist).none { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' || it in '\uFF66'..'\uFF9F' }
+    internal fun western(t: Track): Boolean = (t.displayTitle + " " + t.displayArtist).none { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' || it in '\uFF66'..'\uFF9F' }
 
     /** ジャンルからの「勢い」0〜1（分からなければ 0.5）。 */
     private val energyOf = listOf("ambient" to .1, "new age" to .15, "classical" to .2, "piano" to .2, "soundtrack" to .35, "jazz" to .35, "bossa" to .35,
@@ -183,7 +190,7 @@ object SmartLists {
         return java.util.Random((c.get(Calendar.YEAR) * 1000L + c.get(Calendar.DAY_OF_YEAR)) * 31 + kind.hashCode())
     }
 
-    private fun djSequence(scored: Map<Track, Double>, all: List<Track>, fill: (Track) -> Boolean, size: Int = 50, rng: java.util.Random = java.util.Random()): List<Track> {
+    internal fun djSequence(scored: Map<Track, Double>, all: List<Track>, fill: (Track) -> Boolean, size: Int = 50, rng: java.util.Random = java.util.Random()): List<Track> {
         if (all.isEmpty()) return emptyList()
         val westRatio = all.count(::western).toDouble() / all.size
         val wantWest = if (westRatio in 0.05..0.95) (size * westRatio.coerceIn(0.2, 0.8)).toInt() else if (westRatio > 0.95) size else 0

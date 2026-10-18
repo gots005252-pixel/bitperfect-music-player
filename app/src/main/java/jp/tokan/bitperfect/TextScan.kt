@@ -51,6 +51,10 @@ object TextScan {
      */
     fun parseText(text: String, trackCount: Int): Parsed {
         val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.map { Line(it, 0, 0, 0) }
+        // ページには番号付きの行がほかにもある（ランキング・レビューなど）ので、「1. 2. 3. …」と順に続くまとまりのうち
+        // いちばん長いものを曲目とする（Amazon の「説明」「曲目リスト」など）
+        val run = bestRun(lines, trackCount)
+        if (run.size >= (trackCount + 1) / 2) return Parsed(run, emptyList())
         val p = parse(lines, trackCount)
         if (p.titles.size >= (trackCount + 1) / 2) return p
         // 番号の無い一覧：曲の長さが後ろに付いた行が、曲数ぶん続いているところ
@@ -61,6 +65,31 @@ object TextScan {
             if (run.size >= trackCount) return Parsed(run.take(trackCount).mapIndexed { i, l -> (i + 1) to clean(timed.find(l)!!.groupValues[1]) }.toMap(), emptyList())
         }
         return p
+    }
+
+    /** 番号が 1 から順に続く行のまとまり（間に番号の無い行が 2 行まであってもよい）のうち、いちばん長いもの。 */
+    internal fun bestRun(lines: List<Line>, trackCount: Int): Map<Int, String> {
+        val norm = lines.map { Normalizer.normalize(it.text, Normalizer.Form.NFKC).replace(Regex("\\s+"), " ").trim() }
+        var best: Map<Int, String> = emptyMap()
+        var i = 0
+        while (i < norm.size) {
+            val m = numbered.find(norm[i])
+            if (m == null || m.groupValues[1].toInt() != 1) { i++; continue }
+            val cur = LinkedHashMap<Int, String>()
+            var j = i; var gap = 0
+            while (j < norm.size && cur.size < trackCount) {
+                val mj = numbered.find(norm[j])
+                if (mj != null && mj.groupValues[1].toInt() == cur.size + 1) {
+                    val t = clean(mj.groupValues[2])
+                    if (!t.any { it.isLetter() }) break
+                    cur[cur.size + 1] = t; gap = 0
+                } else if (++gap > 2) break
+                j++
+            }
+            if (cur.size > best.size) best = cur
+            i = j.coerceAtLeast(i + 1)
+        }
+        return best
     }
 
     /** 曲番号の付いた行を曲名に、残りの行（大きい文字の順）をアルバム名・アーティスト名の候補に。 */

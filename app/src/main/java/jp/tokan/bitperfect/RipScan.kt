@@ -159,6 +159,10 @@ fun ScanButton(l: ScanLaunchers, query: String) {
             })
             DropdownMenuItem(text = { Text("Take a photo") }, onClick = { menu = false; l.takePhoto() })
             DropdownMenuItem(text = { Text("Choose a picture") }, onClick = { menu = false; l.pickImage() })
+            DropdownMenuItem(text = { Text("From Amazon") }, onClick = {
+                menu = false
+                ScanJob.browsing = "https://www.amazon.co.jp/s?i=popular&k=" + java.net.URLEncoder.encode("$query CD".trim(), "UTF-8")
+            })
             DropdownMenuItem(text = { Text("From a web page (Google)") }, onClick = {
                 menu = false
                 ScanJob.browsing = "https://www.google.com/search?q=" + java.net.URLEncoder.encode("$query 収録曲".trim(), "UTF-8")

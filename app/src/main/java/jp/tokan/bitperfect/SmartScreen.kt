@@ -64,8 +64,10 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
         res = r; updating = false
     }
     Column(Modifier.fillMaxSize()) {
-        DetailTop(nav, listOf("Refresh" to { reload++ }) +
-            (if (kind.startsWith("theme:")) listOf("Delete this theme" to { ThemeLists.remove(ctx, kind.removePrefix("theme:")); nav.back() }) else emptyList()))
+        val menu = ArrayList<Pair<String, () -> Unit>>()
+        menu += "Refresh" to { reload++ }
+        if (kind.startsWith("theme:")) menu += "Delete this theme" to { ThemeLists.remove(ctx, kind.removePrefix("theme:")); nav.back() }
+        DetailTop(nav, menu)
         Text(SmartLists.title(kind), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (updating && res != null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
         val r = res

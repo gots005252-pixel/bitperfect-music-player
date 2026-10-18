@@ -80,6 +80,7 @@ sealed interface Route {
     data class TagSelectR(val scope: String, val key: String, val title: String) : Route // タグを編集する曲を選ぶ（all / album / artist / playlist）
     data object TagEditR : Route      // 選んだ曲のタグ編集（対象は TagSession）
     data object ArtistUnifyR : Route  // アーティスト名の統一
+    data object OriginalNamesR : Route // 英語名・原題に直す（対象は TagSession）
     data object CoverR : Route        // ジャケット画像をネットから（対象は TagSession）
     data object CoverBatchR : Route   // 保存済みの曲にジャケット画像をまとめて付ける
     data class SmartR(val kind: String) : Route // 自動のプレイリスト（編集・CD 書き込み不可）

@@ -265,6 +265,9 @@ fun TagEditScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: (St
             // 複数曲：「アーティスト」を「アルバムアーティスト」にもコピー／ジャケット画像をネットから
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { TagSession.tracks = tracks; TagSession.coverItem = null; nav.go(Route.CoverR) }) { Text("Get cover art…") }
+                // 日本語で登録された欧米の歌手名・曲名を英語名・原題に
+                if (tracks.any { OriginalNames.japanese(it.title) || OriginalNames.japanese(it.artist) })
+                    TextButton(onClick = { TagSession.tracks = tracks; nav.go(Route.OriginalNamesR) }) { Text("English names / original titles…") }
                 TextButton(onClick = { values[Field.ALBUM_ARTIST] = values[Field.ARTIST].orEmpty(); if (Field.ALBUM_ARTIST !in dirty) dirty += Field.ALBUM_ARTIST },
                     enabled = values[Field.ARTIST].orEmpty().isNotBlank()) { Text("Use artist as album artist") }
             }

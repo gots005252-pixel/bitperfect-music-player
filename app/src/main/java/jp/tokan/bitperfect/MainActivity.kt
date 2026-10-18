@@ -249,6 +249,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                     }
                     Route.TagEditR -> TagEditScreen(lib, lvm, nav, pvm::notify)
                     Route.ArtistUnifyR -> ArtistUnifyScreen(lib, lvm, nav, pvm::notify)
+                    Route.OriginalNamesR -> OriginalNamesScreen(lvm, nav, pvm::notify)
                     Route.CoverR -> CoverScreen(lvm, nav, pvm::notify)
                     Route.CoverBatchR -> CoverBatchScreen(lib, lvm, nav, pvm::notify)
                     is Route.SmartR -> SmartListScreen(r.kind, lib, nav)

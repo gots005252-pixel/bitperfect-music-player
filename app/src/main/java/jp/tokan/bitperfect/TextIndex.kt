@@ -16,6 +16,22 @@ object TextIndex {
     private val kanaRowStart = "あかさたなはまやらわ"
     private val hangulInitials = listOf("ㄱ", "ㄱ", "ㄴ", "ㄷ", "ㄷ", "ㄹ", "ㅁ", "ㅂ", "ㅂ", "ㅅ", "ㅅ", "ㅇ", "ㅈ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ")
 
+    /**
+     * 並べ替えに使う形：先頭の記号（「(」「'」「“」「♪」「-」「#」など）を除き、見出し文字と同じ文字から始まるようにする。
+     * 例：「(I Can't Get No) Satisfaction」→「I Can't Get No) Satisfaction」（I の所に並ぶ）、「'Round Midnight」→ R、
+     * 「「いちご白書」をもう一度」→ い。記号だけの名前はそのまま。
+     */
+    fun sortKey(name: String): String {
+        val s = Normalizer.normalize(name.trim(), Normalizer.Form.NFKC)
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            if (Character.isLetterOrDigit(cp)) break
+            i += Character.charCount(cp)
+        }
+        return if (i >= s.length) s else s.substring(i)
+    }
+
     fun key(name: String): Key {
         val s = Normalizer.normalize(name.trim(), Normalizer.Form.NFKC)
         val cp = s.codePoints().filter { Character.isLetterOrDigit(it) }.findFirst().orElse(-1)

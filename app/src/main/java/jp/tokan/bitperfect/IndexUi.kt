@@ -52,7 +52,11 @@ class IndexedNames<T>(
             // 縦並びタブは常に文字の区切り（A–C、あ、亻–土 など）になり、アルバム一覧と同じ見出しになる
             val sel = selected.takeIf { it in scripts } ?: scripts.first()
             val cmp = TextIndex.comparator(sel)
-            val sorted = keyed.filter { it.second.script == sel }.sortedWith { a, b -> cmp.compare(name(a.first), name(b.first)) }
+            // 先頭の記号を除いた形で並べる（記号で始まる名前が見出し文字と違う所に並ぶと、索引で飛ぶ位置がずれるため）。
+            // 同じ形なら、記号の無い方を先に
+            val sorted = keyed.filter { it.second.script == sel }.map { Triple(it.first, it.second, TextIndex.sortKey(name(it.first))) }
+                .sortedWith { a, b -> cmp.compare(a.third, b.third).takeIf { it != 0 } ?: cmp.compare(name(a.first), name(b.first)) }
+                .map { it.first to it.second }
             return IndexedNames(
                 sorted.map { it.first }, scripts, sel,
                 TextIndex.sections(sel, sorted.map { it.second.letter }),

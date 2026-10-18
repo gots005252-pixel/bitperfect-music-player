@@ -234,6 +234,13 @@ object OriginalNames {
     }
 }
 
+/** 一覧の 1 行（選ぶか・直した曲名・歌手名を変えるか）。 */
+private class OriginalItem(val p: OriginalNames.Proposal) {
+    var on by mutableStateOf(p.sure)
+    var title by mutableStateOf(p.title ?: "")
+    var artistOn by mutableStateOf(p.artist != null)
+}
+
 /**
  * 英語名・原題に直す画面：選んだ曲を調べ、直す候補を一覧にする（チェックを外した曲・項目は変えない。曲名はその場で直せる）。
  */
@@ -244,8 +251,7 @@ fun OriginalNamesScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> 
     var done by remember { mutableStateOf(0) }
     var total by remember { mutableStateOf(0) }
     var searching by remember { mutableStateOf(true) }
-    class Item(val p: OriginalNames.Proposal) { var on by mutableStateOf(p.sure); var title by mutableStateOf(p.title ?: ""); var artistOn by mutableStateOf(p.artist != null) }
-    val rows = remember { mutableStateListOf<Item>() }
+    val rows = remember { mutableStateListOf<OriginalItem>() }
     var albumArtistToo by remember { mutableStateOf(true) }
     var keepRule by remember { mutableStateOf(true) }
     val saver = rememberTagSaver(lvm) { r ->
@@ -255,7 +261,7 @@ fun OriginalNamesScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> 
     LaunchedEffect(Unit) {
         val rules = NameRules.load(ctx)
         val list = withContext(Dispatchers.IO) { runCatching { OriginalNames.lookup(tracks, rules) { d, t -> done = d; total = t } }.getOrDefault(emptyList()) }
-        rows.clear(); rows.addAll(list.map { Item(it) }); searching = false
+        rows.clear(); rows.addAll(list.map { OriginalItem(it) }); searching = false
     }
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav)

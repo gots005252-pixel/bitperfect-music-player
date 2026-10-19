@@ -64,15 +64,21 @@ object SmartLists {
         val rs = o.optJSONObject("r"); val reasons = HashMap<String, String>()
         rs?.keys()?.forEach { k -> reasons[k] = rs.getString(k) }
         val counts = if (kind == "ranking") PlayHistory.counts(ctx) else emptyMap()
-        val stale = o.optLong("sig") != signature(all) || (daily(kind) && o.optInt("day") != today()) ||
+        // アプリを更新したら作り直す（選び方を直しても、前の版で作った一覧が残り続けないように）
+        val stale = o.optLong("sig") != signature(all) || o.optLong("app") != appVersion(ctx) || (daily(kind) && o.optInt("day") != today()) ||
             o.optLong("st") != stamp(ctx, kind) || kind == "ranking"
         Result(tracks, o.optString("n"), counts, reasons) to stale
     }.getOrNull()
 
+    private fun appVersion(ctx: Context): Long = runCatching {
+        val i = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        if (android.os.Build.VERSION.SDK_INT >= 28) i.longVersionCode else @Suppress("DEPRECATION") i.versionCode.toLong()
+    }.getOrDefault(0L)
+
     /** 作った一覧を保存する。 */
     fun save(ctx: Context, kind: String, all: List<Track>, r: Result) {
         if (r.tracks.isEmpty() && r.note.isEmpty()) return
-        val o = org.json.JSONObject().put("sig", signature(all)).put("day", today()).put("st", stamp(ctx, kind)).put("n", r.note)
+        val o = org.json.JSONObject().put("sig", signature(all)).put("app", appVersion(ctx)).put("day", today()).put("st", stamp(ctx, kind)).put("n", r.note)
             .put("u", org.json.JSONArray().apply { r.tracks.forEach { put(it.uri.toString()) } })
             .put("r", org.json.JSONObject().apply { r.reasons.forEach { (k, v) -> put(k, v) } })
         runCatching { file(ctx, kind).writeText(o.toString()) }
@@ -94,7 +100,7 @@ object SmartLists {
 
     fun build(ctx: Context, kind: String, all: List<Track>): Result =
         if (all.isEmpty()) Result(emptyList(), tr("The library is still loading. Try again in a moment."))
-        else try { PlaylistLog.record(ctx, kind, all) { buildInner(ctx, kind, all) } } catch (e: Throwable) {
+        else try { PlaylistLog.record(ctx, kind, all) { buildInner(ctx, kind, all) }.also { DiagLog.add("list", "built “${title(kind)}”: ${it.tracks.size} songs") } } catch (e: Throwable) {
             // 失敗の理由を表示する（空の一覧だけでは原因が分からないため）
             Result(emptyList(), tr("Couldn’t make this list:") + " " + e.javaClass.simpleName + ": " + (e.message ?: ""))
         }

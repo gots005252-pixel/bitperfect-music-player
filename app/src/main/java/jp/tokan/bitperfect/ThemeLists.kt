@@ -227,7 +227,13 @@ object ThemeLists {
             " · region: " + (if (q.west) "Western (non-Japanese)" else if (q.jp) "Japanese" else "any") +
             " · genres: " + q.genres.joinToString().ifEmpty { "—" })
         log("topic words: " + q.topics.joinToString().ifEmpty { "— (filters only)" } + if (q.dropped.isNotEmpty()) " · ignored: " + q.dropped.joinToString() else "")
-        if (q.west) log("note: English / American / British cannot be told apart from tags; all songs without Japanese titles or artist names count as Western")
+        if (q.west || q.jp) {
+            log("note: English / American / British cannot be told apart from tags; Western = not Japanese")
+            val by = all.groupBy { (if (SmartLists.western(it)) "Western" else "Japanese") + " by " + SmartLists.regionWhy(it) }.mapValues { it.value.size }
+            log("region judged: " + by.entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" })
+            all.filter { !SmartLists.western(it) && SmartLists.regionWhy(it) in setOf("artist's other songs", "album") }.map { it.displayArtist }.distinct().take(30)
+                .takeIf { it.isNotEmpty() }?.let { log("Japanese though written in Latin letters (examples): " + it.joinToString()) }
+        }
 
         // 年が無い曲は、同じアルバムの他の曲の年で補う（それでも無ければ年代の指定に当てられない）
         val albumYear = HashMap<String, Int>()

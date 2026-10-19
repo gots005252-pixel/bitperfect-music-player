@@ -100,7 +100,7 @@ object SmartLists {
 
     fun build(ctx: Context, kind: String, all: List<Track>): Result =
         if (all.isEmpty()) Result(emptyList(), tr("The library is still loading. Try again in a moment."))
-        else try { PlaylistLog.record(ctx, kind, all) { buildInner(ctx, kind, all) }.also { DiagLog.add("list", "built “${title(kind)}”: ${it.tracks.size} songs") } } catch (e: Throwable) {
+        else try { prepareRegion(all); PlaylistLog.record(ctx, kind, all) { buildInner(ctx, kind, all) }.also { DiagLog.add("list", "built “${title(kind)}”: ${it.tracks.size} songs") } } catch (e: Throwable) {
             // 失敗の理由を表示する（空の一覧だけでは原因が分からないため）
             Result(emptyList(), tr("Couldn’t make this list:") + " " + e.javaClass.simpleName + ": " + (e.message ?: ""))
         }
@@ -175,7 +175,67 @@ object SmartLists {
     }
 
     /** 洋楽か（曲名とアーティスト名に日本語の文字が無い）。 */
-    internal fun western(t: Track): Boolean = (t.displayTitle + " " + t.displayArtist).none { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' || it in '\uFF66'..'\uFF9F' }
+internal fun western(t: Track): Boolean = region[t.uri.toString()]?.first ?: !hasJa(t.displayTitle + " " + t.displayArtist)
+
+    /** 日本語の文字（かな・漢字・半角カナ・「〜」などの和文記号）を含むか。 */
+    internal fun hasJa(s: String) = s.any { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' || it in '\uFF66'..'\uFF9F' || it in '\u3000'..'\u303F' || it in '\u31F0'..'\u31FF' }
+
+    private val jaGenre = Regex("(?i)j-?pop|j-?rock|j-?rap|j-?hip|japan|邦楽|歌謡|演歌|enka|kayou|anison|アニソン|visual kei|ヴィジュアル系|city ?pop|シティ・?ポップ|アイドル|j-?idol")
+    private val westGenre = Regex("(?i)english|western|洋楽|american|british|\\buk\\b|\\bus\\b|brit-?pop")
+
+    /** 曲ごとの判定（洋楽か, 理由）。ライブラリを読むたびに作り直す。 */
+    @Volatile private var region: Map<String, Pair<Boolean, String>> = emptyMap()
+    @Volatile private var regionSig = 0L
+
+    /**
+     * 洋楽／邦楽の判定を作る。文字だけでは「BUMP OF CHICKEN」「DREAMS COME TRUE」のようなローマ字の日本の歌手を洋楽と誤るため、
+     *  1. ジャンルのタグ（J-Pop・Japanese・邦楽／English・洋楽 など）
+     *  2. 曲名・アーティスト名・アルバム名の日本語の文字
+     *  3. 同じアーティストの他の曲（どれかが日本語・邦楽のジャンルなら、そのアーティストは邦楽）
+     * の順に見る。
+     */
+    fun prepareRegion(all: List<Track>) {
+        val sig = signature(all)
+        if (sig == regionSig && region.isNotEmpty()) return
+        fun key(a: String?) = (a ?: "").lowercase().replace(Regex("[\\s・.,'’&-]+"), "")
+        // アーティストごとの「日本」「洋楽」の手がかりの数
+        val jp = HashMap<String, Int>(); val we = HashMap<String, Int>()
+        fun strong(t: Track): Boolean? {
+            val g = t.genre ?: ""
+            return when {
+                jaGenre.containsMatchIn(g) -> false
+                westGenre.containsMatchIn(g) -> true
+                hasJa(t.displayTitle + " " + t.displayArtist) -> false
+                else -> null
+            }
+        }
+        for (t in all) {
+            val v = strong(t) ?: continue
+            for (a in setOf(key(t.displayArtist), key(t.albumArtist)).filter { it.isNotEmpty() && it !in setOf("variousartists", "va", "オムニバス", "various") })
+                if (v) we.merge(a, 1, Int::plus) else jp.merge(a, 1, Int::plus)
+        }
+        val m = HashMap<String, Pair<Boolean, String>>(all.size * 2)
+        for (t in all) {
+            val g = t.genre ?: ""
+            val r = when {
+                jaGenre.containsMatchIn(g) -> false to "genre"
+                westGenre.containsMatchIn(g) -> true to "genre"
+                hasJa(t.displayTitle + " " + t.displayArtist) -> false to "characters"
+                else -> {
+                    val a = key(t.displayArtist)
+                    val j = jp[a] ?: 0; val w = we[a] ?: 0
+                    if (j > 0 && j >= w) false to "artist's other songs"
+                    else if (hasJa((t.album ?: "") + " " + (t.albumArtist ?: "")) && !Regex("(?i)洋楽|best of|hits|ヒッツ").containsMatchIn(t.album ?: "")) false to "album"
+                    else true to "no Japanese sign"
+                }
+            }
+            m[t.uri.toString()] = r
+        }
+        region = m; regionSig = sig
+    }
+
+    /** 判定の理由（記録用）。 */
+    internal fun regionWhy(t: Track): String = region[t.uri.toString()]?.second ?: "characters"
 
     /** ジャンルからの「勢い」0〜1（分からなければ 0.5）。 */
     private val energyOf = listOf("ambient" to .1, "new age" to .15, "classical" to .2, "piano" to .2, "soundtrack" to .35, "jazz" to .35, "bossa" to .35,

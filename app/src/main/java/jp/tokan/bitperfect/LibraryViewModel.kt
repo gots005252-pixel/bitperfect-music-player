@@ -65,6 +65,15 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, t, setOf("anime", "drama", "film", "cm")) } }
             }
         }
+        // アーティストの国（Wikidata）が分かってきたら、洋楽・邦楽を指定したテーマの一覧を作り直しておく
+        viewModelScope.launch {
+            ArtistRegion.version.collect { v ->
+                if (v == 0 || v % 5 != 0) return@collect
+                while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
+                val t = _state.value.tracks
+                withContext(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, t, ThemeLists.list(ctx).filter(ThemeLists::usesRegion).map { "theme:$it" }.toSet()) } }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -91,6 +100,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             ArtistPhotos.prefetch(ctx, artists.map { it.name })
             // 主題歌の作品データ（Wikipedia・Wikidata）も裏で用意しておく
             ThemeSongs.prefetch(ctx, tracks)
+            ArtistRegion.prefetch(ctx, tracks)
             // 自動のプレイリスト：曲の追加・削除があれば裏で作り直して保存しておく
             launch(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, tracks) } }
         }

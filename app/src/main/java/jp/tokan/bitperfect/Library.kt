@@ -125,7 +125,8 @@ object Library {
         return out
     }
 
-    private fun clean(s: String?) = s?.trim()?.takeIf { it.isNotEmpty() && it != "<unknown>" }
+    // 文字化けしたタグ（UTF-8 の日本語を Latin-1 などで読んだもの）は直して表示する
+    private fun clean(s: String?) = s?.trim()?.takeIf { it.isNotEmpty() && it != "<unknown>" }?.let(TextFix::repair)
 
     fun albumsOf(tracks: List<Track>): List<Album> =
         tracks.groupBy { it.albumId to it.displayAlbum }.map { (k, ts) ->

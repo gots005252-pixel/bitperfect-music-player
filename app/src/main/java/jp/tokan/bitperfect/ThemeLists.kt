@@ -148,6 +148,9 @@ object ThemeLists {
         return out
     }
 
+    /** 洋楽／邦楽の指定があるテーマか（アーティストの国が分かるたびに作り直す）。 */
+    fun usesRegion(theme: String) = parse(theme).let { it.west || it.jp }
+
     /** CM ソングのテーマか（「CM」「CMソング」「コマーシャル」など）。 */
     fun isCm(theme: String) = terms(theme).any { cmTerm.matches(it) }
     private val cmTerm = Regex("^(cm|ｃｍ|cmソング|cm曲|コマーシャル|コマーシャルソング|commercial|commercials|cf|cmソングス)$")
@@ -231,8 +234,11 @@ object ThemeLists {
             log("note: English / American / British cannot be told apart from tags; Western = not Japanese")
             val by = all.groupBy { (if (SmartLists.western(it)) "Western" else "Japanese") + " by " + SmartLists.regionWhy(it) }.mapValues { it.value.size }
             log("region judged: " + by.entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" })
-            all.filter { !SmartLists.western(it) && SmartLists.regionWhy(it) in setOf("artist's other songs", "album") }.map { it.displayArtist }.distinct().take(30)
-                .takeIf { it.isNotEmpty() }?.let { log("Japanese though written in Latin letters (examples): " + it.joinToString()) }
+            log("artist countries from Wikidata: ${ArtistRegion.checked} checked this session, ${ArtistRegion.pending} still to check (lists are remade as results arrive)")
+            all.filter { !SmartLists.western(it) && SmartLists.regionWhy(it) == "song titles" }.map { it.displayArtist }.distinct().take(30)
+                .takeIf { it.isNotEmpty() }?.let { log("Japanese from song titles (Latin-letter names): " + it.joinToString()) }
+            all.filter { SmartLists.western(it) && SmartLists.regionWhy(it) != "Wikidata" }.map { it.displayArtist }.distinct().take(40)
+                .takeIf { it.isNotEmpty() }?.let { log("Western without Wikidata confirmation: " + it.joinToString()) }
         }
 
         // 年が無い曲は、同じアルバムの他の曲の年で補う（それでも無ければ年代の指定に当てられない）
@@ -354,7 +360,8 @@ object ThemeLists {
         if (drops.isNotEmpty()) log("removed by filters: " + drops.entries.joinToString { "${it.key} ${it.value}" })
         if (stage.startsWith("filters only")) pool.keys.forEach { t ->
             if (why[t] == null) why[t] = listOfNotNull(yearOf(t).takeIf { it > 0 }?.let { y -> "$y" + if (t.year <= 0) " (album)" else "" },
-                if (q.west) tr("Western") else if (q.jp) tr("Japanese") else null, t.genre?.takeIf { it.isNotBlank() }).joinToString(" · ")
+                if (q.west || q.jp) (if (q.west) tr("Western") else tr("Japanese")) + " (" + SmartLists.regionWhy(t) + ")" else null,
+                if (q.genres.isNotEmpty()) t.genre?.takeIf { it.isNotBlank() } else null).joinToString(" · ")
         }
         log("stage used: $stage · pool ${pool.size}")
 

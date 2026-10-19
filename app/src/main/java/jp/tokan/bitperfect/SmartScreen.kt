@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** 自動のプレイリスト（編集・CD 書き込みのメニューは出さない）。 */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
     val ctx = LocalContext.current
@@ -58,6 +59,8 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
     val ver = if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) themeVer else 0
     var res by remember(kind) { mutableStateOf<SmartLists.Result?>(null) }
     var updating by remember(kind) { mutableStateOf(false) }
+    var showLog by remember(kind) { mutableStateOf(false) }
+    if (showLog) androidx.compose.material3.ModalBottomSheet(onDismissRequest = { showLog = false }) { PlaylistLogSheet(kind) }
     var handled by remember(kind) { mutableIntStateOf(0) }
     LaunchedEffect(kind, lib.tracks, reload, ver) {
         val all = lib.tracks
@@ -73,6 +76,7 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
     Column(Modifier.fillMaxSize()) {
         val menu = ArrayList<Pair<String, () -> Unit>>()
         menu += "Refresh" to { reload++ }
+        menu += "How this list was made" to { showLog = true }
         if (kind.startsWith("theme:")) {
             menu += "Edit theme" to { editTheme = true }
             menu += "Delete this theme" to { ThemeLists.remove(ctx, kind.removePrefix("theme:")); nav.back() }

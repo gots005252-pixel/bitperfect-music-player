@@ -134,7 +134,7 @@ object ThemeLists {
             val j = ThemeSongs.api(lang, "action=query&list=categorymembers&cmlimit=500&cmtype=page&cmnamespace=0&cmtitle=" + URLEncoder.encode(cat, "UTF-8"))
             val arr = j?.optJSONObject("query")?.optJSONArray("categorymembers") ?: return@runCatching emptyList<String>()
             (0 until arr.length()).map { arr.getJSONObject(it).optString("title") }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).also { PlaylistLog.line("Wikipedia $lang “$cat”: ${it.size} pages") }
         // カテゴリの名前を探す（決め打ちせず、検索で「〜を題材とした楽曲」「Songs about 〜」を）
         fun cats(lang: String, q: String, must: Regex): List<String> = runCatching {
             val j = ThemeSongs.api(lang, "action=query&list=search&srnamespace=14&srlimit=10&srsearch=" + URLEncoder.encode(q, "UTF-8"))
@@ -154,72 +154,228 @@ object ThemeLists {
 
     // ------------------------------------------------ 作る
 
-    fun build(ctx: Context, theme: String, all: List<Track>): SmartLists.Result {
-        val ts = terms(theme)
-        val rules = NameRules.load(ctx)
-        // 年代：「80年代」「1980年代」「80s」「1990s」
-        var yFrom = 0; var yTo = 0
-        Regex("(?:(19|20)?(\\d)0\\s*(?:年代|'?s))").find(norm(theme))?.let { m ->
+    // ------------------------------------------------ テーマの読み取り
+
+    /** 洋楽・邦楽の言い方（英語の言葉は単語全体が一致したときだけ）。 */
+    private val westWords = setOf("洋楽", "western", "海外", "english", "american", "british", "uk", "us", "usa", "英語", "アメリカ", "イギリス", "英国", "米国", "欧米", "international", "foreign")
+    private val jpWords = setOf("邦楽", "japanese", "日本", "j-pop", "jpop", "jポップ", "和製", "日本語", "japan")
+    /** 意味を持たない言葉（「曲」「ヒット」「名曲」など）。 */
+    private val noise = setOf("曲", "歌", "ソング", "songs", "song", "playlist", "プレイリスト", "music", "ミュージック", "hits", "hit", "ヒット", "ヒット曲", "名曲", "best", "ベスト", "定番",
+        "集", "the", "and", "of", "&", "with", "s", "'s", "’s", "years", "era", "時代", "頃", "ごろ", "あたり")
+
+    /** テーマから読み取った条件。 */
+    private class Query(
+        val years: List<IntRange>,       // 年代（複数可・どれかに入れば可）
+        val west: Boolean, val jp: Boolean,
+        val genres: List<String>,        // ジャンルの指定（タグのジャンルで照合）
+        val topics: List<String>,        // 残りの言葉（題材・雰囲気・アーティスト名など）
+        val dropped: List<String>,       // 意味を持たないとして外した言葉
+    )
+
+    private fun parse(theme: String): Query {
+        val n = norm(theme).replace('’', '\'')
+        val years = ArrayList<IntRange>()
+        // 「1980〜1999」「1985-1995」
+        Regex("((?:19|20)\\d\\d)\\s*[~〜～-]\\s*((?:19|20)\\d\\d)").findAll(n).forEach { m -> years += m.groupValues[1].toInt()..m.groupValues[2].toInt() }
+        // 「80年代」「1990s」「00's」「2000年代」「80s」
+        val decadeRe = Regex("(?<!\\d)((?:19|20)?)(\\d)0\\s*(?:年代|'?s)(?![a-z])")
+        decadeRe.findAll(n).forEach { m ->
             val c = m.groupValues[1].ifEmpty { if (m.groupValues[2].toInt() >= 3) "19" else "20" }
-            yFrom = (c + m.groupValues[2] + "0").toInt(); yTo = yFrom + 9
+            val from = (c + m.groupValues[2] + "0").toInt(); years += from..from + 9
         }
-        val westOnly = ts.any { it in setOf("洋楽", "western", "海外") }
-        val jpOnly = ts.any { it in setOf("邦楽", "j-pop", "jpop", "日本") }
-        val gWords = genres.filter { (ks, _) -> ts.any { t -> ks.any { k -> t == k || t.contains(k) } } }.flatMap { it.second }
-        // 言葉と言い換え
-        val plain = ts.filter { t -> !Regex("\\d0\\s*(年代|'?s)").containsMatchIn(t) && t !in setOf("洋楽", "邦楽", "western", "海外", "日本", "j-pop", "jpop", "曲", "歌", "ソング", "songs", "song", "playlist") }
-        val words = LinkedHashSet<String>()
-        for (t in plain) { words += t; synonyms.filter { g -> g.any { it == t || (t.length >= 2 && (it.contains(t) || t.contains(it) && it.length >= 2)) } }.forEach { words += it } }
-        val jaWords = words.filter { w -> w.any { it.code >= 0x2E80 } }
-        val enWords = words.filter { w -> w.none { it.code >= 0x2E80 } && w.length >= 3 }
-        // アーティスト名・アルバム名の指定（テーマの言葉そのものがアーティスト名・アルバム名に当たる）
-        val artistHit = all.filter { t -> plain.any { p -> p.length >= 2 && listOfNotNull(t.artist, t.albumArtist).any { a -> CoverMatch.artistOk(p, CoverMatch.artistNames(a, rules)) } } }.toSet()
+        // 「昭和」「平成」「令和」
+        if (n.contains("昭和")) years += 1960..1988
+        if (n.contains("平成")) years += 1989..2018
+        if (n.contains("令和")) years += 2019..2099
+        // 「1985年」「1985」だけの年
+        Regex("(?<![\\d~〜～-])((?:19|20)\\d\\d)(?:年)?(?![\\d年代s~〜～-])").findAll(n).forEach { m -> val y = m.groupValues[1].toInt(); if (years.none { y in it }) years += y..y }
+        var west = false; var jp = false
+        val gs = ArrayList<String>(); val topics = ArrayList<String>(); val dropped = ArrayList<String>()
+        for (t0 in terms(theme)) {
+            var t = t0.replace('’', '\'')
+            t = t.replace(Regex("((?:19|20)\\d\\d)\\s*[~〜～-]\\s*((?:19|20)\\d\\d)"), " ").replace(decadeRe, " ")
+                .replace(Regex("昭和|平成|令和"), " ").replace(Regex("(?<!\\d)(?:19|20)\\d\\d年?"), " ")
+            // 日本語の複合語（「80年代洋楽」）は言葉の一部でも、英語は単語全体で
+            for (w in westWords) if (t.trim() == w || (w.any { it.code >= 0x2E80 } && t.contains(w))) { west = true; t = t.replace(w, " ") }
+            for (w in jpWords) if (t.trim() == w || (w.any { it.code >= 0x2E80 } && t.contains(w))) { jp = true; t = t.replace(w, " ") }
+            for ((ks, g) in genres) for (k in ks) if (t.trim() == k || (k.length >= 2 && k.any { it.code >= 0x2E80 } && t.contains(k))) { gs += g; t = t.replace(k, " ") }
+            for (w in t.split(Regex("\\s+")).map { it.trim('\'', '.', '-') }.filter { it.isNotEmpty() }) {
+                if (w in noise || w.all { it.isDigit() }) dropped += w else topics += w
+            }
+        }
+        return Query(years.distinct(), west && !jp, jp && !west, gs.distinct(), topics.distinct(), dropped)
+    }
+
+    /** 言葉を段階的に広げる：1 段目＝その言葉、2 段目＝言い換え、3 段目＝言い換えから連想される言葉。 */
+    private fun expand(topics: List<String>): Triple<List<String>, List<String>, List<String>> {
+        fun groupsOf(t: String) = synonyms.filter { g -> g.any { it == t || (t.length >= 2 && (it.contains(t) || t.contains(it) && it.length >= 2)) } }
+        val t1 = LinkedHashSet(topics)
+        val t2 = LinkedHashSet<String>(); topics.forEach { t -> groupsOf(t).forEach { g -> g.forEach { if (it !in t1) t2 += it } } }
+        val t3 = LinkedHashSet<String>(); t2.forEach { w -> synonyms.filter { g -> w in g }.forEach { g -> g.forEach { if (it !in t1 && it !in t2) t3 += it } } }
+        return Triple(t1.toList(), t2.toList(), t3.toList())
+    }
+
+    // ------------------------------------------------ 作る
+
+    fun build(ctx: Context, theme: String, all: List<Track>): SmartLists.Result {
+        val log = PlaylistLog::line
+        val rules = NameRules.load(ctx)
+        val q = parse(theme)
+        log("## Reading the theme “$theme”")
+        log("terms: " + terms(theme).joinToString(" | "))
+        log("years: " + (q.years.joinToString { if (it.first == it.last) "${it.first}" else "${it.first}–${it.last}" }.ifEmpty { "—" }) +
+            " · region: " + (if (q.west) "Western (non-Japanese)" else if (q.jp) "Japanese" else "any") +
+            " · genres: " + q.genres.joinToString().ifEmpty { "—" })
+        log("topic words: " + q.topics.joinToString().ifEmpty { "— (filters only)" } + if (q.dropped.isNotEmpty()) " · ignored: " + q.dropped.joinToString() else "")
+        if (q.west) log("note: English / American / British cannot be told apart from tags; all songs without Japanese titles or artist names count as Western")
+
+        // 年が無い曲は、同じアルバムの他の曲の年で補う（それでも無ければ年代の指定に当てられない）
+        val albumYear = HashMap<String, Int>()
+        all.forEach { t -> if (t.year > 0) albumYear.merge((t.album ?: "") + "\u0000" + (t.albumArtist ?: t.artist ?: ""), t.year) { a, b -> minOf(a, b) } }
+        fun yearOf(t: Track): Int = if (t.year > 0) t.year else albumYear[(t.album ?: "") + "\u0000" + (t.albumArtist ?: t.artist ?: "")] ?: 0
+        // ジャンルが無い曲は、同じアーティストの他の曲のジャンルで補う（類推）
+        val artistGenres = HashMap<String, MutableSet<String>>()
+        all.forEach { t -> val g = (t.genre ?: "").lowercase(); if (g.isNotBlank()) artistGenres.getOrPut(t.displayArtist.lowercase()) { HashSet() } += g }
+        fun genreOk(t: Track, infer: Boolean): Boolean {
+            if (q.genres.isEmpty()) return true
+            val g = (t.genre ?: "").lowercase()
+            if (q.genres.any { g.contains(it) }) return true
+            return infer && artistGenres[t.displayArtist.lowercase()].orEmpty().any { ag -> q.genres.any { ag.contains(it) } }
+        }
+        val withYear = all.count { yearOf(it) > 0 }
+        log("library: ${all.size} songs · with a year ${withYear} (${all.count { it.year <= 0 && yearOf(it) > 0 }} filled from the album) · Western ${all.count { SmartLists.western(it) }} · with a genre ${all.count { !it.genre.isNullOrBlank() }}")
+
+        /** 絞り込み。slack＝年代の前後に何年まで許すか、infer＝ジャンルをアーティストから類推するか。落ちた理由を数える。 */
+        val drops = LinkedHashMap<String, Int>()
+        fun pass(t: Track, slack: Int, infer: Boolean, count: Boolean = false): Boolean {
+            fun no(why: String): Boolean { if (count) drops.merge(why, 1, Int::plus); return false }
+            if (q.years.isNotEmpty()) {
+                val y = yearOf(t)
+                if (y <= 0) return no("no year")
+                if (q.years.none { y in (it.first - slack)..(it.last + slack) }) return no("year outside")
+            }
+            if (q.west && !SmartLists.western(t)) return no("not Western")
+            if (q.jp && SmartLists.western(t)) return no("not Japanese")
+            if (!genreOk(t, infer)) return no("genre")
+            return true
+        }
+
+        val (t1, t2, t3) = expand(q.topics)
+        if (q.topics.isNotEmpty()) {
+            log("words · 1 exact: " + t1.joinToString())
+            log("words · 2 synonyms: " + t2.joinToString().ifEmpty { "—" })
+            log("words · 3 associated (used only if too few): " + t3.take(40).joinToString().ifEmpty { "—" })
+        }
 
         val score = HashMap<Track, Double>(); val why = HashMap<Track, String>()
         fun add(t: Track, s: Double, reason: String) { score[t] = (score[t] ?: 0.0) + s; if (why[t] == null) why[t] = reason }
-        // 1. 曲名・アルバム名・ジャンル
-        for (t in all) {
-            val h = SmartLists.hit(t, words.toList())
-            if (h > 0) add(t, h.toDouble(), words.firstOrNull { w -> (t.title ?: "").lowercase().contains(w) }?.let { I18n.f("“{0}” in the title", it) } ?: tr("Matches the theme"))
-        }
-        for (t in artistHit) add(t, 4.0, t.displayArtist)
-        // 「CM」「コマーシャル」「CMソング」：CM に使われた曲（Wikipedia の曲の記事・タグから）
-        if (plain.any { cmTerm.matches(it) })
-            runCatching { ThemeSongs.find(ctx, "cm", all).first }.getOrNull()?.forEach { (t, w) -> add(t, 6.0, tr("CM song") + if (w.isNotEmpty()) " · $w" else "") }
-        // 2. Wikipedia の「〜を題材とした楽曲」（曲名とアーティストの組）
-        val wiki = if (plain.isNotEmpty()) wikiSongs(jaWords, enWords) else emptyList()
-        if (wiki.isNotEmpty()) {
-            val index = HashMap<String, MutableList<Track>>()
-            all.forEach { t -> CoverMatch.variants(t.displayTitle).forEach { v -> index.getOrPut(v) { ArrayList() } += t } }
-            for ((song, artist, cat) in wiki) {
-                for (t in CoverMatch.variants(song).flatMap { index[it].orEmpty() }.distinct()) {
-                    if (!ThemeSongs.sameTitle(song, t.displayTitle)) continue
-                    val names = listOfNotNull(t.artist, t.albumArtist).flatMap { CoverMatch.artistNames(it, rules) }
-                    val ok = if (artist.isNotBlank()) CoverMatch.artistOk(artist, names) else CoverMatch.norm(song).length >= 6
-                    if (ok) add(t, 6.0, "Wikipedia: $cat")
+        fun wordHits(words: List<String>, weight: Double, label: String): Int {
+            if (words.isEmpty()) return 0
+            var n = 0
+            for (t in all) {
+                val h = SmartLists.hit(t, words)
+                if (h > 0) {
+                    n++
+                    val w = words.firstOrNull { w -> (t.title ?: "").lowercase().contains(w) }
+                    add(t, h * weight, (w?.let { I18n.f("“{0}” in the title", it) } ?: tr("Matches the theme")) + label)
                 }
             }
+            return n
         }
-        // 3. 年代・洋楽／邦楽・ジャンルの指定（絞り込み。言葉の指定が無ければ、それだけで選ぶ）
-        fun pass(t: Track) = (yFrom == 0 || t.year in yFrom..yTo) && (!westOnly || SmartLists.western(t)) && (!jpOnly || !SmartLists.western(t)) &&
-            (gWords.isEmpty() || gWords.any { g -> (t.genre ?: "").lowercase().contains(g) })
-        val onlyFilters = plain.isEmpty() || (score.isEmpty() && (yFrom != 0 || westOnly || jpOnly || gWords.isNotEmpty()) && words.all { w -> genres.any { it.first.contains(w) } })
-        val pool = if (onlyFilters) all.filter(::pass).associateWith { 1.0 } else score.filterKeys(::pass)
-        if (onlyFilters) pool.keys.forEach { why[it] = listOfNotNull(if (yFrom > 0) "${yFrom}s" else null, it.genre).joinToString(" · ") }
+        val target = 15
+        var stage = "strict"
+        if (q.topics.isNotEmpty()) {
+            val n1 = wordHits(t1, 3.0, ""); val n2 = wordHits(t2, 2.0, "")
+            log("title/album/genre hits · exact $n1 · synonyms $n2 (before filters)")
+            // アーティスト名・アルバム名の指定
+            val artistHit = all.filter { t -> q.topics.any { p -> p.length >= 2 && listOfNotNull(t.artist, t.albumArtist).any { a -> CoverMatch.artistOk(p, CoverMatch.artistNames(a, rules)) } } }
+            artistHit.forEach { add(it, 4.0, it.displayArtist) }
+            if (artistHit.isNotEmpty()) log("artist name hits: ${artistHit.size} (" + artistHit.map { it.displayArtist }.distinct().take(5).joinToString() + ")")
+            // CM ソング
+            if (q.topics.any { cmTerm.matches(it) }) {
+                val cm = runCatching { ThemeSongs.find(ctx, "cm", all).first }.getOrNull().orEmpty()
+                cm.forEach { (t, w) -> add(t, 6.0, tr("CM song") + if (w.isNotEmpty()) " · $w" else "") }
+                log("CM songs (Wikipedia/tags): ${cm.size}")
+            }
+            // Wikipedia の「〜を題材とした楽曲」（曲名とアーティストの組）
+            val jaWords = (t1 + t2).filter { w -> w.any { it.code >= 0x2E80 } }
+            val enWords = (t1 + t2).filter { w -> w.none { it.code >= 0x2E80 } && w.length >= 3 }
+            val wiki = wikiSongs(jaWords, enWords)
+            if (wiki.isNotEmpty()) {
+                val index = HashMap<String, MutableList<Track>>()
+                all.forEach { t -> CoverMatch.variants(t.displayTitle).forEach { v -> index.getOrPut(v) { ArrayList() } += t } }
+                var m = 0
+                for ((song, artist, cat) in wiki) {
+                    for (t in CoverMatch.variants(song).flatMap { index[it].orEmpty() }.distinct()) {
+                        if (!ThemeSongs.sameTitle(song, t.displayTitle)) continue
+                        val names = listOfNotNull(t.artist, t.albumArtist).flatMap { CoverMatch.artistNames(it, rules) }
+                        val ok = if (artist.isNotBlank()) CoverMatch.artistOk(artist, names) else CoverMatch.norm(song).length >= 6
+                        if (ok) { add(t, 6.0, "Wikipedia: $cat"); m++ }
+                    }
+                }
+                log("Wikipedia song lists: ${wiki.size} songs listed, $m in your library")
+            }
+        }
+        // 段階 1：言葉（そのまま＋言い換え）×すべての条件
+        var pool: Map<Track, Double> = if (q.topics.isEmpty()) emptyMap() else score.filterKeys { pass(it, 0, false) }
+        if (q.topics.isEmpty()) {
+            stage = "filters only"
+            pool = all.filter { pass(it, 0, false, count = true) }.associateWith { 1.0 }
+            log("step 1 · filters only: ${pool.size} songs")
+        } else {
+            log("step 1 · words + synonyms with all filters: ${pool.size} songs")
+            // 段階 2：連想される言葉まで広げる
+            if (pool.size < target && t3.isNotEmpty()) {
+                val n3 = wordHits(t3, 1.0, " · " + tr("associated word"))
+                pool = score.filterKeys { pass(it, 0, false) }; stage = "associated words"
+                log("step 2 · + associated words ($n3 hits): ${pool.size} songs")
+            }
+        }
+        // 段階 3：ジャンルをアーティストから類推、年代を前後 2 年まで
+        if (pool.size < target && (q.genres.isNotEmpty() || q.years.isNotEmpty())) {
+            val before = pool.size
+            pool = if (q.topics.isEmpty()) all.filter { pass(it, 2, true) }.associateWith { 1.0 } else score.filterKeys { pass(it, 2, true) }
+            if (pool.size > before) { stage += " + nearby years / artist genres"; log("step 3 · years ±2, genre from the artist's other songs: ${pool.size} songs") }
+        }
+        // 段階 4：言葉に合う曲が条件の中に無い → 条件（年代・洋楽・ジャンル）だけで選ぶ
+        var fallbackNote: String? = null
+        if (pool.isEmpty() && q.topics.isNotEmpty() && (q.years.isNotEmpty() || q.west || q.jp || q.genres.isNotEmpty())) {
+            pool = all.filter { pass(it, 0, true, count = true) }.associateWith { 1.0 }
+            stage = "filters only (no song matched the words)"
+            fallbackNote = I18n.f("No song matched “{0}”, so songs were picked by year / region / genre only.", q.topics.joinToString(" "))
+            log("step 4 · no word matched inside the filters → filters only: ${pool.size} songs")
+        }
+        if (drops.isNotEmpty()) log("removed by filters: " + drops.entries.joinToString { "${it.key} ${it.value}" })
+        if (stage.startsWith("filters only")) pool.keys.forEach { t ->
+            if (why[t] == null) why[t] = listOfNotNull(yearOf(t).takeIf { it > 0 }?.let { y -> "$y" + if (t.year <= 0) " (album)" else "" },
+                if (q.west) tr("Western") else if (q.jp) tr("Japanese") else null, t.genre?.takeIf { it.isNotBlank() }).joinToString(" · ")
+        }
+        log("stage used: $stage · pool ${pool.size}")
+
         if (pool.isEmpty()) {
-            // CM ソングは Wikipedia の確認が終わるまで見つからないことがある（終わると自動で作り直す）
             val st = ThemeSongs.status()
-            if (plain.any { cmTerm.matches(it) } && st.isNotEmpty())
+            if (q.topics.any { cmTerm.matches(it) } && st.isNotEmpty())
                 return SmartLists.Result(emptyList(), st + "\n" + tr("CM songs are found from Wikipedia articles of your songs. The list fills in automatically as the check goes on."))
-            return SmartLists.Result(emptyList(), I18n.f("No songs matched “{0}”. Try another word (e.g. rain, drive, love, 80s, jazz, an artist name).", theme))
+            val hint = when {
+                q.years.isNotEmpty() && withYear < all.size / 2 -> " " + I18n.f("Only {0} of your songs have a year in their tags.", withYear)
+                else -> ""
+            }
+            return SmartLists.Result(emptyList(), I18n.f("No songs matched “{0}”. Try another word (e.g. rain, drive, love, 80s, jazz, an artist name).", theme) + hint)
         }
         val seq = if (pool.size > 50) SmartLists.djSequence(pool, pool.keys.toList(), { false }, 50, java.util.Random(theme.hashCode().toLong()))
             else pool.entries.sortedByDescending { it.value }.map { it.key }
         val fromWiki = seq.count { why[it]?.startsWith("Wikipedia") == true }
+        val cond = listOfNotNull(
+            q.years.takeIf { it.isNotEmpty() }?.joinToString(" / ") { if (it.first == it.last) "${it.first}" else if (it.last - it.first == 9 && it.first % 10 == 0) "${it.first}s" else "${it.first}–${it.last}" },
+            if (q.west) tr("Western") else if (q.jp) tr("Japanese") else null,
+            q.genres.joinToString(" / ").takeIf { it.isNotEmpty() },
+        ).joinToString(" · ")
         val note = listOfNotNull(
+            fallbackNote,
             I18n.f("Theme “{0}”: {1} matched", theme, countLabel(pool.size, "song")) + if (pool.size > 50) " " + tr("(50 picked)") else "",
+            cond.takeIf { it.isNotEmpty() }?.let { tr("Conditions:") + " " + it },
             if (fromWiki > 0) I18n.f("{0} from Wikipedia song lists", fromWiki) else null,
-            words.take(12).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { tr("Words:") + " " + it },
+            (t1 + t2).take(12).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { tr("Words:") + " " + it },
         ).joinToString("\n")
         return SmartLists.Result(seq, note, reasons = seq.associate { it.uri.toString() to (why[it] ?: "") }.filterValues { it.isNotEmpty() })
     }

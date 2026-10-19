@@ -94,7 +94,7 @@ object SmartLists {
 
     fun build(ctx: Context, kind: String, all: List<Track>): Result =
         if (all.isEmpty()) Result(emptyList(), tr("The library is still loading. Try again in a moment."))
-        else try { buildInner(ctx, kind, all) } catch (e: Throwable) {
+        else try { PlaylistLog.record(ctx, kind, all) { buildInner(ctx, kind, all) } } catch (e: Throwable) {
             // 失敗の理由を表示する（空の一覧だけでは原因が分からないため）
             Result(emptyList(), tr("Couldn’t make this list:") + " " + e.javaClass.simpleName + ": " + (e.message ?: ""))
         }

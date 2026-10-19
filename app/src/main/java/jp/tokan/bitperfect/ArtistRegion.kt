@@ -112,8 +112,10 @@ object ArtistRegion {
         val e = wd("action=wbgetentities&props=claims&ids=" + ids.take(8).joinToString("|"))?.optJSONObject("entities") ?: throw java.io.IOException("wikidata")
         for (id in ids) {
             val claims = e.optJSONObject(id)?.optJSONObject("claims") ?: continue
-            // 音楽家・バンドの項目だけ（職業・ジャンル・レーベル・活動開始・楽器のどれかがある）
-            if (listOf("P106", "P136", "P264", "P2031", "P1303").none { claims.has(it) }) continue
+            // 人（職業 P106・活動開始 P2031）かバンド（結成 P571＋ジャンル P136）の項目だけ。アルバム・曲・映画（同名が多い）は除く
+            val person = claims.has("P106") || claims.has("P2031")
+            val group = claims.has("P571") && claims.has("P136") && !claims.has("P577")
+            if (!person && !group) continue
             val countries = listOf("P27", "P495").flatMap { p ->
                 val a = claims.optJSONArray(p) ?: return@flatMap emptyList<String>()
                 (0 until a.length()).mapNotNull { a.getJSONObject(it).optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") }

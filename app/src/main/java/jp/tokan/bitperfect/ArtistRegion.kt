@@ -37,7 +37,7 @@ object TextFix {
  */
 object ArtistRegion {
     private fun file(ctx: Context) = java.io.File(ctx.filesDir, "artist_region.json")
-    private val known = HashMap<String, String>()   // 名前 → "JP" / "XX"（日本以外）/ "?"（見つからない）
+    private val known = HashMap<String, String>()   // 名前 → 国の Wikidata ID（"Q30,Q145" など）/ "?"（見つからない）
     @Volatile private var loaded = false
     @Volatile private var worker: Thread? = null
     @Volatile var checked = 0; private set
@@ -50,28 +50,42 @@ object ArtistRegion {
     private fun load(ctx: Context) = synchronized(known) {
         if (loaded) return@synchronized
         loaded = true
-        runCatching { val o = org.json.JSONObject(file(ctx).readText()); o.keys().forEach { known[it] = o.getString(it) } }
+        // 古い形式（"JP" / "XX"）は調べ直す
+        runCatching { val o = org.json.JSONObject(file(ctx).readText()); o.keys().forEach { k -> o.getString(k).takeIf { it == "?" || it.startsWith("Q") }?.let { known[k] = it } } }
     }
 
     private fun save(ctx: Context) = synchronized(known) { runCatching { file(ctx).writeText(org.json.JSONObject(known as Map<*, *>).toString()) } }
 
-    /** Wikidata の答え：true＝日本、false＝日本以外、null＝分からない（未確認・見つからない）。 */
-    fun wikidata(ctx: Context, name: String): Boolean? {
+    /** Wikidata の国（国籍・出身国の ID）。null＝まだ調べていない、空＝見つからない。 */
+    fun countries(ctx: Context, name: String): List<String>? {
         load(ctx)
-        return when (synchronized(known) { known[key(name)] }) { "JP" -> true; "XX" -> false; else -> null }
+        val v = synchronized(known) { known[key(name)] } ?: return null
+        return if (v == "?") emptyList() else v.split(',').filter { it.isNotEmpty() }
     }
+
+    /** 裏で調べている途中か。 */
+    @Volatile var running = false; private set
+
+    const val JAPAN = "Q17"
+    /** 日本以外のアジア（「洋楽」に入れない）：韓国・北朝鮮・中国・台湾・香港・フィリピン・タイ・インドネシア・ベトナム・マレーシア・シンガポール・インド・モンゴル。 */
+    val ASIA = setOf("Q884", "Q423", "Q148", "Q865", "Q8646", "Q928", "Q869", "Q252", "Q881", "Q833", "Q334", "Q668", "Q711")
+    /** 英語圏：アメリカ・イギリス・カナダ・オーストラリア・アイルランド・ニュージーランド（＋イングランド・スコットランド・ウェールズ・北アイルランド）。 */
+    val ENGLISH = setOf("Q30", "Q145", "Q16", "Q408", "Q27", "Q664", "Q21", "Q22", "Q25", "Q26")
+    val US = setOf("Q30")
+    val UK = setOf("Q145", "Q21", "Q22", "Q25", "Q26")
 
     /** ライブラリのアーティストを裏で Wikidata に問い合わせる（調べたことのある名前は飛ばす）。 */
     fun prefetch(ctx: Context, all: List<Track>) {
         val app = ctx.applicationContext
         load(app)
-        if (worker?.isAlive == true) return
+        if (worker?.isAlive == true || running) return
         val names = all.flatMap { listOfNotNull(it.artist, it.albumArtist) }.map { it.trim() }
             .filter { it.length >= 2 && !Regex("(?i)various|unknown|オムニバス|v\\.a\\.").containsMatchIn(it) }
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
             .filter { synchronized(known) { key(it) !in known } }
         pending = names.size
         if (names.isEmpty()) return
+        running = true
         worker = Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             DiagLog.add("bg", "artist country check started (${names.size} artists)")
@@ -83,7 +97,7 @@ object ArtistRegion {
                 n++; checked++; pending--
                 if (n % 20 == 0) { save(app); version.value++ }
             }
-            save(app); version.value++
+            save(app); running = false; pending = 0; version.value++
             DiagLog.add("bg", "artist country check finished ($n artists)")
         }.apply { isDaemon = true; start() }
     }
@@ -121,7 +135,7 @@ object ArtistRegion {
                 (0 until a.length()).mapNotNull { a.getJSONObject(it).optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") }
             }
             if (countries.isEmpty()) continue
-            return if ("Q17" in countries) "JP" else "XX"
+            return countries.distinct().joinToString(",")
         }
         return "?"
     }

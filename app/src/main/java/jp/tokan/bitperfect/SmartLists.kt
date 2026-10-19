@@ -176,55 +176,57 @@ object SmartLists {
         }
     }
 
-    /** 洋楽か（曲名とアーティスト名に日本語の文字が無い）。 */
-internal fun western(t: Track): Boolean = region[t.uri.toString()]?.first ?: !hasJa(t.displayTitle + " " + t.displayArtist)
+    /** 洋楽か（日本・アジア以外）。 */
+    internal fun western(t: Track): Boolean = region[t.uri.toString()]?.let { it.area == "WEST" } ?: !hasJa(t.displayTitle + " " + t.displayArtist)
 
     /** 日本語の文字（かな・漢字・半角カナ・「〜」などの和文記号）を含むか。 */
     internal fun hasJa(s: String) = s.any { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' || it in '\uFF66'..'\uFF9F' || it in '\u3000'..'\u303F' || it in '\u31F0'..'\u31FF' }
-
-    /** 曲ごとの判定（洋楽か, 理由）。ライブラリを読むたびに作り直す。 */
-    @Volatile private var region: Map<String, Pair<Boolean, String>> = emptyMap()
-    @Volatile private var regionSig = 0L
-
-    /** 漢字・ひらがな・和文記号（カタカナだけの言葉は、洋楽の邦題にも多いので数えない）。 */
+    private fun hangul(s: String) = s.any { it in '\uAC00'..'\uD7AF' || it in '\u1100'..'\u11FF' || it in '\u3130'..'\u318F' }
     private fun kanjiKana(s: String) = s.any { it in '\u3040'..'\u309F' || it in '\u4E00'..'\u9FFF' || it in '\u3000'..'\u303F' }
+
+    /** 曲ごとの判定：area＝"JP"／"ASIA"（日本以外のアジア）／"WEST"、countries＝Wikidata の国（分からなければ空）、why＝理由。 */
+    internal class Region(val area: String, val countries: List<String>, val why: String)
+    @Volatile private var region: Map<String, Region> = emptyMap()
+    @Volatile private var regionSig = 0L
 
     /**
      * 洋楽／邦楽の判定（ジャンルのタグは付け方がばらばらなので使わない）：
-     *  1. アーティストの国（Wikidata の国籍・出身国。裏で調べて端末に覚える）
-     *  2. アーティスト名に漢字・ひらがな・「〜」などがある → 邦楽（カタカナだけの名前は、曲名の多くが英語なら洋楽の日本語表記とみなす）
-     *  3. ローマ字のアーティスト：その人の曲名の 3 割以上に漢字・ひらがながある → 邦楽（BUMP OF CHICKEN など）
-     *  4. オムニバス・不明なアーティスト：その曲名で
+     *  1. アーティストの国（Wikidata の国籍・出身国。裏で調べて端末に覚える）＝確かな答え
+     *  2. まだ分からないアーティストは仮に：名前に漢字・ひらがな・「〜」→ 日本、ハングル → アジア、
+     *     カタカナだけの名前 → 曲名の多くが英語なら洋楽（洋楽歌手の日本語表記）、そうでなければ日本、
+     *     ローマ字の名前 → 曲名の 3 割以上に日本語（カタカナも含む）があれば日本（YUKI・Superfly など）
+     *  3. オムニバス・不明なアーティスト：その曲名で
      */
     fun prepareRegion(ctx: Context, all: List<Track>) {
         val sig = signature(all) + ArtistRegion.version.value * 7919L
         if (sig == regionSig && region.isNotEmpty()) return
-        val byArtist = all.groupBy { ArtistRegion.key(it.displayArtist) }
-        val m = HashMap<String, Pair<Boolean, String>>(all.size * 2)
-        val verdict = HashMap<String, Pair<Boolean, String>>()
-        for ((k, ts) in byArtist) {
+        val verdict = HashMap<String, Region>()
+        for ((k, ts) in all.groupBy { ArtistRegion.key(it.displayArtist) }) {
             val name = ts.first().displayArtist
-            val various = Regex("(?i)various|unknown|オムニバス|^v\\.?a\\.?$").containsMatchIn(name) || name == Track.UNKNOWN_ARTIST
-            if (various) continue
-            val wd = ArtistRegion.wikidata(ctx, name) ?: ts.firstNotNullOfOrNull { t -> t.albumArtist?.takeIf { it != name }?.let { ArtistRegion.wikidata(ctx, it) } }
-            val latinTitles = ts.count { !hasJa(it.displayTitle) }
-            val jaTitles = ts.count { kanjiKana(it.displayTitle) }
+            if (Regex("(?i)various|unknown|オムニバス|^v\\.?a\\.?$").containsMatchIn(name) || name == Track.UNKNOWN_ARTIST) continue
+            val cs = ArtistRegion.countries(ctx, name)?.takeIf { it.isNotEmpty() }
+                ?: ts.firstNotNullOfOrNull { t -> t.albumArtist?.takeIf { it != name }?.let { ArtistRegion.countries(ctx, it) }?.takeIf { it.isNotEmpty() } }
+            val jaTitles = ts.count { hasJa(it.displayTitle) }
+            val latinTitles = ts.size - jaTitles
             verdict[k] = when {
-                wd != null -> !wd to "Wikidata"
-                kanjiKana(name) -> false to "name"
-                hasJa(name) -> (latinTitles * 2 > ts.size) to "katakana name + titles"
-                jaTitles > 0 && jaTitles * 10 >= ts.size * 3 -> false to "song titles"
-                else -> true to "Latin name and titles"
+                cs != null -> Region(if (ArtistRegion.JAPAN in cs) "JP" else if (cs.any { it in ArtistRegion.ASIA }) "ASIA" else "WEST", cs, "Wikidata")
+                kanjiKana(name) -> Region("JP", emptyList(), "name (unconfirmed)")
+                hangul(name) -> Region("ASIA", emptyList(), "name (unconfirmed)")
+                hasJa(name) -> Region(if (latinTitles * 2 > ts.size) "WEST" else "JP", emptyList(), "katakana name + titles (unconfirmed)")
+                jaTitles > 0 && jaTitles * 10 >= ts.size * 3 -> Region("JP", emptyList(), "song titles (unconfirmed)")
+                else -> Region("WEST", emptyList(), "Latin name and titles (unconfirmed)")
             }
         }
-        for (t in all) {
-            m[t.uri.toString()] = verdict[ArtistRegion.key(t.displayArtist)] ?: (!hasJa(t.displayTitle) to "title (various artists)")
-        }
+        val m = HashMap<String, Region>(all.size * 2)
+        for (t in all) m[t.uri.toString()] = verdict[ArtistRegion.key(t.displayArtist)]
+            ?: Region(if (hasJa(t.displayTitle)) "JP" else "WEST", emptyList(), "title (various artists)")
         region = m; regionSig = sig
     }
 
+    internal fun regionOf(t: Track): Region? = region[t.uri.toString()]
+
     /** 判定の理由（記録用）。 */
-    internal fun regionWhy(t: Track): String = region[t.uri.toString()]?.second ?: "characters"
+    internal fun regionWhy(t: Track): String = region[t.uri.toString()]?.why ?: "characters"
 
     /** ジャンルからの「勢い」0〜1（分からなければ 0.5）。 */
     private val energyOf = listOf("ambient" to .1, "new age" to .15, "classical" to .2, "piano" to .2, "soundtrack" to .35, "jazz" to .35, "bossa" to .35,

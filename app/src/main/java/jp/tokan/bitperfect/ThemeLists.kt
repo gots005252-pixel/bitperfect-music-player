@@ -173,6 +173,7 @@ object ThemeLists {
         val genres: List<String>,        // ジャンルの指定（タグのジャンルで照合）
         val topics: List<String>,        // 残りの言葉（題材・雰囲気・アーティスト名など）
         val dropped: List<String>,       // 意味を持たないとして外した言葉
+        val countries: Set<String>? = null, // 国の指定（English → 英語圏、American → アメリカ、British → イギリス）。null＝洋楽全体
     )
 
     private fun parse(theme: String): Query {
@@ -193,20 +194,29 @@ object ThemeLists {
         // 「1985年」「1985」だけの年
         Regex("(?<![\\d~〜～-])((?:19|20)\\d\\d)(?:年)?(?![\\d年代s~〜～-])").findAll(n).forEach { m -> val y = m.groupValues[1].toInt(); if (years.none { y in it }) years += y..y }
         var west = false; var jp = false
+        val cs = LinkedHashSet<String>()
         val gs = ArrayList<String>(); val topics = ArrayList<String>(); val dropped = ArrayList<String>()
         for (t0 in terms(theme)) {
             var t = t0.replace('’', '\'')
             t = t.replace(Regex("((?:19|20)\\d\\d)\\s*[~〜～-]\\s*((?:19|20)\\d\\d)"), " ").replace(decadeRe, " ")
                 .replace(Regex("昭和|平成|令和"), " ").replace(Regex("(?<!\\d)(?:19|20)\\d\\d年?"), " ")
             // 日本語の複合語（「80年代洋楽」）は言葉の一部でも、英語は単語全体で
-            for (w in westWords) if (t.trim() == w || (w.any { it.code >= 0x2E80 } && t.contains(w))) { west = true; t = t.replace(w, " ") }
+            for (w in westWords) if (t.trim() == w || (w.any { it.code >= 0x2E80 } && t.contains(w))) {
+                west = true
+                when (w) {
+                    "english", "英語" -> cs += ArtistRegion.ENGLISH
+                    "american", "us", "usa", "アメリカ", "米国" -> cs += ArtistRegion.US
+                    "british", "uk", "イギリス", "英国" -> cs += ArtistRegion.UK
+                }
+                t = t.replace(w, " ")
+            }
             for (w in jpWords) if (t.trim() == w || (w.any { it.code >= 0x2E80 } && t.contains(w))) { jp = true; t = t.replace(w, " ") }
             for ((ks, g) in genres) for (k in ks) if (t.trim() == k || (k.length >= 2 && k.any { it.code >= 0x2E80 } && t.contains(k))) { gs += g; t = t.replace(k, " ") }
             for (w in t.split(Regex("\\s+")).map { it.trim('\'', '.', '-') }.filter { it.isNotEmpty() }) {
                 if (w in noise || w.all { it.isDigit() }) dropped += w else topics += w
             }
         }
-        return Query(years.distinct(), west && !jp, jp && !west, gs.distinct(), topics.distinct(), dropped)
+        return Query(years.distinct(), west && !jp, jp && !west, gs.distinct(), topics.distinct(), dropped, cs.takeIf { it.isNotEmpty() && west && !jp })
     }
 
     /** 言葉を段階的に広げる：1 段目＝その言葉、2 段目＝言い換え、3 段目＝言い換えから連想される言葉。 */
@@ -227,15 +237,14 @@ object ThemeLists {
         log("## Reading the theme “$theme”")
         log("terms: " + terms(theme).joinToString(" | "))
         log("years: " + (q.years.joinToString { if (it.first == it.last) "${it.first}" else "${it.first}–${it.last}" }.ifEmpty { "—" }) +
-            " · region: " + (if (q.west) "Western (non-Japanese)" else if (q.jp) "Japanese" else "any") +
+            " · region: " + (if (q.west) "Western (not Japan / Asia)" + (q.countries?.let { " · countries " + it.joinToString() } ?: "") else if (q.jp) "Japanese" else "any") +
             " · genres: " + q.genres.joinToString().ifEmpty { "—" })
         log("topic words: " + q.topics.joinToString().ifEmpty { "— (filters only)" } + if (q.dropped.isNotEmpty()) " · ignored: " + q.dropped.joinToString() else "")
         if (q.west || q.jp) {
-            log("note: English / American / British cannot be told apart from tags; Western = not Japanese")
-            val by = all.groupBy { (if (SmartLists.western(it)) "Western" else "Japanese") + " by " + SmartLists.regionWhy(it) }.mapValues { it.value.size }
+            val by = all.groupBy { (SmartLists.regionOf(it)?.area ?: "?") + " by " + SmartLists.regionWhy(it) }.mapValues { it.value.size }
             log("region judged: " + by.entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" })
-            log("artist countries from Wikidata: ${ArtistRegion.checked} checked this session, ${ArtistRegion.pending} still to check (lists are remade as results arrive)")
-            all.filter { !SmartLists.western(it) && SmartLists.regionWhy(it) == "song titles" }.map { it.displayArtist }.distinct().take(30)
+            log("artist countries from Wikidata: ${ArtistRegion.checked} checked this session, ${ArtistRegion.pending} still to check" + if (ArtistRegion.running) " (checking now; lists are remade as results arrive)" else "")
+            all.filter { !SmartLists.western(it) && SmartLists.regionWhy(it).startsWith("song titles") }.map { it.displayArtist }.distinct().take(30)
                 .takeIf { it.isNotEmpty() }?.let { log("Japanese from song titles (Latin-letter names): " + it.joinToString()) }
             all.filter { SmartLists.western(it) && SmartLists.regionWhy(it) != "Wikidata" }.map { it.displayArtist }.distinct().take(40)
                 .takeIf { it.isNotEmpty() }?.let { log("Western without Wikidata confirmation: " + it.joinToString()) }
@@ -266,8 +275,12 @@ object ThemeLists {
                 if (y <= 0) return no("no year")
                 if (q.years.none { y in (it.first - slack)..(it.last + slack) }) return no("year outside")
             }
+            val rg = SmartLists.regionOf(t)
             if (q.west && !SmartLists.western(t)) return no("not Western")
-            if (q.jp && SmartLists.western(t)) return no("not Japanese")
+            if (q.jp && rg?.area != "JP" && (rg != null || SmartLists.western(t))) return no("not Japanese")
+            // 国の指定（English / American / British）：国が分かっているアーティストだけ国で絞る（分からなければ洋楽として残す）
+            val qc = q.countries
+            if (qc != null && rg != null && rg.countries.isNotEmpty() && rg.countries.none { it in qc }) return no("other country")
             if (!genreOk(t, infer)) return no("genre")
             return true
         }
@@ -383,11 +396,14 @@ object ThemeLists {
             if (q.west) tr("Western") else if (q.jp) tr("Japanese") else null,
             q.genres.joinToString(" / ").takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
+        val unconfirmed = if (q.west || q.jp) seq.count { SmartLists.regionWhy(it) != "Wikidata" } else 0
         val note = listOfNotNull(
             fallbackNote,
+            if ((q.west || q.jp) && ArtistRegion.running) I18n.f("Checking artists’ countries on Wikidata ({0} left). The list is remade automatically as it goes.", ArtistRegion.pending) else null,
             I18n.f("Theme “{0}”: {1} matched", theme, countLabel(pool.size, "song")) + if (pool.size > 50) " " + tr("(50 picked)") else "",
             cond.takeIf { it.isNotEmpty() }?.let { tr("Conditions:") + " " + it },
             if (fromWiki > 0) I18n.f("{0} from Wikipedia song lists", fromWiki) else null,
+            if (unconfirmed > 0) I18n.f("{0} songs judged by name only (country not confirmed yet)", unconfirmed) else null,
             (t1 + t2).take(12).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { tr("Words:") + " " + it },
         ).joinToString("\n")
         return SmartLists.Result(seq, note, reasons = seq.associate { it.uri.toString() to (why[it] ?: "") }.filterValues { it.isNotEmpty() })

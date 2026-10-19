@@ -68,7 +68,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         // アーティストの国（Wikidata）が分かってきたら、洋楽・邦楽を指定したテーマの一覧を作り直しておく
         viewModelScope.launch {
             ArtistRegion.version.collect { v ->
-                if (v == 0 || v % 5 != 0) return@collect
+                if (v == 0 || (v % 5 != 0 && ArtistRegion.running)) return@collect
                 while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
                 val t = _state.value.tracks
                 withContext(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, t, ThemeLists.list(ctx).filter(ThemeLists::usesRegion).map { "theme:$it" }.toSet()) } }

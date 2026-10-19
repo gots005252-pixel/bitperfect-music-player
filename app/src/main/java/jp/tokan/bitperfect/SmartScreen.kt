@@ -56,7 +56,9 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
     }
     // 前回作った一覧をすぐ出す。曲の追加・削除・日付の変わり目・Wikipedia の結果が増えたときは、裏で作り直して入れ替える
     val themeVer by ThemeSongs.version.collectAsState()
-    val ver = if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) themeVer else 0
+    val regionVer by ArtistRegion.version.collectAsState()
+    val ver = if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) themeVer
+        else if (kind.startsWith("theme:") && ThemeLists.usesRegion(kind.removePrefix("theme:"))) regionVer / 5 + (if (ArtistRegion.running) 0 else 100000) else 0
     var res by remember(kind) { mutableStateOf<SmartLists.Result?>(null) }
     var updating by remember(kind) { mutableStateOf(false) }
     var showLog by remember(kind) { mutableStateOf(false) }

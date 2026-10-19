@@ -302,9 +302,14 @@ class PlayerEngine private constructor(private val app: Application) {
                     DiagLog.add("device", "${previous.productName} did not come back — stopping")
                     lost = null
                     // 戻らない：止める（別の機器やスピーカーから急に音が出ないように）
-                    val what = when { UsbAudioMonitor.isBluetooth(previous) -> "Bluetooth device"; UsbAudioMonitor.isWired(previous) -> "Headphones"; else -> "USB DAC" }
-                    addMessage(I18n.f("{0} disconnected, so playback stopped. Reconnect and press play.", tr(what)), banner = true)
+                    // 一時停止中に外したのは普通の操作：知らせずに止め、位置は残す（つなぎ直して再生すれば続きから）
+                    val wasPaused = _state.value.playState == PlayState.PAUSED
+                    if (!wasPaused) {
+                        val what = when { UsbAudioMonitor.isBluetooth(previous) -> "Bluetooth device"; UsbAudioMonitor.isWired(previous) -> "Headphones"; else -> "USB DAC" }
+                        addMessage(I18n.f("{0} disconnected, so playback stopped. Reconnect and press play.", tr(what)), banner = true)
+                    }
                     stop(clearFor = previous)
+                    _state.update { it.copy(positionMs = lo.posMs) }
                 }
             }
         }
@@ -586,7 +591,9 @@ class PlayerEngine private constructor(private val app: Application) {
             }
             val tPrime = SystemClock.elapsedRealtime() - t0 - tProbe
             startOutput(startMs, resumePaused = false)
-            addMessage("Start-up: decoder ${tProbe} ms, pre-analysis ${tPrime} ms (Bluetooth adds its own link and codec delay)")
+            // 実際に鳴らし始めたときだけ記録（出力機器がなく確認待ちのときは書かない）
+            if (_state.value.playState == PlayState.PLAYING)
+                DiagLog.add("play", "start-up: decoder ${tProbe} ms, pre-analysis ${tPrime} ms" + if (usb?.let(UsbAudioMonitor::isBluetooth) == true) " (Bluetooth adds its own link and codec delay)" else "")
             if (needWhole) measureInBackground(track, p.output, dur)
         }
     }
@@ -671,6 +678,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (device == null) {
             // 外部機器がない：スピーカーから急に音が出ないよう、まず確認する
             _state.update { it.copy(askSpeaker = true) }
+            DiagLog.add("play", "no external output (USB DAC / headphones / Bluetooth) — asking whether to use the phone speaker")
             return idle("No output device")
         }
         usb = external
@@ -725,7 +733,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val attrs = if (bt && !direct) btAttributes else mediaAttributes
         btOut = bt
         DiagLog.add("play", "start at ${startMs / 1000}s · ${track.ext.ifEmpty { "?" }} ${fmt.describe()} → ${describeAudioFormat(trackFormat)} · device ${UsbAudioMonitor.short(device)} · " +
-            "${if (direct) "direct" else "system mixer"} · fx=${fx != null} · remote=${track.isRemote} · background: themeCheck=${ThemeSongs.busy} cover=${CoverJob.busy} cd=${RipService.driveBusy}")
+            "${if (direct) "direct" else "system mixer"} · fx=${fx != null} · app volume ${"%.1f".format(_state.value.volumeDb)} dB (loudness comp. bass +${"%.1f".format(minOf(-_state.value.volumeDb * 0.3f, 12f).coerceAtLeast(0f))} dB) · band=${_state.value.bandOpt} level=${_state.value.normalize} crossfeed=${_state.value.crossfeed} · remote=${track.isRemote} · background: themeCheck=${ThemeSongs.busy} cover=${CoverJob.busy} cd=${RipService.driveBusy}")
         // Bluetooth は 0.5 秒分ためてから送る（電波の混雑・他の処理で書き込みが遅れても途切れにくく）
         if (!player.start({ takeHeld(track.uri, startMs) ?: PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt, bufferMs = if (bt && !direct) 500 else 0)) {
             return stop(clearFor = device)

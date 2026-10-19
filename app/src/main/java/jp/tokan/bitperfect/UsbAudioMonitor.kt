@@ -74,6 +74,10 @@ class UsbAudioMonitor(
             AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired-headset"
             AudioDeviceInfo.TYPE_HDMI -> "HDMI"
             AudioDeviceInfo.TYPE_TELEPHONY -> "telephony"
+            24 -> "speaker-safe"
+            AudioDeviceInfo.TYPE_BUILTIN_MIC -> "mic(in)"
+            AudioDeviceInfo.TYPE_REMOTE_SUBMIX -> "submix"
+            28 -> "echo-ref(in)"
             else -> "type$t"
         }
 

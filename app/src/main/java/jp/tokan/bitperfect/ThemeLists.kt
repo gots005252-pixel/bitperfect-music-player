@@ -244,6 +244,10 @@ object ThemeLists {
             val by = all.groupBy { (SmartLists.regionOf(it)?.area ?: "?") + " by " + SmartLists.regionWhy(it) }.mapValues { it.value.size }
             log("region judged: " + by.entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" })
             log("artist countries from Wikidata: ${ArtistRegion.checked} checked this session, ${ArtistRegion.pending} still to check" + if (ArtistRegion.running) " (checking now; lists are remade as results arrive)" else "")
+            if (ArtistRegion.failures > 0) log("artist country check: ${ArtistRegion.failures} failed requests, last error: ${ArtistRegion.lastError}")
+            all.filter { SmartLists.regionWhy(it) == "Wikidata" }.groupBy { SmartLists.regionOf(it)?.area }.forEach { (a, ts) ->
+                log("confirmed $a: " + ts.map { it.displayArtist + " " + SmartLists.regionOf(it)?.countries?.joinToString("/") }.distinct().take(40).joinToString())
+            }
             all.filter { !SmartLists.western(it) && SmartLists.regionWhy(it).startsWith("song titles") }.map { it.displayArtist }.distinct().take(30)
                 .takeIf { it.isNotEmpty() }?.let { log("Japanese from song titles (Latin-letter names): " + it.joinToString()) }
             all.filter { SmartLists.western(it) && SmartLists.regionWhy(it) != "Wikidata" }.map { it.displayArtist }.distinct().take(40)

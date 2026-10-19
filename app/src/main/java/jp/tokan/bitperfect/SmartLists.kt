@@ -213,7 +213,7 @@ object SmartLists {
                 kanjiKana(name) -> Region("JP", emptyList(), "name (unconfirmed)")
                 hangul(name) -> Region("ASIA", emptyList(), "name (unconfirmed)")
                 hasJa(name) -> Region(if (latinTitles * 2 > ts.size) "WEST" else "JP", emptyList(), "katakana name + titles (unconfirmed)")
-                jaTitles > 0 && jaTitles * 10 >= ts.size * 3 -> Region("JP", emptyList(), "song titles (unconfirmed)")
+                (jaTitles > 0 && jaTitles * 10 >= ts.size * 3) || ts.any { kanjiKana(it.displayTitle) } -> Region("JP", emptyList(), "song titles (unconfirmed)")
                 else -> Region("WEST", emptyList(), "Latin name and titles (unconfirmed)")
             }
         }

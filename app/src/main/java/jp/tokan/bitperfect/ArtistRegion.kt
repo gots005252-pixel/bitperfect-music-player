@@ -74,7 +74,10 @@ object ArtistRegion {
     val US = setOf("Q30")
     val UK = setOf("Q145", "Q21", "Q22", "Q25", "Q26")
 
-    /** ライブラリのアーティストを裏で Wikidata に問い合わせる（調べたことのある名前は飛ばす）。 */
+    @Volatile var lastError = ""; private set
+    @Volatile var failures = 0; private set
+
+    /** ライブラリのアーティストを裏でまとめて調べる（調べたことのある名前は飛ばす）。 */
     fun prefetch(ctx: Context, all: List<Track>) {
         val app = ctx.applicationContext
         load(app)
@@ -83,6 +86,7 @@ object ArtistRegion {
             .filter { it.length >= 2 && !Regex("(?i)various|unknown|オムニバス|v\\.a\\.").containsMatchIn(it) }
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
             .filter { synchronized(known) { key(it) !in known } }
+            .distinctBy { key(it) }
         pending = names.size
         if (names.isEmpty()) return
         running = true
@@ -90,53 +94,132 @@ object ArtistRegion {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             DiagLog.add("bg", "artist country check started (${names.size} artists)")
             var n = 0
-            for (name in names) {
+            for (chunk in names.chunked(40)) {
                 while (RipService.driveBusy) Thread.sleep(5000)
-                val r = runCatching { lookup(name) }.getOrElse { null } ?: continue // 通信の失敗は覚えない（次回やり直す）
-                synchronized(known) { known[key(name)] = r }
-                n++; checked++; pending--
-                if (n % 20 == 0) { save(app); version.value++ }
+                val r = try { lookupBatch(chunk) } catch (e: Exception) {
+                    failures++; lastError = e.toString(); DiagLog.add("bg", "artist country check failed: $e"); null
+                } ?: continue // 通信の失敗は覚えない（次回やり直す）
+                synchronized(known) { r.forEach { (nm, v) -> known[key(nm)] = v } }
+                n += r.size; checked += r.size; pending = (pending - r.size).coerceAtLeast(0)
+                save(app); version.value++
             }
             save(app); running = false; pending = 0; version.value++
-            DiagLog.add("bg", "artist country check finished ($n artists)")
+            DiagLog.add("bg", "artist country check finished ($n artists, ${failures} failed requests)")
         }.apply { isDaemon = true; start() }
-    }
-
-    private fun wd(params: String): org.json.JSONObject? {
-        CoverArt.throttle("wiki", if (PlayerEngine.btPlaying) 1200 else 150)
-        return CoverArt.json("https://www.wikidata.org/w/api.php?format=json&formatversion=2&$params")
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    /** "JP" / "XX" / "?"。通信できなければ例外。 */
-    private fun lookup(name: String): String {
-        val k = key(name)
-        val ids = LinkedHashSet<String>()
-        for (lang in listOf("en", "ja")) {
-            val s = wd("action=wbsearchentities&language=$lang&uselang=$lang&type=item&limit=7&search=" + enc(name)) ?: throw java.io.IOException("wikidata")
-            val arr = s.optJSONArray("search") ?: continue
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val label = o.optString("label"); val match = o.optJSONObject("match")?.optString("text").orEmpty()
-                if (key(label) == k || key(match) == k) ids += o.optString("id")
+    /** 通信（「|」は %7C に。混んでいるときは少し待って 3 回まで）。失敗は例外。 */
+    private fun get(url: String): org.json.JSONObject {
+        val u = url.replace("|", "%7C")
+        var last: Exception? = null
+        for (attempt in 0 until 3) {
+            CoverArt.throttle("wiki", if (PlayerEngine.btPlaying) 1200 else 150)
+            try {
+                Lan.require(u)
+                val c = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 10000; readTimeout = 25000
+                    setRequestProperty("User-Agent", "TokanPlayer/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)")
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    val code = c.responseCode
+                    if (code == 429 || code == 503) { last = java.io.IOException("HTTP $code"); Thread.sleep(2000L * (attempt + 1)); continue }
+                    if (code != 200) throw java.io.IOException("HTTP $code ${java.net.URL(u).host}")
+                    return org.json.JSONObject(c.inputStream.bufferedReader().readText())
+                } finally { c.disconnect() }
+            } catch (e: java.io.IOException) { last = e; Thread.sleep(1000) }
+        }
+        throw last ?: java.io.IOException("network")
+    }
+
+    private val musicCatJa = Regex("歌手|バンド|ミュージシャン|音楽グループ|シンガー|グループ|演奏家|作曲家|デュオ|ユニット|アイドル|ラッパー|ピアニスト|ギタリスト")
+    private val musicCatEn = Regex("(?i)singer|musician|bands|musical group|rapper|composer|duos|pianist|guitarist|vocalist")
+    /** カテゴリ名の国（Wikidata に国が無いときの予備）。 */
+    private val catCountry = listOf("日本の" to "Q17", "アメリカ合衆国の" to "Q30", "イギリスの" to "Q145", "イングランドの" to "Q21", "スコットランドの" to "Q22",
+        "カナダの" to "Q16", "オーストラリアの" to "Q408", "アイルランドの" to "Q27", "ニュージーランドの" to "Q664", "大韓民国の" to "Q884", "韓国の" to "Q884",
+        "中華人民共和国の" to "Q148", "台湾の" to "Q865", "香港の" to "Q8646", "スウェーデンの" to "Q34", "ドイツの" to "Q183", "フランスの" to "Q142",
+        "American " to "Q30", "English " to "Q21", "British " to "Q145", "Scottish " to "Q22", "Welsh " to "Q25", "Canadian " to "Q16", "Australian " to "Q408",
+        "Irish " to "Q27", "Japanese " to "Q17", "South Korean " to "Q884", "Swedish " to "Q34")
+
+    private class Found(val qid: String?, val cats: List<String>)
+
+    /**
+     * 名前をまとめて Wikipedia で引く（転送をたどる・曖昧さ回避は除く・音楽家のカテゴリがある記事だけ）。
+     * 戻り値：名前 → 見つかった記事。
+     */
+    private fun pages(lang: String, titles: Map<String, String>): Map<String, Found> { // 引く記事名 → 元の名前
+        val out = HashMap<String, Found>()
+        if (titles.isEmpty()) return out
+        for (batch in titles.keys.chunked(40)) {
+            val pageInfo = HashMap<String, Pair<String?, MutableList<String>>>()
+            val alias = HashMap<String, String>() // 正規化・転送の前 → 後
+            var cont = ""
+            do {
+                val j = get("https://$lang.wikipedia.org/w/api.php?format=json&formatversion=2&action=query&redirects=1&prop=pageprops|categories" +
+                    "&ppprop=wikibase_item|disambiguation&cllimit=max&clshow=!hidden&titles=" + enc(batch.joinToString("|")) + cont)
+                val q = j.optJSONObject("query") ?: break
+                for (key in listOf("normalized", "redirects")) q.optJSONArray(key)?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { alias[it.optString("from")] = it.optString("to") } }
+                q.optJSONArray("pages")?.let { a ->
+                    for (i in 0 until a.length()) {
+                        val p = a.getJSONObject(i)
+                        if (p.optBoolean("missing") || p.optJSONObject("pageprops")?.has("disambiguation") == true) continue
+                        val e = pageInfo.getOrPut(p.optString("title")) { p.optJSONObject("pageprops")?.optString("wikibase_item")?.takeIf { it.isNotEmpty() } to ArrayList() }
+                        p.optJSONArray("categories")?.let { c -> for (k in 0 until c.length()) e.second += c.getJSONObject(k).optString("title").substringAfter(':') }
+                    }
+                }
+                cont = j.optJSONObject("continue")?.let { c -> c.keys().asSequence().joinToString("") { k -> "&$k=" + enc(c.optString(k)) } } ?: ""
+            } while (cont.isNotEmpty())
+            val musicCat = if (lang == "ja") musicCatJa else musicCatEn
+            for (t in batch) {
+                var f = t; repeat(3) { alias[f]?.let { f = it } }
+                val info = pageInfo[f] ?: continue
+                if (info.second.none { musicCat.containsMatchIn(it) }) continue
+                out[titles.getValue(t)] = Found(info.first, info.second)
             }
         }
-        if (ids.isEmpty()) return "?"
-        val e = wd("action=wbgetentities&props=claims&ids=" + ids.take(8).joinToString("|"))?.optJSONObject("entities") ?: throw java.io.IOException("wikidata")
-        for (id in ids) {
-            val claims = e.optJSONObject(id)?.optJSONObject("claims") ?: continue
-            // 人（職業 P106・活動開始 P2031）かバンド（結成 P571＋ジャンル P136）の項目だけ。アルバム・曲・映画（同名が多い）は除く
-            val person = claims.has("P106") || claims.has("P2031")
-            val group = claims.has("P571") && claims.has("P136") && !claims.has("P577")
-            if (!person && !group) continue
-            val countries = listOf("P27", "P495").flatMap { p ->
-                val a = claims.optJSONArray(p) ?: return@flatMap emptyList<String>()
-                (0 until a.length()).mapNotNull { a.getJSONObject(it).optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") }
-            }
-            if (countries.isEmpty()) continue
-            return countries.distinct().joinToString(",")
+        return out
+    }
+
+    /** 名前 → 国（"Q30,Q145" など）／"?"（見つからない）。通信できなければ例外。 */
+    private fun lookupBatch(names: List<String>): Map<String, String> {
+        val found = HashMap<String, Found>()
+        // 日本語版：そのまま → 「(歌手)」「(バンド)」など付き → 英語版：そのまま → 「(band)」「(singer)」付き
+        val tries = listOf(
+            "ja" to listOf(""), "ja" to listOf(" (歌手)", " (バンド)", " (ミュージシャン)", " (音楽グループ)"),
+            "en" to listOf(""), "en" to listOf(" (band)", " (singer)", " (musician)", " (American band)", " (British band)"),
+        )
+        for ((lang, sfx) in tries) {
+            val left = names.filter { it !in found }
+            if (left.isEmpty()) break
+            val titles = LinkedHashMap<String, String>()
+            for (n in left) for (s in sfx) titles[n + s] = n
+            pages(lang, titles).forEach { (n, f) -> if (n !in found) found[n] = f }
         }
-        return "?"
+        // Wikidata：国籍（P27）・出身国（P495）
+        val countries = HashMap<String, List<String>>()
+        val qids = found.values.mapNotNull { it.qid }.distinct()
+        for (batch in qids.chunked(50)) {
+            val e = get("https://www.wikidata.org/w/api.php?format=json&formatversion=2&action=wbgetentities&props=claims&ids=" + batch.joinToString("|")).optJSONObject("entities") ?: continue
+            for (id in batch) {
+                val claims = e.optJSONObject(id)?.optJSONObject("claims") ?: continue
+                countries[id] = listOf("P27", "P495").flatMap { p ->
+                    val a = claims.optJSONArray(p) ?: return@flatMap emptyList<String>()
+                    (0 until a.length()).mapNotNull { a.getJSONObject(it).optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") }
+                }.distinct()
+            }
+        }
+        val out = HashMap<String, String>()
+        for (n in names) {
+            val f = found[n]
+            if (f == null) { out[n] = "?"; continue }
+            val cs = f.qid?.let { countries[it] }.orEmpty().ifEmpty {
+                // Wikidata に国が無い：カテゴリ名（「日本のロック・バンド」「American rock singers」など）から
+                f.cats.flatMap { c -> catCountry.filter { (p, _) -> c.startsWith(p) }.map { it.second } }.distinct()
+            }
+            out[n] = if (cs.isEmpty()) "?" else cs.joinToString(",")
+        }
+        return out
     }
 }

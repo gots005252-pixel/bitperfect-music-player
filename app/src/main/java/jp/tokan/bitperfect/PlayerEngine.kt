@@ -278,16 +278,15 @@ class PlayerEngine private constructor(private val app: Application) {
             DiagLog.add("device", "${back.productName} came back — continuing at ${l.posMs / 1000}s")
             if (isActive()) restartOn(l) else { lost = null; lostJob?.cancel() }
         } else if (previous == null && device != null && onSpeaker && isActive() && renderer == null) {
-            // スピーカーで再生中にイヤホン等をつないだら、そちらへ切り替えて続きから
-            val s = _state.value
-            playIndex(s.index, s.positionMs)
+            // スピーカーで再生中にイヤホン等をつないだら、そちらへ切り替えて続きから（一時停止中なら一時停止のまま）
+            reopen()
         } else if (previous != null && previous.id != device?.id && isActive() && renderer == null && lost == null) {
             val s = _state.value
             val stillThere = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.id == previous.id }
             if (stillThere && device != null) {
                 // より上の種類の機器（USB DAC・有線）がつながった：そちらで続きから
                 DiagLog.add("device", "switching to ${device.productName} (higher priority output)")
-                playIndex(s.index, s.positionMs)
+                reopen()
             } else {
                 // 外れた：まず音を止め（スピーカーから鳴らないように）、同じ機器が戻るか少し待つ
                 player.pause()
@@ -450,7 +449,16 @@ class PlayerEngine private constructor(private val app: Application) {
         val before = _state.value
         _state.update(f)
         prefs.edit().putBoolean(key, value).apply()
-        if (before != _state.value && isActive()) playIndex(before.index, before.positionMs)
+        if (before != _state.value && isActive()) reopen(before)
+    }
+
+    /**
+     * 今の曲を、位置と「一時停止中かどうか」を保ったまま開き直す（設定の切替・出力機器の切替）。
+     * 一時停止中に開き直しても勝手に鳴り出さない。
+     */
+    private fun reopen(s: UiState = _state.value) {
+        if (s.current == null) return
+        playIndex(s.index, s.positionMs, paused = s.playState == PlayState.PAUSED)
     }
 
     // ---------- 再生制御 ----------
@@ -538,7 +546,8 @@ class PlayerEngine private constructor(private val app: Application) {
         }
     }
 
-    fun playIndex(i: Int, startMs: Long = 0) {
+    /** キューの i 番目を startMs から開く。paused = true なら、準備だけして一時停止の状態で止めておく。 */
+    fun playIndex(i: Int, startMs: Long = 0, paused: Boolean = false) {
         val track = _state.value.queue.getOrNull(i) ?: return
         stop()
         loadJob?.cancel()
@@ -591,7 +600,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 enhancer = fx
             }
             val tPrime = SystemClock.elapsedRealtime() - t0 - tProbe
-            startOutput(startMs, resumePaused = false)
+            startOutput(startMs, resumePaused = paused)
             // 実際に鳴らし始めたときだけ記録（出力機器がなく確認待ちのときは書かない）
             if (_state.value.playState == PlayState.PLAYING)
                 DiagLog.add("play", "start-up: decoder ${tProbe} ms, pre-analysis ${tPrime} ms" + if (usb?.let(UsbAudioMonitor::isBluetooth) == true) " (Bluetooth adds its own link and codec delay)" else "")
@@ -886,7 +895,10 @@ class PlayerEngine private constructor(private val app: Application) {
         renderer = r
         r?.let { prefs.edit().putString("castLocation", it.location).apply() }
         _state.update { it.copy(castName = r?.name) }
-        if (wasActive && s.current != null) playIndex(s.index, s.positionMs)
+        // 再生中なら新しい出力先で続きから。一時停止中は鳴らさず、位置だけ残す（再生ボタンで新しい出力先から続く）
+        if (wasActive && s.current != null) {
+            if (s.playState == PlayState.PAUSED) _state.update { it.copy(positionMs = s.positionMs) } else playIndex(s.index, s.positionMs)
+        }
     }
 
     private suspend fun castStart(r: DlnaRenderer, track: Track, startMs: Long) {

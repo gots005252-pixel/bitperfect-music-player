@@ -81,48 +81,81 @@ object Library {
 
     // ------------------------------------------------ 端末の音楽インデックス（MediaStore）
 
-    /** Android が既に読み取り済みのタグを一括取得（ファイルを開かないので高速）。 */
+    /**
+     * Android が既に読み取り済みのタグを一括取得（ファイルを開かないので高速）。
+     * 列は OS の版・機種で有無が違う（RELATIVE_PATH は Android 10、bitrate・genre は 11、bits_per_sample は 14 から）。
+     * 先にその端末にある列を調べ、ある列だけを名前で読む（位置で読むと、列が 1 つ欠けただけで全部ずれる・落ちる）。
+     */
     fun queryMediaStore(ctx: Context): List<Track> {
         val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val cols = arrayOf(
+        val where = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        val wanted = listOf(
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM_ARTIST, MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.ARTIST, "album_artist", MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.YEAR,
-            MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE,
-        ) + (if (android.os.Build.VERSION.SDK_INT >= 30) arrayOf("bitrate") else emptyArray()) +
-            (if (android.os.Build.VERSION.SDK_INT >= 34) arrayOf("bits_per_sample", "samplerate") else emptyArray()) +
-            arrayOf(MediaStore.Audio.Media.DATE_ADDED) + (if (android.os.Build.VERSION.SDK_INT >= 30) arrayOf("genre") else emptyArray())
+            "relative_path", "_data", MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE,
+            "bitrate", "bits_per_sample", "samplerate", MediaStore.Audio.Media.DATE_ADDED, "genre",
+        )
+        // 0 件の問い合わせで、この端末にある列の名前だけを得る
+        val available = runCatching {
+            ctx.contentResolver.query(base, null, "0", null, null)?.use { it.columnNames.toSet() }
+        }.getOrNull()
+        // どの版にもある基本の列（列の一覧が取れなかったとき・問い合わせに失敗したときの予備）
+        val basic = listOf(
+            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.YEAR,
+            MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE,
+        )
+        // 新しい OS では _data（ファイルの絶対パス）は読まない（relative_path で足りる）
+        val cols = (if (available != null) wanted.filter { it in available && !(it == "_data" && "relative_path" in available) } else basic).toTypedArray()
         val out = ArrayList<Track>()
-        // 機種によって無い列があれば、無しで読み直す（一覧が出なくなるのを防ぐ）
-        val cursor = try { ctx.contentResolver.query(base, cols, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null) }
-            catch (_: IllegalArgumentException) { ctx.contentResolver.query(base, cols.take(12).toTypedArray(), "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null) }
+        val cursor = try { ctx.contentResolver.query(base, cols, where, null, null) } catch (e: IllegalArgumentException) {
+            DiagLog.add("library", "MediaStore query failed (${e.message}) — retrying with basic columns")
+            ctx.contentResolver.query(base, basic.toTypedArray(), where, null, null)
+        }
         cursor?.use { c ->
+            fun idx(name: String) = c.getColumnIndex(name)
+            val iId = idx(MediaStore.Audio.Media._ID); val iName = idx(MediaStore.Audio.Media.DISPLAY_NAME); val iTitle = idx(MediaStore.Audio.Media.TITLE)
+            val iArtist = idx(MediaStore.Audio.Media.ARTIST); val iAlbumArtist = idx("album_artist"); val iAlbum = idx(MediaStore.Audio.Media.ALBUM)
+            val iAlbumId = idx(MediaStore.Audio.Media.ALBUM_ID); val iTrack = idx(MediaStore.Audio.Media.TRACK); val iYear = idx(MediaStore.Audio.Media.YEAR)
+            val iRel = idx("relative_path"); val iData = if (iRel < 0) idx("_data") else -1
+            val iDur = idx(MediaStore.Audio.Media.DURATION); val iSize = idx(MediaStore.Audio.Media.SIZE)
+            val iGenre = idx("genre")
+            fun str(i: Int): String? = if (i >= 0 && !c.isNull(i)) c.getString(i) else null
+            fun num(i: Int): Long = if (i >= 0 && !c.isNull(i)) c.getLong(i) else 0L
+            fun col(name: String) = num(idx(name))
             while (c.moveToNext()) {
-                val track = c.getInt(7) // 「ディスク番号×1000＋曲番号」
-                val dur = c.getLong(10)
-                fun col(name: String) = c.getColumnIndex(name).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getLong(it) } ?: 0L
+                val track = num(iTrack).toInt() // 「ディスク番号×1000＋曲番号」
+                val dur = num(iDur)
                 // ビットレートが記録されていなければ、ファイルの大きさと長さから平均を出す
-                val br = col("bitrate").takeIf { it > 0 } ?: if (dur > 0) c.getLong(11) * 8000 / dur else 0L
+                val br = col("bitrate").takeIf { it > 0 } ?: if (dur > 0) num(iSize) * 8000 / dur else 0L
                 out += Track(
-                    uri = ContentUris.withAppendedId(base, c.getLong(0)),
-                    fileName = c.getString(1) ?: "",
-                    title = clean(c.getString(2)),
-                    artist = clean(c.getString(3)),
-                    albumArtist = clean(c.getString(4)),
-                    album = clean(c.getString(5)),
-                    albumId = c.getLong(6),
+                    uri = ContentUris.withAppendedId(base, num(iId)),
+                    fileName = str(iName) ?: "",
+                    title = clean(str(iTitle)),
+                    artist = clean(str(iArtist)),
+                    albumArtist = clean(str(iAlbumArtist)),
+                    album = clean(str(iAlbum)),
+                    albumId = num(iAlbumId),
                     trackNo = track % 1000,
                     discNo = track / 1000,
-                    year = c.getInt(8),
-                    folder = c.getString(9) ?: "",
+                    year = num(iYear).toInt(),
+                    folder = str(iRel) ?: relativeFolder(str(iData)),
                     durationMs = dur,
                     bitrate = br.toInt(), bits = col("bits_per_sample").toInt(), sampleRate = col("samplerate").toInt(),
-                    genre = c.getColumnIndex("genre").takeIf { it >= 0 }?.let { clean(c.getString(it)) },
+                    genre = clean(str(iGenre)),
                     added = col(MediaStore.Audio.Media.DATE_ADDED),
                 )
             }
         }
         return out
+    }
+
+    /** Android 9 以前：ファイルの絶対パスから「Music/アーティスト/アルバム/」の形（relative_path と同じ）を作る。 */
+    private fun relativeFolder(path: String?): String {
+        val p = path ?: return ""
+        val rel = p.replace(Regex("^/storage/(emulated/\\d+|[^/]+)/"), "").replace(Regex("^/sdcard/"), "")
+        return rel.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
     }
 
     // 文字化けしたタグ（UTF-8 の日本語を Latin-1 などで読んだもの）は直して表示する

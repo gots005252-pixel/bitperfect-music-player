@@ -97,7 +97,8 @@ class PcmPlayer(private val listener: Listener) {
             var checkAt = android.os.SystemClock.elapsedRealtime() + 2_000
             var slowest = 0L      // この間で一番遅かった「デコード＋処理」（ミリ秒）
             val chunkMs = frames * 1000L / outFormat.sampleRate
-            t.play()
+            // 一時停止の状態で開いた（一時停止中のシーク・設定や機器の切替）ときは鳴らさない。再開は resume() が play() する
+            synchronized(lock) { if (!paused) t.play() }
             while (running) {
                 val t0 = android.os.SystemClock.elapsedRealtime()
                 var n = src.read(buf)
@@ -174,7 +175,7 @@ class PcmPlayer(private val listener: Listener) {
 
     fun pause() {
         val t = track ?: return
-        paused = true
+        synchronized(lock) { paused = true }
         try { t.pause() } catch (_: IllegalStateException) {}
     }
 

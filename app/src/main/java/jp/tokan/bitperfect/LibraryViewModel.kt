@@ -88,9 +88,16 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (!quiet) _state.update { it.copy(loading = true) }
         viewModelScope.launch {
             val (tracks, albums, artists, folders) = withContext(Dispatchers.IO) {
-                val t = with(Library) { Library.queryMediaStore(ctx).sortedByName { it.displayTitle } }
-                val al = Library.albumsOf(t)
-                Quad(t, al, Library.artistsOf(al), Library.foldersOf(t))
+                runCatching {
+                    val t = with(Library) { Library.queryMediaStore(ctx).sortedByName { it.displayTitle } }
+                    val al = Library.albumsOf(t)
+                    Quad(t, al, Library.artistsOf(al), Library.foldersOf(t))
+                }
+            }.getOrElse { e ->
+                // 読み込みに失敗しても落とさない（記録に残し、前の一覧のまま）
+                DiagLog.add("error", "library load failed: ${e.javaClass.simpleName}: ${e.message}")
+                _state.update { it.copy(loading = false) }
+                return@launch
             }
             byUri = tracks.associateBy { it.uri }
             _state.update { it.copy(loading = false, tracks = tracks, albums = albums, artists = artists, folders = folders) }

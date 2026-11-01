@@ -110,15 +110,29 @@ object ThemeSongs {
         synchronized(this) {
             if (building?.isAlive == true) { pending = all; return }
             val app = ctx.applicationContext
+            // 曲の形が前回の確認から変わっておらず、確認から 1 日以内なら省く（起動のたびに全曲を見直さない）。
+            // 期限切れ（作品データ 7 日・歌手 60 日・曲 90 日）の取り直しは、翌日以降の確認で行われる
+            val p = app.getSharedPreferences("background", Context.MODE_PRIVATE)
+            val sig0 = SmartLists.signature(all)
+            val age = System.currentTimeMillis() - p.getLong("themeCheckedAt", 0)
+            if (p.getLong("themeCheckedSig", 0) == sig0 && age in 0 until 24L * 3600 * 1000) {
+                DiagLog.add("bg", "theme-song check skipped (library unchanged, last checked ${age / 60_000} min ago)")
+                return
+            }
             building = Thread {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 var list: List<Track>? = all
                 DiagLog.add("bg", "theme-song check started (${all.size} songs)")
                 while (list != null) {
+                    val stampBefore = dataStamp(app)
+                    val errorsBefore = errors
                     runCatching { entries(app) }
                     runCatching { scanTracks(app, list) }.onFailure { lastError = it.toString(); errors++ }
                     runCatching { scanArtists(app, list) }
-                    version.value++
+                    // 結果が実際に変わったときだけ知らせる（一覧の作り直しのきっかけ）
+                    if (dataStamp(app) != stampBefore) version.value++
+                    // 通信の失敗が無く最後まで見られたときだけ「確認済み」とする（失敗があれば次回もう一度）
+                    if (errors == errorsBefore) p.edit().putLong("themeCheckedSig", SmartLists.signature(list)).putLong("themeCheckedAt", System.currentTimeMillis()).apply()
                     list = synchronized(this) { pending.also { pending = null } }
                 }
                 progress = ""

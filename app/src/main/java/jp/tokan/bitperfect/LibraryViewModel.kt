@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,10 +56,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(playlists = Library.loadPlaylists(ctx)) }
         refresh()
         runCatching { ctx.contentResolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer) }
-        // Wikipedia の結果が増えたら、主題歌の一覧を裏で作り直しておく
+        // Wikipedia の結果が増えたら、主題歌の一覧を裏で作り直しておく（続けて増えたときは最後の 1 回だけ）
         viewModelScope.launch {
-            ThemeSongs.version.collect { v ->
-                if (v == 0) return@collect
+            ThemeSongs.version.collectLatest { v ->
+                if (v == 0) return@collectLatest
                 kotlinx.coroutines.delay(5000)
                 while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
                 val t = _state.value.tracks
@@ -67,8 +68,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
         // アーティストの国（Wikidata）が分かってきたら、洋楽・邦楽を指定したテーマの一覧を作り直しておく
         viewModelScope.launch {
-            ArtistRegion.version.collect { v ->
-                if (v == 0 || (v % 5 != 0 && ArtistRegion.running)) return@collect
+            ArtistRegion.version.collectLatest { v ->
+                if (v == 0 || (v % 5 != 0 && ArtistRegion.running)) return@collectLatest
+                kotlinx.coroutines.delay(3000) // 続けて増えたときは最後の 1 回だけ
                 while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
                 val t = _state.value.tracks
                 withContext(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, t, ThemeLists.list(ctx).filter(ThemeLists::usesRegion).map { "theme:$it" }.toSet()) } }
@@ -81,12 +83,21 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 
+    private var refreshJob: kotlinx.coroutines.Job? = null
+    /** 前回、裏の処理（写真・主題歌・国・自動一覧）を走らせたときのライブラリの形。同じなら走らせない。 */
+    private var lastBackgroundSig: Long? = null
+
+    /**
+     * ライブラリを読み直す。続けて呼ばれたら（タグ編集の直後と変更通知など）、前の読み直しは取り消して最後の 1 回だけにする。
+     * 裏の処理は、曲の形（SmartLists.signature）が前回と変わったときだけ走らせる。
+     */
     fun refresh(quiet: Boolean = false) {
         val granted = ctx.checkSelfPermission(Library.audioPermission) == PackageManager.PERMISSION_GRANTED
         _state.update { it.copy(hasPermission = granted) }
         if (!granted) return
         if (!quiet) _state.update { it.copy(loading = true) }
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             val (tracks, albums, artists, folders) = withContext(Dispatchers.IO) {
                 runCatching {
                     val t = with(Library) { Library.queryMediaStore(ctx).sortedByName { it.displayTitle } }
@@ -103,13 +114,17 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(loading = false, tracks = tracks, albums = albums, artists = artists, folders = folders) }
             // 以下の裏の処理（通信・計算が多い）は、CD ドライブを使っている間は終わるまで待つ
             while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
+            val sig = withContext(Dispatchers.Default) { SmartLists.signature(tracks) }
+            if (sig == lastBackgroundSig) return@launch
+            lastBackgroundSig = sig
             // アーティストの写真を裏で先に取っておく（一覧を開いたときにすぐ出るように）
             ArtistPhotos.prefetch(ctx, artists.map { it.name })
             // 主題歌の作品データ（Wikipedia・Wikidata）も裏で用意しておく
             ThemeSongs.prefetch(ctx, tracks)
             ArtistRegion.prefetch(ctx, tracks)
             // 自動のプレイリスト：曲の追加・削除があれば裏で作り直して保存しておく
-            launch(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, tracks) } }
+            // 次の読み直しで取り消されないよう、この処理とは別に走らせる
+            viewModelScope.launch(Dispatchers.IO) { runCatching { SmartLists.refreshStale(ctx, tracks) } }
         }
     }
 

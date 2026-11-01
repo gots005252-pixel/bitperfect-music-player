@@ -44,8 +44,42 @@ object SmartLists {
     private fun file(ctx: Context, kind: String) = java.io.File(java.io.File(ctx.filesDir, "smart").apply { mkdirs() },
         if (kind.startsWith("theme:")) "theme_" + Integer.toHexString(kind.hashCode()) + ".json" else "$kind.json")
 
-    /** ライブラリの「形」（曲の追加・削除で変わる）。 */
-    fun signature(all: List<Track>): Long = all.fold(all.size.toLong()) { a, t -> a + t.uri.toString().hashCode() * 31L + t.durationMs }
+    /**
+     * ライブラリの「形」：曲の追加・削除に加え、選曲に使うタグ（曲名・歌手・アルバム・年・ジャンル）の書き換えでも変わる。
+     * 曲ごとの 64bit のかき混ぜ値の合計なので、並び順には左右されず、偶然の一致もまず起きない。
+     */
+    fun signature(all: List<Track>): Long {
+        var acc = all.size.toLong()
+        for (t in all) {
+            val h = (t.uri.toString().hashCode().toLong() shl 32) xor
+                (listOf(t.durationMs, t.title, t.artist, t.albumArtist, t.album, t.year, t.genre).hashCode().toLong() and 0xFFFFFFFFL)
+            acc += mix64(h)
+        }
+        return acc
+    }
+
+    private fun mix64(x0: Long): Long { // splitmix64 の仕上げ
+        var x = x0 + -0x61c8864680b583ebL
+        x = (x xor (x ushr 30)) * -0x40a7b892e31b1a47L
+        x = (x xor (x ushr 27)) * -0x6b2fb644ecceee15L
+        return x xor (x ushr 31)
+    }
+
+    // 一覧ごとの「作成中」の鍵。同じ一覧を同時に作らない（画面と裏の作り直しが重なっても 1 回だけ）
+    private val buildLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    /**
+     * 一覧を返す唯一の窓口。保存した一覧が新しければそれを、古ければ作り直して保存する。
+     * 同じ一覧を別のスレッドが作っている最中なら、それが終わるのを待ってから（多くは）その結果を使う。
+     * force = true（「更新」）のときは必ず作り直す。
+     */
+    fun ensure(ctx: Context, kind: String, all: List<Track>, force: Boolean = false): Result {
+        if (all.isEmpty()) return build(ctx, kind, all)
+        synchronized(buildLocks.getOrPut(kind) { Any() }) {
+            if (!force) saved(ctx, kind, all)?.let { (r, stale) -> if (!stale) return r }
+            return buildAndSave(ctx, kind, all)
+        }
+    }
 
     private fun today(): Int { val c = Calendar.getInstance(); return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR) }
 
@@ -94,9 +128,8 @@ object SmartLists {
         if (all.isEmpty()) return
         for (k in kinds + (only?.filter { it.startsWith("theme:") } ?: emptyList())) {
             if (only != null && k !in only) continue
-            if (!file(ctx, k).exists()) continue
-            val s = saved(ctx, k, all) ?: continue
-            if (s.second && k != "ranking") runCatching { buildAndSave(ctx, k, all) }
+            if (!file(ctx, k).exists() || k == "ranking") continue // ランキングは開くたびに作るので裏では作らない
+            runCatching { ensure(ctx, k, all) }
         }
     }
 
@@ -197,7 +230,10 @@ object SmartLists {
      *     ローマ字の名前 → 曲名の 3 割以上に日本語（カタカナも含む）があれば日本（YUKI・Superfly など）
      *  3. オムニバス・不明なアーティスト：その曲名で
      */
-    fun prepareRegion(ctx: Context, all: List<Track>) {
+    fun prepareRegion(ctx: Context, all: List<Track>) = synchronized(regionLock) { prepareRegionLocked(ctx, all) }
+    private val regionLock = Any()
+
+    private fun prepareRegionLocked(ctx: Context, all: List<Track>) {
         val sig = signature(all) + ArtistRegion.version.value * 7919L
         if (sig == regionSig && region.isNotEmpty()) return
         val verdict = HashMap<String, Region>()

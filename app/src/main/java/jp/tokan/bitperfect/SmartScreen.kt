@@ -69,10 +69,11 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
         if (all.isEmpty()) { if (!lib.loading) res = SmartLists.build(ctx, kind, all); return@LaunchedEffect }
         val force = reload != handled; handled = reload
         if (force) res = null
+        // 保存した一覧をまず出す。古ければ作り直しは SmartLists.ensure に任せる（裏の作り直しと重なっても 1 回だけ作る）
         val s = if (force) null else withContext(Dispatchers.IO) { SmartLists.saved(ctx, kind, all) }
         if (s != null) { res = s.first; if (!s.second) return@LaunchedEffect }
         updating = true
-        val r = withContext(Dispatchers.IO) { runCatching { SmartLists.buildAndSave(ctx, kind, all) }.getOrDefault(SmartLists.Result(emptyList(), "")) }
+        val r = withContext(Dispatchers.IO) { runCatching { SmartLists.ensure(ctx, kind, all, force) }.getOrDefault(SmartLists.Result(emptyList(), "")) }
         res = r; updating = false
     }
     Column(Modifier.fillMaxSize()) {

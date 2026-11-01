@@ -47,7 +47,7 @@ data class UiState(
     val normalize: Boolean = true,       // 曲間の音量をそろえる
     val wholeTrack: Boolean = true,      // 曲全体の解析が終わったら、その値で一定に（それまでは連続可変）
     val crossfeed: Boolean = false,      // ヘッドホン用クロスフィード
-    val tone: ToneSettings = ToneSettings(), // 音色（カセット・レコード・真空管）とイコライザー
+    val tone: ToneSettings = ToneSettings(), // 音色（カセット・レコード・真空管）と声の明瞭化
     // 表示
     val sourceShort: String? = null,     // 例「FLAC · 24bit · 96kHz」
     val route: String = "",              // 例「DAC 直結 24bit / 96kHz」「OS ミキサー経由」
@@ -206,8 +206,6 @@ class PlayerEngine private constructor(private val app: Application) {
                 crossfeed = prefs.getBoolean("crossfeed", false),
                 tone = ToneSettings(
                     character = prefs.getString("toneCharacter", ToneSettings.OFF)?.takeIf { c -> c in ToneSettings.characters } ?: ToneSettings.OFF,
-                    bassDb = prefs.getInt("toneBass", 0).coerceIn(-ToneSettings.MAX_DB, ToneSettings.MAX_DB),
-                    trebleDb = prefs.getInt("toneTreble", 0).coerceIn(-ToneSettings.MAX_DB, ToneSettings.MAX_DB),
                     vocal = prefs.getBoolean("toneVocal", false),
                     noise = prefs.getBoolean("toneNoise", true),
                 ),
@@ -444,13 +442,12 @@ class PlayerEngine private constructor(private val app: Application) {
         enhancer?.crossfeed = on
     }
 
-    /** 音色・イコライザー（再生中もそのまま切り替わる。保存して次回も使う）。 */
-    fun setTone(t: ToneSettings) {
-        val v = t.copy(bassDb = t.bassDb.coerceIn(-ToneSettings.MAX_DB, ToneSettings.MAX_DB), trebleDb = t.trebleDb.coerceIn(-ToneSettings.MAX_DB, ToneSettings.MAX_DB))
+    /** 音色・声の明瞭化（再生画面のボタン。再生中もそのまま切り替わる。保存して次回も使う）。 */
+    fun setTone(v: ToneSettings) {
         if (v == _state.value.tone) return
         _state.update { it.copy(tone = v) }
-        prefs.edit().putString("toneCharacter", v.character).putInt("toneBass", v.bassDb).putInt("toneTreble", v.trebleDb)
-            .putBoolean("toneVocal", v.vocal).putBoolean("toneNoise", v.noise).apply()
+        prefs.edit().putString("toneCharacter", v.character).putBoolean("toneVocal", v.vocal).putBoolean("toneNoise", v.noise)
+            .remove("toneBass").remove("toneTreble").apply()
         enhancer?.tone = v
     }
 

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -97,7 +98,7 @@ private fun routeColors(ok: Boolean?): Pair<Color, Color> = when (ok) {
 }
 
 // ---------------------------------------------------------------- 再生画面（全画面）
-// 画面に常に出すのは「曲・シーク・操作・音量・出力の状態」だけ。音質の切替は「サウンド」シート、技術情報は「詳細」シートへ。
+// 画面に常に出すのは「曲・シーク・操作・音量・音色ボタン・出力の状態」だけ。音質の切替は「サウンド」シート、技術情報は「詳細」シートへ。
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -146,7 +147,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "Repeat", s.repeat != Repeat.OFF, vm::cycleRepeat)
         }
 
-        if (s.castName == null) VolumeRow(s.volumeDb, vm::setVolumeDb)
+        if (s.castName == null) { VolumeRow(s.volumeDb, vm::setVolumeDb); CharacterButtons(s.tone, vm::setTone) }
         else Text(
             I18n.f("Playing on {0}. Use the amp’s volume control.", s.castName ?: ""),
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
@@ -192,8 +193,7 @@ private fun StatusRow(s: UiState, onRoute: () -> Unit, onSound: () -> Unit) {
         playing -> routeLabel(s.route) + (s.bitExact?.let { " · " + tr(if (it) "Unprocessed" else "Processed") } ?: "")
         else -> routeLabel(s.usbName ?: "No output device")
     }
-    val active = listOf(s.bandOpt, s.normalize, s.crossfeed, s.tone.character != ToneSettings.OFF,
-        s.tone.bassDb != 0 || s.tone.trebleDb != 0, s.tone.vocal).count { it }
+    val active = listOf(s.bandOpt, s.normalize, s.crossfeed).count { it }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clip(RoundedCornerShape(50)).clickable(onClick = onRoute).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
@@ -267,7 +267,6 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
             info = "Crossfeed" to "For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.",
             onChange = vm::setCrossfeed,
         )
-        ToneSettingsRows(s.tone, vm::setTone)
         SettingRow(
             Icons.Loud, "Loudness compensation", "Always on", active = s.volumeDb < 0f,
             info = "Loudness compensation" to "Our ears lose bass at low volume. When you lower the in-app volume, bass (below 180 Hz) and a little treble are raised to about 70% of the ISO 226 equal-loudness correction. Inactive at max volume.",
@@ -279,46 +278,33 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
     }
 }
 
-/** 音色（カセット・レコード・真空管）とイコライザー（低音・高音・声の明瞭化）。どれも再生中にそのまま切り替わる。 */
+/**
+ * 再生画面の音色ボタン：カセット・レコード・真空管（どれか 1 つ。選んでいるボタンをもう一度押すとオフ）と声の明瞭化。
+ * どれも再生中にそのまま切り替わり、次回も残る。カセット・レコードを選んでいる間だけ、ヒス・針音の有無を切り替えられる。
+ */
 @Composable
-private fun ToneSettingsRows(t: ToneSettings, onChange: (ToneSettings) -> Unit) {
-    SettingRow(
-        Icons.Disc, "Character", null, active = t.character != ToneSettings.OFF,
-        info = "Character" to "Gives the sound the feel of an analog source. Quiet passages stay as they are; louder ones take on the character.\n\n" +
-            "Cassette: tape head bump around 70 Hz, treble that rolls off from about 13 kHz, tape saturation that compresses treble first, slow wow and fast flutter, and faint tape hiss.\n" +
-            "Vinyl: bass below 150 Hz in mono and about 25 dB channel separation as on a cut record, a little low-mid warmth, treble rolling off from about 16 kHz, slight even-order distortion, surface noise and occasional crackle.\n" +
-            "Tube: asymmetric soft saturation like a triode stage (mainly the 2nd harmonic, about 2% at −12 dBFS), a slight bass fullness, and the gentle treble roll-off of an output transformer.",
-    )
-    Row(Modifier.fillMaxWidth().padding(start = 70.dp, end = 16.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(ToneSettings.OFF to "Off", ToneSettings.CASSETTE to "Cassette", ToneSettings.VINYL to "Vinyl", ToneSettings.TUBE to "Tube").forEach { (k, label) ->
-            FilterChip(selected = t.character == k, onClick = { onChange(t.copy(character = k)) }, label = { FitText(label) })
+private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf(ToneSettings.CASSETTE to "Cassette", ToneSettings.VINYL to "Vinyl", ToneSettings.TUBE to "Tube").forEach { (k, label) ->
+            FilterChip(selected = t.character == k, onClick = { onChange(t.copy(character = if (t.character == k) ToneSettings.OFF else k)) }, label = { FitText(label) })
         }
+        FilterChip(selected = t.vocal, onClick = { onChange(t.copy(vocal = !t.vocal)) }, label = { FitText("Vocal clarity") })
+        InfoButton("Character", CHARACTER_INFO)
     }
-    if (t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL) Row(Modifier.fillMaxWidth().padding(start = 70.dp, end = 16.dp, bottom = 4.dp)) {
+    if (t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         FilterChip(selected = t.noise, onClick = { onChange(t.copy(noise = !t.noise)) },
             label = { FitText(if (t.character == ToneSettings.CASSETTE) "Tape hiss" else "Surface noise & crackle") })
     }
-    ToneSlider("Bass", "Raises or lowers everything below about 100 Hz (shelving filter). The level is lowered first by the amount you boost, so it never clips.", t.bassDb) { onChange(t.copy(bassDb = it)) }
-    ToneSlider("Treble", "Raises or lowers everything above about 8 kHz (shelving filter). The level is lowered first by the amount you boost, so it never clips.", t.trebleDb) { onChange(t.copy(trebleDb = it)) }
-    SwitchRow(
-        Icons.Podcast, "Vocal clarity", null, t.vocal,
-        info = "Vocal clarity" to "Makes voices stand out: +3 dB around 3 kHz, where speech is easiest to understand, and −1.5 dB around 250 Hz, where boominess masks it. Useful for podcasts, radio and busy mixes.",
-        onChange = { onChange(t.copy(vocal = it)) },
-    )
 }
 
-/** −12〜+12 dB を 1 dB 刻みで動かす行（右端の値をタップすると 0 dB に戻す）。 */
-@Composable
-private fun ToneSlider(title: String, info: String, db: Int, onChange: (Int) -> Unit) {
-    SettingRow(Icons.Tune, title, null, active = db != 0, info = title to info) {
-        TextButton(onClick = { onChange(0) }, enabled = db != 0) { Text(if (db == 0) "0 dB" else "${ToneSettings.signed(db)} dB") }
-    }
-    Slider(
-        value = db.toFloat(), onValueChange = { v -> onChange(v.roundToInt()) },
-        valueRange = -ToneSettings.MAX_DB.toFloat()..ToneSettings.MAX_DB.toFloat(), steps = ToneSettings.MAX_DB * 2 - 1,
-        modifier = Modifier.fillMaxWidth().padding(start = 70.dp, end = 24.dp),
-    )
-}
+private const val CHARACTER_INFO = "Gives the sound the feel of an analog source. Quiet passages stay as they are; louder ones take on the character.\n\n" +
+            "Cassette: tape head bump around 70 Hz, treble that rolls off from about 13 kHz, tape saturation that compresses treble first, slow wow and fast flutter, and faint tape hiss.\n" +
+            "Vinyl: bass below 150 Hz in mono and about 25 dB channel separation as on a cut record, a little low-mid warmth, treble rolling off from about 16 kHz, slight even-order distortion, surface noise and occasional crackle.\n" +
+            "Tube: asymmetric soft saturation like a triode stage (mainly the 2nd harmonic, about 2% at −12 dBFS), a slight bass fullness, and the gentle treble roll-off of an output transformer." + "\n\n" +
+    "Makes voices stand out: +3 dB around 3 kHz, where speech is easiest to understand, and −1.5 dB around 250 Hz, where boominess masks it. Useful for podcasts, radio and busy mixes."
 
 /** アプリ内音量。-60〜0 dB を 1 dB 刻み。 */
 @Composable
@@ -404,11 +390,7 @@ private fun DetailsSheet(s: UiState) {
                     ToneSettings.TUBE -> "Tube"
                     else -> "Off"
                 })
-                Item("Tone control", listOfNotNull(
-                    s.tone.bassDb.takeIf { it != 0 }?.let { "Bass ${ToneSettings.signed(it)} dB" },
-                    s.tone.trebleDb.takeIf { it != 0 }?.let { "Treble ${ToneSettings.signed(it)} dB" },
-                    "Vocal clarity".takeIf { s.tone.vocal },
-                ).joinToString(" · ").ifEmpty { "Flat" })
+                Item("Vocal clarity", if (s.tone.vocal) "On: +3 dB around 3 kHz, −1.5 dB around 250 Hz" else "Off")
                 Item("Status", s.fxInfo?.ifEmpty { null } ?: "No processing")
                 Item("In-app volume", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")
             }

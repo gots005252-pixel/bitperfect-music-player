@@ -9,17 +9,15 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * 音色（カセット・レコード・真空管）とイコライザー（低音・高音・声の明瞭化）の設定。
+ * 音色（カセット・レコード・真空管）と声の明瞭化の設定（再生画面のボタンで切り替える）。
  * 初期値はすべてオフ。オフのままなら処理系は何もしない（加工なしの判定にも含まれる）。
  */
 data class ToneSettings(
     val character: String = OFF,  // OFF / CASSETTE / VINYL / TUBE（どれか 1 つ）
-    val bassDb: Int = 0,          // 低音（105 Hz 以下のシェルフ）−12〜+12 dB
-    val trebleDb: Int = 0,        // 高音（8 kHz 以上のシェルフ）−12〜+12 dB
     val vocal: Boolean = false,   // 声の明瞭化（3 kHz 付近を +3 dB、250 Hz 付近を −1.5 dB）
     val noise: Boolean = true,    // カセットのヒス・レコードの針音も再現する
 ) {
-    val isFlat: Boolean get() = character == OFF && bassDb == 0 && trebleDb == 0 && !vocal
+    val isFlat: Boolean get() = character == OFF && !vocal
 
     /** 記録・処理の状態表示用（英語。画面では部分ごとに訳す）。 */
     fun parts(): List<String> = buildList {
@@ -28,8 +26,6 @@ data class ToneSettings(
             VINYL -> add(if (noise) "Vinyl" else "Vinyl (no crackle)")
             TUBE -> add("Tube")
         }
-        if (bassDb != 0) add("Bass ${signed(bassDb)} dB")
-        if (trebleDb != 0) add("Treble ${signed(trebleDb)} dB")
         if (vocal) add("Vocal clarity")
     }
 
@@ -39,8 +35,6 @@ data class ToneSettings(
         const val VINYL = "vinyl"
         const val TUBE = "tube"
         val characters = listOf(OFF, CASSETTE, VINYL, TUBE)
-        const val MAX_DB = 12
-        fun signed(v: Int) = if (v > 0) "+$v" else "−${-v}"
     }
 }
 
@@ -60,12 +54,10 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     private val nyq = fs / 2.0
     private fun f(hz: Double) = min(hz, nyq * 0.9) // 低いサンプルレートでも成り立つように
 
-    // ---- イコライザー ----
-    private val bass = Array(ch) { Biquad() }
-    private val treble = Array(ch) { Biquad() }
+    // ---- 声の明瞭化 ----
     private val presence = Array(ch) { Biquad() }
     private val mud = Array(ch) { Biquad() }
-    private var preGain = 1.0 // 持ち上げた分だけ先に下げる（音割れ防止）
+    private val preGain = 10.0.pow(-3.0 / 20) // 3 kHz を +3 dB 持ち上げる分、先に下げる（音割れ防止）
 
     // ---- 音色：非線形の前後の固定フィルター（チャンネルごと）----
     private var before: Array<Array<Biquad>> = emptyArray()
@@ -108,13 +100,9 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         cur = t
         val fsd = fs.toDouble()
         for (c in 0 until ch) {
-            bass[c].lowShelf(105.0, fsd, t.bassDb.toDouble())
-            treble[c].highShelf(f(8000.0), fsd, t.trebleDb.toDouble())
             presence[c].peaking(f(3000.0), fsd, 3.0, 0.9)
             mud[c].peaking(250.0, fsd, -1.5, 0.8)
         }
-        val boost = listOf(t.bassDb.toDouble(), t.trebleDb.toDouble(), if (t.vocal) 3.0 else 0.0).maxOrNull()!!.coerceAtLeast(0.0)
-        preGain = 10.0.pow(-boost / 20)
         if (!characterChanged) return
         // 音色の固定フィルター
         fun chain(vararg mk: (Biquad) -> Unit) = Array(ch) { Array(mk.size) { i -> Biquad().also(mk[i]) } }
@@ -142,7 +130,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
 
     /** シーク時などに内部状態だけ消す。 */
     fun reset() {
-        bass.forEach(Biquad::reset); treble.forEach(Biquad::reset); presence.forEach(Biquad::reset); mud.forEach(Biquad::reset)
+        presence.forEach(Biquad::reset); mud.forEach(Biquad::reset)
         before.forEach { it.forEach(Biquad::reset) }; after.forEach { it.forEach(Biquad::reset) }
         emph.forEach(Biquad::reset); deemph.forEach(Biquad::reset); dc.forEach(Biquad::reset); crackle.forEach(Biquad::reset)
         sideHp.reset(); ring.forEach { it.fill(0.0) }; surfaceLp.fill(0.0); clickEnv = 0.0
@@ -152,13 +140,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     fun process(x: DoubleArray) {
         val t = cur ?: return
         if (t.isFlat) return
-        if (t.bassDb != 0 || t.trebleDb != 0 || t.vocal) for (c in 0 until ch) {
-            var y = x[c] * preGain
-            if (t.bassDb != 0) y = bass[c].process(y)
-            if (t.trebleDb != 0) y = treble[c].process(y)
-            if (t.vocal) { y = mud[c].process(y); y = presence[c].process(y) }
-            x[c] = y
-        }
+        if (t.vocal) for (c in 0 until ch) x[c] = presence[c].process(mud[c].process(x[c] * preGain))
         when (t.character) {
             ToneSettings.CASSETTE -> cassette(x, t.noise)
             ToneSettings.VINYL -> vinyl(x, t.noise)

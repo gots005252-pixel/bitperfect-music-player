@@ -148,15 +148,15 @@ object Ripper {
         }
         drive = dr; device = dr.device
         _state.value = RipState(phase = RipState.Phase.LOADING, driveName = dr.name, step = "Reading the disc…")
-        // ディスクが回り始めるまで待つ（最大 30 秒）
+        // ディスクが回り始めるまで待つ（最大 30 秒）。通信が乱れただけ（立て直し済み）のときも待って聞き直す
         var waited = 0
         while (true) {
             try { dr.testUnitReady(); break } catch (e: CdException) {
                 if (e.kind == CdException.Kind.NO_DISC) { _state.value = RipState(phase = RipState.Phase.NO_DISC, driveName = dr.name); return }
+                if (e.kind == CdException.Kind.DISCONNECTED) { CdDriveHub.invalidate(); _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, message = e.message); return }
                 if (waited >= 30000) { _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, message = e.message); return }
                 delay(1000); waited += 1000
             } catch (e: Exception) {
-                if (e is CdException && e.kind == CdException.Kind.DISCONNECTED) CdDriveHub.invalidate()
                 _state.value = RipState(phase = RipState.Phase.ERROR, driveName = dr.name, message = e.message); return
             }
         }
@@ -281,8 +281,9 @@ object Ripper {
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "TokanPlayer:rip").apply { setReferenceCounted(false); acquire(8 * 60 * 60 * 1000L) }
             kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { runCatching { wl.release() } }
             RipService.askOnce(app) // スタンバイ中に止められないよう、電池の最適化の対象外にするか 1 回だけ尋ねる
-            appCtx = app; active = dr
+            appCtx = app; active = dr; lowPower = false; reconnects = 0
             if (quiet) dr.setSpeed(8 * 176) else dr.setSpeed(0xFFFF) // 8 倍速 ＝ 静か
+            DiagLog.add("cd", "import started: ${dr.name} · ${tracks.size} tracks · ${if (verify) "secure (2 passes)" else "1 pass"} · ${if (quiet) "quiet 8x" else "max speed"} · offset $readOffset · ${format}")
             val passes = if (verify) 2 else 1
             val totalSectors = tracks.sumOf { it.sectors }.toLong() * passes
             var doneSectors = 0L
@@ -312,6 +313,7 @@ object Ripper {
                 if (!isActive) break
                 try {
                     val (readResult, raw, skip) = ripTrack(app, dr, toc, t, ::advance)
+                    DiagLog.add("cd", "track ${t.number} read: $readResult")
                     // FLAC 化と保存は次のトラックを読みながら（1 曲ずつ順に）
                     saving += async(encoder) {
                         val r = try { encodeAndSave(app, raw, skip, toc, t, s); readResult } catch (e: Exception) {
@@ -321,18 +323,23 @@ object Ripper {
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
                     _state.update { it.copy(message = e.message, results = it.results + (t.number to RipResult.FAILED)) }
+                    DiagLog.add("cd", "track ${t.number} failed: ${e.javaClass.simpleName}: ${e.message}")
                     if (e is CdException && e.kind == CdException.Kind.DISCONNECTED) { CdDriveHub.invalidate(); stoppedByDisconnect = true; break }
                 }
             }
             if (saving.any { it.isActive }) _state.update { it.copy(step = "Saving", progress = 1f) }
             saving.forEach { it.await() }
+            DiagLog.add("cd", "import finished: " + _state.value.results.values.groupingBy { it }.eachCount().entries.joinToString { "${it.key}=${it.value}" } +
+                " · reconnects $reconnects" + (if (lowPower) " · continued at reduced speed" else "") + (if (stoppedByDisconnect) " · stopped: drive lost" else ""))
             _state.update { st ->
                 // 途中で止まったら、まだ終わっていない曲だけを選んだ状態にして「取り込む」で続きから再開できるように
                 val ok = st.results.filterValues { it != RipResult.FAILED }.keys
                 val remaining = tracks.map { it.number }.filter { it !in ok }.toSet()
                 st.copy(phase = RipState.Phase.DONE, step = "", progress = 1f,
                     selected = if (stoppedByDisconnect && remaining.isNotEmpty()) remaining else st.selected,
-                    message = if (stoppedByDisconnect) "Connection to the drive was lost. Reconnect it and tap “Import again” to continue with the remaining tracks." else st.message)
+                    message = if (stoppedByDisconnect) "Connection to the drive was lost. Reconnect it and tap “Import again” to continue with the remaining tracks."
+                        else if (lowPower) I18n.f("The drive dropped off USB {0} time(s), usually because the phone can't supply enough power, so the rest was read at 8x. A powered USB hub or the drive's own power adapter makes importing stable.", reconnects)
+                        else st.message)
             }
             onSaved()
             if (ejectWhenDone) runCatching { (active ?: dr).eject() }
@@ -346,15 +353,22 @@ object Ripper {
 
     // 取り込み中のドライブ（通信が切れてつなぎ直したら差し替わる）
     @Volatile private var active: UsbCdDrive? = null
+    /** 本当に外れて戻ってきたあと、回転を落として読んでいる（USB の電力不足で外れることが多いため）。 */
+    @Volatile private var lowPower = false
+    @Volatile private var reconnects = 0
     private var appCtx: Context? = null
 
     /**
-     * 通信が切れたとき：ドライブが戻るのを最大 3 分待ってつなぎ直し、同じディスクか確かめてから続きを読む。
+     * ドライブが本当に外れたとき（USB の一覧から消えた）：戻るのを最大 3 分待ってつなぎ直し、同じディスクか確かめてから続きを読む。
      * 読み終えた部分は一時ファイルに残っているので、切れた位置から再開できる。
+     * つながったままの通信の乱れはここに来ない（UsbCdDrive が立て直して同じ接続でやり直す）。
+     * 外れる原因の多くはスマホからの給電不足（回転を上げるときに電流が増える）なので、戻ったあとは 8 倍速に落として読む。
      */
     private suspend fun reconnect(toc: CdToc): UsbCdDrive {
         val ctx = appCtx ?: throw CdException("Lost connection to the CD drive", CdException.Kind.DISCONNECTED)
         CdDriveHub.invalidate()
+        reconnects++
+        DiagLog.add("cd", "drive disappeared from USB (reconnect #$reconnects) — waiting up to 3 min for it to come back")
         val prevStep = _state.value.step
         _state.update { it.copy(step = "Reconnecting") }
         val deadline = System.currentTimeMillis() + 180_000
@@ -375,17 +389,21 @@ object Ripper {
                     }
                     val t2 = d.readToc()
                     if (t2.leadout != toc.leadout || t2.tracks.size != toc.tracks.size) throw CdException("A different disc is in the drive")
-                    if (quiet) d.setSpeed(8 * 176) else d.setSpeed(0xFFFF)
+                    lowPower = true
+                    d.setSpeed(8 * 176) // 給電不足で外れた可能性が高いので、静かな速さ（8 倍速）で続ける
+                    DiagLog.add("cd", "drive is back (${d.name}) — same disc, continuing at 8x to reduce power draw")
                     drive = d; device = d.device; active = d
                     _state.update { it.copy(step = prevStep, driveName = d.name) }
                     return d
                 } catch (e: CdException) {
-                    if (e.kind != CdException.Kind.DISCONNECTED) throw e
+                    if (e.kind == CdException.Kind.TRANSPORT) { delay(1500); continue } // 戻った直後で通信が落ち着かない：もう一度
+                    if (e.kind != CdException.Kind.DISCONNECTED) { DiagLog.add("cd", "reconnect gave up: ${e.message}"); throw e }
                     CdDriveHub.invalidate()
                 }
             }
             delay(1500)
         }
+        DiagLog.add("cd", "drive did not come back within 3 min")
         throw CdException("The drive did not come back", CdException.Kind.DISCONNECTED)
     }
 
@@ -536,11 +554,10 @@ object Ripper {
 
     /** 読めない箇所は小さく区切って読み直し、それでも駄目なセクタは無音で埋める。戻り値は読めなかったセクタ数。 */
     private fun readSafe(dr: UsbCdDrive, lba: Int, n: Int, dst: ByteArray): Int {
-        var lost = 0
         repeat(3) {
             try { dr.readAudio(lba, n, dst); return 0 } catch (e: CdException) {
-                // USB が抜けた・電力不足で止まった：無音で埋めずに中断する
-                if (e.kind == CdException.Kind.DISCONNECTED && ++lost >= 2) throw e
+                // USB から外れた（電力不足など）：無音で埋めずに中断し、つなぎ直してから同じ場所を読む
+                if (e.kind == CdException.Kind.DISCONNECTED) throw e
             } catch (_: java.io.IOException) {}
         }
         var bad = 0

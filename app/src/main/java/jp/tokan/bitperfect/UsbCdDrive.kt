@@ -28,7 +28,11 @@ data class CdTrack(val number: Int, val lba: Int, val sectors: Int, val audio: B
 data class CdToc(val first: Int, val last: Int, val tracks: List<CdTrack>, val leadout: Int)
 
 class CdException(message: String, val kind: Kind = Kind.OTHER) : IOException(message) {
-    enum class Kind { NO_DISC, NOT_READY, DISCONNECTED, OTHER }
+    /**
+     * DISCONNECTED＝ドライブが本当に外れた（USB の一覧から消えた）。開き直すしかない。
+     * TRANSPORT＝つながったまま通信が乱れた・返事が遅れた（立て直し済み）。同じ接続のまま、やり直せばよい。
+     */
+    enum class Kind { NO_DISC, NOT_READY, DISCONNECTED, TRANSPORT, OTHER }
 }
 
 /**
@@ -44,6 +48,7 @@ class UsbCdDrive private constructor(
     private val epIn: UsbEndpoint,
     private val epOut: UsbEndpoint,
     val device: UsbDevice,
+    private val um: UsbManager,
 ) : AutoCloseable {
     var vendor = ""; private set
     var product = ""; private set
@@ -52,11 +57,27 @@ class UsbCdDrive private constructor(
 
     val name: String get() = listOf(vendor, product).filter { it.isNotBlank() }.joinToString(" ").ifBlank { device.productName ?: "USB CD drive" }
 
+    /** USB の一覧にまだ居るか（本当に外れたのか、つながったまま通信が乱れただけかの見分け）。 */
+    fun attached(): Boolean = runCatching { um.deviceList.values.any { it.deviceName == device.deviceName } }.getOrDefault(true)
+
+    private val memoKey get() = "%04x:%04x".format(device.vendorId, device.productId)
+
     companion object {
         private const val ACTION_PERMISSION = "jp.tokan.bitperfect.USB_CD_PERMISSION"
         const val SECTOR = 2352
-        private const val CHUNK_BIG = 52    // 1 回の転送 122,304 バイト（USB の CD ドライブの多くが受け付ける上限 120KB 程度）
-        private const val CHUNK_SMALL = 26  // 受け付けないドライブ向け（61,152 バイト、64KB 以内）
+        // 1 回に読むセクタ数の段階：52＝122,304 バイト（多くのドライブの上限 120KB 程度）→ 26＝61,152 バイト（64KB 以内）→ 13＝30,576 バイト。
+        // 大きな転送を受け付けない USB 変換チップは、断る代わりに黙って止まる（待ち時間切れになる）ことが多い。
+        // そのときは段階を下げて同じ場所を読み直し、うまくいった大きさはドライブごとに覚えて次回から使う
+        private val CHUNKS = intArrayOf(52, 26, 13)
+        private val chunkMemo = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        private var memoPrefs: android.content.SharedPreferences? = null
+        private fun loadMemo(ctx: Context) {
+            if (memoPrefs != null) return
+            memoPrefs = ctx.applicationContext.getSharedPreferences("cd_drives", Context.MODE_PRIVATE).also { p ->
+                p.all.forEach { (k, v) -> (v as? Int)?.takeIf { it in CHUNKS }?.let { chunkMemo[k] = it } }
+            }
+        }
+        private fun rememberChunk(key: String, n: Int) { chunkMemo[key] = n; memoPrefs?.edit()?.putInt(key, n)?.apply() }
 
         /** 接続中の USB マスストレージ（Bulk-Only）機器。CD ドライブかどうかは開いて INQUIRY で確かめる。 */
         fun candidates(ctx: Context): List<UsbDevice> {
@@ -96,6 +117,7 @@ class UsbCdDrive private constructor(
         /** 開いて CD/DVD ドライブか確かめる。違えば null。 */
         fun open(ctx: Context, d: UsbDevice): UsbCdDrive? {
             val um = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
+            loadMemo(ctx)
             val intf = massStorage(d) ?: return null
             var epIn: UsbEndpoint? = null; var epOut: UsbEndpoint? = null
             for (i in 0 until intf.endpointCount) {
@@ -107,7 +129,7 @@ class UsbCdDrive private constructor(
             val conn = um.openDevice(d) ?: return null
             // OS のストレージ用ドライバが掴んでいても、切り離して使う（force = true）
             if (!conn.claimInterface(intf, true)) { conn.close(); return null }
-            val drive = UsbCdDrive(conn, intf, epIn, epOut, d)
+            val drive = UsbCdDrive(conn, intf, epIn, epOut, d, um)
             // 接続直後・許可直後は OS のストレージ用ドライバがまだドライブとやり取りしていることがあり、
             // 途中のデータが残っていると最初の命令が失敗する。通信を初期化し、少し待ってから何度か確かめる
             var lastErr: Exception? = null
@@ -115,11 +137,13 @@ class UsbCdDrive private constructor(
                 try {
                     drive.recover()
                     Thread.sleep(if (attempt == 0) 300L else 700L)
-                    return if (drive.inquiry()) drive else { drive.close(); null }
+                    val ok = drive.inquiry()
+                    DiagLog.add("cd", "opened ${drive.name} (USB ${"%04x:%04x".format(d.vendorId, d.productId)}, attempt ${attempt + 1}) · ${if (ok) "CD/DVD drive" else "not a CD drive"} · read size ${drive.chunk} sectors")
+                    return if (ok) drive else { drive.close(); null }
                 } catch (e: Exception) { lastErr = e }
             }
             drive.close()
-            if (lastErr != null) android.util.Log.w("UsbCdDrive", "open failed", lastErr)
+            DiagLog.add("cd", "open failed for ${d.productName ?: d.deviceName}: ${lastErr?.let { it.javaClass.simpleName + ": " + it.message }}")
             return null
         }
     }
@@ -159,9 +183,10 @@ class UsbCdDrive private constructor(
         else -> CdException("Drive not ready (${e.describe()})", CdException.Kind.NOT_READY)
     }
 
-    /** 通信の立て直し（Bulk-Only のリセットと停止解除。残っている応答も読み捨てる）。 */
+    /** 通信の立て直し（Bulk-Only のリセットと送受信の足並みの合わせ直し。残っている応答も読み捨てる）。 */
+    @Synchronized
     fun recover() {
-        reset()
+        resetRecovery()
         val junk = ByteArray(512)
         repeat(4) { if (conn.bulkTransfer(epIn, junk, junk.size, 50) <= 0) return }
     }
@@ -210,11 +235,12 @@ class UsbCdDrive private constructor(
      * READ CD：音楽セクタを読む（2352 バイト/セクタ、16bit リトルエンディアンのステレオ）。
      * [count] セクタを [dst] へ。読めない箇所は CdException。
      */
-    // 1 回に読むセクタ数。大きいほど往復が減って速い。断られたら小さくする（以後そのまま）
-    @Volatile private var chunk = CHUNK_BIG
+    // 1 回に読むセクタ数。大きいほど往復が減って速い。断られた・止まったら段階を下げる（ドライブごとに覚える）
+    @Volatile var chunk = chunkMemo[memoKey] ?: CHUNKS[0]; private set
 
     fun readAudio(lba: Int, count: Int, dst: ByteArray, off: Int = 0) {
         var done = 0
+        var transportRetries = 0
         while (done < count) {
             val n = minOf(chunk, count - done)
             val l = lba + done
@@ -227,13 +253,24 @@ class UsbCdDrive private constructor(
             try {
                 commandInto(cdb, dst, off + done * SECTOR, n * SECTOR, timeoutMs = 20000)
             } catch (e: IOException) {
-                // 大きな転送を受け付けないドライブ：小さくして同じ場所をもう一度（通信が切れた場合はそのまま上へ）
-                if (chunk > CHUNK_SMALL && n > CHUNK_SMALL && !(e is CdException && e.kind == CdException.Kind.DISCONNECTED)) {
-                    chunk = CHUNK_SMALL; recover(); continue
+                // 本当に外れた：上で開き直す。ディスクの読み取りエラー（傷など）：上で小さく区切って読み直す
+                if (e !is CdException || e.kind != CdException.Kind.TRANSPORT) throw e
+                // 通信が止まった（大きな転送を受け付けないドライブに多い）：1 段小さくして同じ場所をもう一度（通信は立て直し済み）
+                val smaller = CHUNKS.firstOrNull { it < chunk }
+                if (smaller != null && n > smaller) {
+                    DiagLog.add("cd", "read at sector $l (${n} sectors) failed: ${e.message} — reading ${smaller} sectors at a time from now on")
+                    chunk = smaller; rememberChunk(memoKey, smaller)
+                    continue
+                }
+                // 通信が乱れただけ（立て直し済み）なら、同じ大きさで 2 回まではやり直す
+                if (++transportRetries <= 2) {
+                    DiagLog.add("cd", "read at sector $l (${n} sectors): ${e.message} — retrying (${transportRetries}/2)")
+                    continue
                 }
                 throw e
             }
             done += n
+            transportRetries = 0
         }
     }
 
@@ -355,7 +392,10 @@ class UsbCdDrive private constructor(
 
     @Synchronized
     private fun commandInto(cdb: ByteArray, dst: ByteArray, off: Int, len: Int, timeoutMs: Int, out: Boolean = false) {
-        val status = transfer(cdb, dst, off, len, timeoutMs, out)
+        val status = try { transfer(cdb, dst, off, len, timeoutMs, out) } catch (e: CdException) {
+            DiagLog.add("cd", "command 0x%02X: %s".format(cdb[0].toInt() and 0xFF, e.message) + if (e.kind == CdException.Kind.DISCONNECTED) " (drive no longer on USB)" else " (still connected, link reset)")
+            throw e
+        }
         if (status != 0) {
             val sense = requestSense()
             throw ScsiError(sense[2].toInt() and 0x0F, sense[12].toInt() and 0xFF, sense[13].toInt() and 0xFF)
@@ -368,6 +408,29 @@ class UsbCdDrive private constructor(
         return s
     }
 
+    /**
+     * 通信の失敗の後始末と、その種類の判定。
+     * ・USB の一覧から消えていれば DISCONNECTED（開き直すしかない）
+     * ・つながったままなら、Bulk-Only の決まり（リセット回復）で立て直してから TRANSPORT（同じ接続でやり直せる）
+     */
+    private fun failure(what: String): CdException {
+        if (attached()) {
+            if (runCatching { resetRecovery() }.getOrDefault(false)) return CdException("USB transfer problem ($what)", CdException.Kind.TRANSPORT)
+            // 立て直しの命令も通らない：抜けた直後で一覧の更新が遅れているだけかもしれないので、少し待って確かめ直す
+            Thread.sleep(500)
+            if (attached() && runCatching { resetRecovery() }.getOrDefault(false)) return CdException("USB transfer problem ($what)", CdException.Kind.TRANSPORT)
+        }
+        return CdException("Lost connection to the CD drive ($what)", CdException.Kind.DISCONNECTED)
+    }
+
+    /**
+     * bulkTransfer の失敗（-1）は「止められた（STALL）」と「待ち時間切れ」の区別が付かない。
+     * すぐ返ってきたら STALL、待ち時間いっぱいかかったら時間切れとみなす。
+     * 時間切れのときに停止解除（CLEAR_FEATURE）を送ると、ドライブ側だけ送受信の順番（データトグル）が初期化され、
+     * スマホ側と食い違って以後の通信がすべて失敗する。時間切れはリセット回復で立て直す。
+     */
+    private fun timedOut(startedAt: Long, timeoutMs: Int) = android.os.SystemClock.elapsedRealtime() - startedAt >= timeoutMs * 8L / 10
+
     /** CBW → データ → CSW。戻り値は CSW の状態（0 = 成功）。 */
     @android.annotation.SuppressLint("NewApi") // offset 付き bulkTransfer は API 28+（それ未満は scratch 経由）
     private fun transfer(cdb: ByteArray, dst: ByteArray, off: Int, len: Int, timeoutMs: Int, out: Boolean = false): Int {
@@ -377,7 +440,7 @@ class UsbCdDrive private constructor(
         cbw.put(if (len > 0 && !out) 0x80.toByte() else 0).put(lun.toByte()).put(cdb.size.toByte())
         cbw.put(cdb.copyOf(16))
         val c = cbw.array()
-        if (conn.bulkTransfer(epOut, c, 31, 5000) != 31) { reset(); throw CdException("Lost connection to the CD drive", CdException.Kind.DISCONNECTED) }
+        if (conn.bulkTransfer(epOut, c, 31, 5000) != 31) throw failure("command not accepted")
         var got = 0
         var stalled = false
         val scratch = if (Build.VERSION.SDK_INT >= 28) null else ByteArray(minOf(len, 16384).coerceAtLeast(1))
@@ -385,9 +448,10 @@ class UsbCdDrive private constructor(
         if (out) {
             while (got < len) {
                 val want = if (scratch == null) len - got else minOf(16384, len - got)
+                val t0 = android.os.SystemClock.elapsedRealtime()
                 val n = if (scratch == null) conn.bulkTransfer(epOut, dst, off + got, want, timeoutMs)
                 else { System.arraycopy(dst, off + got, scratch, 0, want); conn.bulkTransfer(epOut, scratch, want, timeoutMs) }
-                if (n <= 0) { stalled = true; break }
+                if (n <= 0) { if (timedOut(t0, timeoutMs)) throw failure("timed out sending data"); stalled = true; break }
                 got += n
             }
             if (stalled) clearHalt(epOut)
@@ -395,12 +459,17 @@ class UsbCdDrive private constructor(
         }
         while (got < len) {
             val want = if (scratch == null) len - got else minOf(16384, len - got) // Android 9 以降は一度に、古い Android は 16KB ずつ
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val n = if (scratch == null) {
                 conn.bulkTransfer(epIn, dst, off + got, want, timeoutMs)
             } else {
                 conn.bulkTransfer(epIn, scratch, want, timeoutMs).also { if (it > 0) System.arraycopy(scratch, 0, dst, off + got, it) }
             }
-            if (n < 0) { stalled = true; break }
+            if (n < 0) {
+                // 時間切れ（大きな転送で黙って止まるドライブなど）：停止解除は送らず、リセット回復で立て直す
+                if (timedOut(t0, timeoutMs)) throw failure("timed out after ${got} of ${len} bytes")
+                stalled = true; break
+            }
             if (n == 0) break
             got += n
             if (n < want) break // 短いパケット＝データ終わり
@@ -408,13 +477,14 @@ class UsbCdDrive private constructor(
         if (stalled) clearHalt(epIn)
         // CSW（13 バイト）。止まっていれば解除して読み直す
         val csw = ByteArray(13)
+        var t1 = android.os.SystemClock.elapsedRealtime()
         var r = conn.bulkTransfer(epIn, csw, 13, timeoutMs)
-        if (r < 0) { clearHalt(epIn); r = conn.bulkTransfer(epIn, csw, 13, timeoutMs) }
-        if (r != 13) { reset(); throw CdException("Lost connection to the CD drive", CdException.Kind.DISCONNECTED) }
+        if (r < 0 && !timedOut(t1, timeoutMs)) { clearHalt(epIn); t1 = android.os.SystemClock.elapsedRealtime(); r = conn.bulkTransfer(epIn, csw, 13, timeoutMs) }
+        if (r != 13) throw failure(if (r < 0 && timedOut(t1, timeoutMs)) "no status from the drive in time" else "status not received")
         val bb = ByteBuffer.wrap(csw).order(ByteOrder.LITTLE_ENDIAN)
-        if (bb.getInt(0) != 0x53425355 || bb.getInt(4) != t) { reset(); throw IOException("USB: unexpected response") }
+        if (bb.getInt(0) != 0x53425355 || bb.getInt(4) != t) throw failure("unexpected response")
         val status = csw[12].toInt() and 0xFF
-        if (status == 2) { reset(); throw IOException("USB: phase error") }
+        if (status == 2) throw failure("phase error")
         if (status == 0 && stalled) return 1
         return status
     }
@@ -423,10 +493,16 @@ class UsbCdDrive private constructor(
         conn.controlTransfer(0x02, 0x01, 0, ep.address, null, 0, 2000) // CLEAR_FEATURE(ENDPOINT_HALT)
     }
 
-    /** Bulk-Only のリセット（通信が乱れたときの立て直し）。 */
-    private fun reset() {
-        conn.controlTransfer(0x21, 0xFF, 0, intf.id, null, 0, 2000)
-        clearHalt(epIn); clearHalt(epOut)
+    /**
+     * Bulk-Only のリセット回復（USB Mass Storage Bulk-Only Transport 1.0 の 5.3.4）：
+     * Bulk-Only Mass Storage Reset でドライブの処理を打ち切り、SET_INTERFACE で両側の送受信の順番（データトグル）を
+     * 初期化し直す（Linux はドライブが SET_INTERFACE を断っても、両方の端点の停止解除と自分側の初期化を行う）。
+     * CLEAR_FEATURE だけだとドライブ側しか初期化されず、スマホ側と食い違うことがある。
+     */
+    private fun resetRecovery(): Boolean {
+        val ok = conn.controlTransfer(0x21, 0xFF, 0, intf.id, null, 0, 2000) >= 0
+        if (!conn.setInterface(intf)) { clearHalt(epIn); clearHalt(epOut) }
+        return ok
     }
 }
 

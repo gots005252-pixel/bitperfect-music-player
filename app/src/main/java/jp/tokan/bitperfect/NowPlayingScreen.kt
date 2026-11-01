@@ -287,7 +287,7 @@ private fun ToneSettingsRows(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
         info = "Character" to "Gives the sound the feel of an analog source. Quiet passages stay as they are; louder ones take on the character.\n\n" +
             "Cassette: tape head bump around 70 Hz, treble that rolls off from about 13 kHz, tape saturation that compresses treble first, slow wow and fast flutter, and faint tape hiss.\n" +
             "Vinyl: bass below 150 Hz in mono and about 25 dB channel separation as on a cut record, a little low-mid warmth, treble rolling off from about 16 kHz, slight even-order distortion, surface noise and occasional crackle.\n" +
-            "Tube: asymmetric soft saturation like a triode stage (mainly the 2nd harmonic, about 2% at −12 dBFS), and the gentle bass and treble roll-off of an output transformer.",
+            "Tube: asymmetric soft saturation like a triode stage (mainly the 2nd harmonic, about 2% at −12 dBFS), a slight bass fullness, and the gentle treble roll-off of an output transformer.",
     )
     Row(Modifier.fillMaxWidth().padding(start = 70.dp, end = 16.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(ToneSettings.OFF to "Off", ToneSettings.CASSETTE to "Cassette", ToneSettings.VINYL to "Vinyl", ToneSettings.TUBE to "Tube").forEach { (k, label) ->

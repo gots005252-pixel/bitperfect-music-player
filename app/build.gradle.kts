@@ -13,7 +13,7 @@ android {
         // Android 8.0 以上で動く。DAC 直結（BIT_PERFECT）は Android 14 以上でのみ有効（実行時に分岐）
         minSdk = 26
         targetSdk = 37
-        versionCode = 117
+        versionCode = 118
         versionName = "1.1"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") } // 古い 32bit 機・Chromebook にも入るように
         // ライブラリ（Google Play 開発者サービスなど）に含まれる、アプリが対応していない言語の文字を入れない（容量削減）

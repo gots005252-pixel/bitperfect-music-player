@@ -19,7 +19,7 @@ import kotlin.math.sin
  *    ・上端 = 基準 −60 dB を上回る最も高い周波数（MP3/AAC の 16kHz 付近のカットオフ等を検出）
  *    ・下端 = 基準 −35 dB を上回る最も低い周波数（超低域のノイズ・DC を除去）
  * 3. フィルター：帯域外を 4 次バターワースのハイパス／ローパスで除去。帯域内は平坦なので音色は変えない。
- * 4. 音量：K 特性に近い重み付けのラウドネスを目標値へ寄せ、ピークはリミッターで −0.5 dBFS に抑える。
+ * 4. 音量：K 特性に近い重み付けのラウドネスを目標値へ寄せ、ピークはリミッターで 0 dBFS に抑える。
  * 5. 連続可変：再生中も分析を続け、カット周波数と音量を数秒の時定数で滑らかに追従させる。
  */
 class Enhancer(
@@ -82,6 +82,7 @@ class Enhancer(
     private var limEnv = 1.0
     private val limRelease = exp(-1.0 / (0.15 * fs))
     private var subPos = 0
+    private var blockGain = 1.0                   // 音量補正の倍率（SUB フレームごとに更新）
     private val frameBuf = DoubleArray(ch)
 
     /** 再生前の下見：曲の一部を分析だけして、最初から適切な帯域・音量で始める。 */
@@ -95,6 +96,12 @@ class Enhancer(
         primed = true
         publish()
     }
+
+    /**
+     * 加工なしか：音量 0 dB（userGain = 1）で、帯域最適化・音量補正・クロスフィードがすべてオフ。
+     * このとき処理系は通さず、デコーダーの出力をそのまま書く（ラウドネス補償も 0 dB なので働かない）。
+     */
+    fun isIdentity(userGain: Float): Boolean = !bandLimit && !autoGain && !crossfeed && userGain == 1f
 
     /** 曲全体で測った補正量に固定する（以後、音量は連続追従しない。帯域だけ追従）。 */
     @Volatile private var fixedGainDb: Double? = null
@@ -122,9 +129,9 @@ class Enhancer(
         var p = 0
         for (i in 0 until frames) {
             push(mono(x, i))
-            if (subPos == 0) updateFilters()
+            if (subPos == 0) { updateFilters(); blockGain = 10.0.pow(cGainDb / 20) }
             subPos = (subPos + 1) % SUB
-            val g = 10.0.pow(cGainDb / 20) * userGain
+            val g = blockGain * userGain
             for (c in 0 until ch) {
                 var y = x[p + c].toDouble()
                 y = hp[c][0].process(y); y = hp[c][1].process(y)
@@ -427,28 +434,47 @@ object PcmCodec {
         return ((x ushr 8) + (y ushr 8)) / 16_777_216f - 1f
     }
 
-    /** 戻り値はバイト数。16bit のときだけ TPDF ディザを加える。 */
-    fun fromFloat(x: FloatArray, count: Int, f: PcmFormat, out: ByteArray): Int {
+    /**
+     * 戻り値はバイト数。尺度は toFloat と同じ 2 のべき乗（16bit なら 32768）なので、値を変えていなければ
+     * 16bit → float → 16bit / 24bit は元の値に正確に戻る（24bit への拡張は下位に 0 が並ぶだけ）。
+     * dither = true のときだけ、16bit へ量子化するときに TPDF ディザを加える（音量・処理で値を変えたとき）。
+     */
+    fun fromFloat(x: FloatArray, count: Int, f: PcmFormat, out: ByteArray, dither: Boolean = true): Int {
         var p = 0
         when (f.encoding) {
             AudioFormat.ENCODING_PCM_16BIT -> for (i in 0 until count) {
-                val v = (x[i] * 32767f + tpdf()).roundToInt().coerceIn(-32768, 32767)
+                val v = (x[i] * 32768f + (if (dither) tpdf() else 0f)).roundToInt().coerceIn(-32768, 32767)
                 out[p] = v.toByte(); out[p + 1] = (v shr 8).toByte(); p += 2
             }
             AudioFormat.ENCODING_PCM_24BIT_PACKED -> for (i in 0 until count) {
-                val v = (x[i] * 8_388_607f).roundToInt().coerceIn(-8_388_608, 8_388_607)
+                val v = (x[i] * 8_388_608f).roundToInt().coerceIn(-8_388_608, 8_388_607)
                 out[p] = v.toByte(); out[p + 1] = (v shr 8).toByte(); out[p + 2] = (v shr 16).toByte(); p += 3
             }
             AudioFormat.ENCODING_PCM_32BIT -> for (i in 0 until count) {
-                val v = (x[i] * 2_147_483_647.0).roundToLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                val v = (x[i] * 2_147_483_648.0).roundToLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
                 put32(out, p, v); p += 4
             }
             AudioFormat.ENCODING_PCM_FLOAT -> for (i in 0 until count) { put32(out, p, java.lang.Float.floatToRawIntBits(x[i])); p += 4 }
             AudioFormat.ENCODING_PCM_8BIT -> for (i in 0 until count) {
-                out[p] = ((x[i] * 127f).roundToInt().coerceIn(-128, 127) + 128).toByte(); p += 1
+                out[p] = ((x[i] * 128f).roundToInt().coerceIn(-128, 127) + 128).toByte(); p += 1
             }
         }
         return p
+    }
+
+    /**
+     * from の値を to で表したとき、値が一切変わらないか（同じ形式、整数のビット数を増やす、16/24bit 整数 → float）。
+     * 「加工なし」の表示とディザの要否に使う。
+     */
+    fun lossless(from: PcmFormat, to: PcmFormat): Boolean {
+        if (from.sampleRate != to.sampleRate || from.channels != to.channels) return false
+        if (from.encoding == to.encoding) return true
+        val ints = listOf(AudioFormat.ENCODING_PCM_8BIT, AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT)
+        return when {
+            from.encoding in ints && to.encoding in ints -> to.bytesPerSample >= from.bytesPerSample
+            to.encoding == AudioFormat.ENCODING_PCM_FLOAT -> from.bytesPerSample in 1..3 && from.encoding != AudioFormat.ENCODING_PCM_FLOAT
+            else -> false
+        }
     }
 
     private fun int32(b: ByteArray, p: Int) =

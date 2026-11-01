@@ -187,16 +187,17 @@ private fun StatusRow(s: UiState, onRoute: () -> Unit, onSound: () -> Unit) {
         else -> MaterialTheme.colorScheme.outline
     }
     val playing = s.current != null && s.route.isNotEmpty() && s.routeOk != null
+    // 経路（OS が変換するか）と、アプリが値を変えているか（加工なし / 加工あり）は別のこと。両方を並べて出す
     val routeText = when {
-        playing -> s.route
-        else -> s.usbName ?: "No output device"
+        playing -> routeLabel(s.route) + (s.bitExact?.let { " · " + tr(if (it) "Unprocessed" else "Processed") } ?: "")
+        else -> routeLabel(s.usbName ?: "No output device")
     }
     val active = listOf(s.bandOpt, s.normalize, s.crossfeed).count { it }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clip(RoundedCornerShape(50)).clickable(onClick = onRoute).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
             Spacer(Modifier.width(8.dp))
-            Text(routeLabel(routeText), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(routeText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         TextButton(onClick = onSound) {
             Icon(Icons.Tune, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
@@ -333,6 +334,11 @@ private fun DetailsSheet(s: UiState) {
             Section("Output path", "DAC direct: audio goes to the DAC without the system mixer (no resampling, volume processing or mixing with other apps).") {
                 Item("Path", routeLabel(s.route).ifEmpty { "—" })
                 Item("Format sent", s.outputFormat ?: "—")
+                Item("App processing", when (s.bitExact) {
+                    true -> "None: the decoded samples are sent unchanged (bit-exact)"
+                    false -> "On: the app changes the sound (in-app volume below 0 dB, leveling, band optimization or crossfeed)"
+                    null -> "—"
+                })
                 Item("Routed device", s.routedDevice ?: "—")
             }
         }

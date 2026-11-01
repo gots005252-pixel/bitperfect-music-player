@@ -9,8 +9,9 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * PcmSource の出力を無加工のまま AudioTrack に書き込む。
- * アプリ側では音量変更・リサンプル・ch変換・ディザを行わず、setVolume() も呼ばない。
+ * PcmSource の出力を AudioTrack に書き込む。リサンプル・ch 変換はせず、setVolume() も呼ばない。
+ * 加工なし（Enhancer.isIdentity）で出力形式がデコーダーと同じ間は、デコーダーのバイトをそのまま書く。
+ * 加工があるとき・形式を広げるときだけ float を経由する（ディザは値を変えたときの 16bit 出力だけ）。
  */
 class PcmPlayer(private val listener: Listener) {
     interface Listener {
@@ -102,10 +103,17 @@ class PcmPlayer(private val listener: Listener) {
                 var n = src.read(buf)
                 if (n < 0) break
                 val target = gain
+                var out = obuf
                 if (fx != null && fbuf != null) {
-                    val count = PcmCodec.toFloat(buf, n, expected, fbuf)
-                    fx.process(fbuf, count / expected.channels, target)
-                    n = PcmCodec.fromFloat(fbuf, count, outFormat, obuf)
+                    val identity = fx.isIdentity(target)
+                    if (identity && outFormat == expected) {
+                        out = buf // 加工なし：デコーダーの出力をそのまま（ビットパーフェクト）
+                    } else {
+                        val count = PcmCodec.toFloat(buf, n, expected, fbuf)
+                        if (!identity) fx.process(fbuf, count / expected.channels, target)
+                        // 値を変えずに形式だけ広げる（16bit → 24bit など）ときはディザを入れない
+                        n = PcmCodec.fromFloat(fbuf, count, outFormat, obuf, dither = !(identity && PcmCodec.lossless(expected, outFormat)))
+                    }
                 } else if (target != 1f || applied != 1f) {
                     // 0 dB を保っている間は一切加工しない（ビットパーフェクト）
                     Gain.apply(buf, n, expected, applied, target)
@@ -129,7 +137,7 @@ class PcmPlayer(private val listener: Listener) {
                 while (off < n && running) {
                     // byte[] 版の write は PCM float の AudioTrack では必ず ERROR_INVALID_OPERATION(-3) になるため、
                     // どの形式でも使える ByteBuffer 版で書く（OS ミキサー経由・Bluetooth は float 出力）
-                    val bb = java.nio.ByteBuffer.wrap(obuf, off, n - off).order(java.nio.ByteOrder.nativeOrder())
+                    val bb = java.nio.ByteBuffer.wrap(out, off, n - off).order(java.nio.ByteOrder.nativeOrder())
                     val w = t.write(bb, n - off, AudioTrack.WRITE_BLOCKING)
                     // ERROR_DEAD_OBJECT などは USB DAC 切断時に起こりうる
                     if (w < 0) throw IllegalStateException("AudioTrack.write error $w (output device may have been lost)")

@@ -52,6 +52,7 @@ data class UiState(
     val route: String = "",              // 例「DAC 直結 24bit / 96kHz」「OS ミキサー経由」
     val routeOk: Boolean? = null,        // true = OS が変換しない経路、false = OS 経由、null = 未再生
     val fxInfo: String? = null,          // 処理の状態（帯域・音量補正）
+    val bitExact: Boolean? = null,       // true = アプリが値を変えていない（加工なし）、null = 未再生
     // 詳細
     val usbName: String? = null,
     val usbDevice: String? = null,
@@ -548,7 +549,7 @@ class PlayerEngine private constructor(private val app: Application) {
         _artwork.value = null
         _state.update {
             it.copy(index = i, playState = PlayState.LOADING, positionMs = startMs, durationMs = maxOf(0, track.durationMs),
-                banner = null, sourceShort = null, fxInfo = null, route = "Loading", routeOk = null)
+                banner = null, sourceShort = null, fxInfo = null, bitExact = null, route = "Loading", routeOk = null)
         }
         if (track.live) Radio.nowTitle.value = null
         renderer?.let { r -> loadJob = scope.launch { castStart(r, track, startMs) }; return }
@@ -692,12 +693,18 @@ class PlayerEngine private constructor(private val app: Application) {
         val bitPerfect = if (Build.VERSION.SDK_INT >= 34 && wanted != null) try {
             audioManager.getSupportedMixerAttributes(device).filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
         } catch (_: Exception) { emptyList() } else emptyList()
-        // 処理なし：デコーダー出力と同じ形式。処理あり：同じレート・ch で一番精度の高い形式（24bit > 32bit > float > 16bit）
+        // 加工なし（音量 0 dB・処理すべてオフ）：デコーダー出力と同じ形式を最優先。無ければ値が変わらない広い形式。
+        // 加工あり：同じレート・ch で一番精度の高い形式（24bit > 32bit > float > 16bit）
+        val plain = fx == null || fx.isIdentity(player.gain)
         val pref = listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_16BIT)
+        val sameRate = if (wanted == null) emptyList() else bitPerfect
+            .filter { it.format.sampleRate == wanted.sampleRate && it.format.channelMask == wanted.channelMask && it.format.encoding in pref }
+            .sortedBy { pref.indexOf(it.format.encoding) }
         val match = if (wanted == null || bitPerfect.isEmpty()) null
-        else if (fx == null) bitPerfect.firstOrNull { sameFormat(it.format, wanted) }
-        else bitPerfect.filter { it.format.sampleRate == wanted.sampleRate && it.format.channelMask == wanted.channelMask && it.format.encoding in pref }
-            .minByOrNull { pref.indexOf(it.format.encoding) }
+        else if (plain) bitPerfect.firstOrNull { sameFormat(it.format, wanted) }
+            ?: sameRate.firstOrNull { PcmCodec.lossless(fmt, PcmFormat(it.format.encoding, fmt.sampleRate, fmt.channels)) }
+            ?: sameRate.firstOrNull()
+        else sameRate.firstOrNull()
 
         var direct = false
         if (match != null) {
@@ -709,10 +716,14 @@ class PlayerEngine private constructor(private val app: Application) {
             }
             requestedMixer = if (direct) match else null
         }
+        val floatFmt = PcmFormat(AudioFormat.ENCODING_PCM_FLOAT, fmt.sampleRate, fmt.channels)
         val outFmt = when {
             direct -> PcmFormat(match!!.format.encoding, fmt.sampleRate, fmt.channels)
+            // OS 経由は float で渡す（16/24bit の値はそのまま表せ、再生中に音量を下げても余裕がある）。
+            // float で表しきれない 32bit 整数の曲を加工なしで流すときだけ、元の形式のまま
+            plain && wanted != null && !PcmCodec.lossless(fmt, floatFmt) -> fmt
             fx == null && wanted != null -> fmt
-            else -> PcmFormat(AudioFormat.ENCODING_PCM_FLOAT, fmt.sampleRate, fmt.channels)
+            else -> floatFmt
         }
         val trackFormat = if (direct) match!!.format else outFmt.toAudioFormat()
             ?: return idle("Unsupported format").also { addMessage("This format (${fmt.describe()}) cannot be played.", banner = true) }
@@ -733,7 +744,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val attrs = if (bt && !direct) btAttributes else mediaAttributes
         btOut = bt
         DiagLog.add("play", "start at ${startMs / 1000}s · ${track.ext.ifEmpty { "?" }} ${fmt.describe()} → ${describeAudioFormat(trackFormat)} · device ${UsbAudioMonitor.short(device)} · " +
-            "${if (direct) "direct" else "system mixer"} · fx=${fx != null} · app volume ${"%.1f".format(_state.value.volumeDb)} dB (loudness comp. bass +${"%.1f".format(minOf(-_state.value.volumeDb * 0.3f, 12f).coerceAtLeast(0f))} dB) · band=${_state.value.bandOpt} level=${_state.value.normalize} crossfeed=${_state.value.crossfeed} · remote=${track.isRemote} · background: themeCheck=${ThemeSongs.busy} cover=${CoverJob.busy} cd=${RipService.driveBusy}")
+            "${if (direct) "direct" else "system mixer"} · bit-exact=${plain && PcmCodec.lossless(fmt, outFmt)} · app volume ${"%.1f".format(_state.value.volumeDb)} dB (loudness comp. bass +${"%.1f".format(minOf(-_state.value.volumeDb * 0.3f, 12f).coerceAtLeast(0f))} dB) · band=${_state.value.bandOpt} level=${_state.value.normalize} crossfeed=${_state.value.crossfeed} · remote=${track.isRemote} · background: themeCheck=${ThemeSongs.busy} cover=${CoverJob.busy} cd=${RipService.driveBusy}")
         // Bluetooth は 0.5 秒分ためてから送る（電波の混雑・他の処理で書き込みが遅れても途切れにくく）
         if (!player.start({ takeHeld(track.uri, startMs) ?: PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt, bufferMs = if (bt && !direct) 500 else 0)) {
             return stop(clearFor = device)
@@ -758,7 +769,8 @@ class PlayerEngine private constructor(private val app: Application) {
             // 止まりの見張り：再生中なのに位置が 10 秒進まなければ、音が止まったとみなして立て直す
             var lastPos = -1L; var still = 0
             while (true) {
-                _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), fxInfo = fx?.let(::fxLabel)) }
+                val exact = (fx?.isIdentity(player.gain) ?: (player.gain == 1f)) && PcmCodec.lossless(fmt, outFmt)
+                _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), fxInfo = fx?.let(::fxLabel), bitExact = exact) }
                 val st = _state.value
                 if (st.playState == PlayState.PLAYING) {
                     if (st.positionMs == lastPos) still++ else { still = 0; lastPos = st.positionMs }
@@ -833,7 +845,7 @@ class PlayerEngine private constructor(private val app: Application) {
             if (Build.VERSION.SDK_INT >= 34) try { audioManager.clearPreferredMixerAttributes(mediaAttributes, clearFor) } catch (_: Exception) {}
         }
         requestedMixer = null
-        _state.update { it.copy(playState = PlayState.IDLE, routedDevice = null) }
+        _state.update { it.copy(playState = PlayState.IDLE, routedDevice = null, bitExact = null) }
     }
 
     // ---------- AV アンプ等（DLNA レンダラー）への送出 ----------
@@ -941,7 +953,7 @@ class PlayerEngine private constructor(private val app: Application) {
             it.copy(
                 playState = PlayState.PLAYING, positionMs = startMs, seekMark = SystemClock.elapsedRealtime(),
                 route = if (castPcm) "${r.name} · decoded WAV" else "${r.name} · original file", routeOk = !castPcm, sourceShort = track.ext.ifEmpty { mime.substringAfter('/').uppercase() },
-                outputFormat = "$mime (sent unchanged to ${r.name})",
+                outputFormat = "$mime (sent unchanged to ${r.name})", bitExact = true,
                 fxInfo = if (castPcm) "Sound processing is off: decoded on the phone and sent to the amp as lossless WAV" else "Sound processing is off: the amp receives the original file",
             )
         }

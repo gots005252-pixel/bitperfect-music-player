@@ -47,6 +47,7 @@ data class UiState(
     val normalize: Boolean = true,       // 曲間の音量をそろえる
     val wholeTrack: Boolean = true,      // 曲全体の解析が終わったら、その値で一定に（それまでは連続可変）
     val crossfeed: Boolean = false,      // ヘッドホン用クロスフィード
+    val tone: ToneSettings = ToneSettings(), // 音色（カセット・レコード・真空管）とイコライザー
     // 表示
     val sourceShort: String? = null,     // 例「FLAC · 24bit · 96kHz」
     val route: String = "",              // 例「DAC 直結 24bit / 96kHz」「OS ミキサー経由」
@@ -203,6 +204,13 @@ class PlayerEngine private constructor(private val app: Application) {
                 normalize = prefs.getBoolean("normalize", true),
                 wholeTrack = prefs.getBoolean("wholeTrack", true),
                 crossfeed = prefs.getBoolean("crossfeed", false),
+                tone = ToneSettings(
+                    character = prefs.getString("toneCharacter", ToneSettings.OFF)?.takeIf { c -> c in ToneSettings.characters } ?: ToneSettings.OFF,
+                    bassDb = prefs.getInt("toneBass", 0).coerceIn(-ToneSettings.MAX_DB, ToneSettings.MAX_DB),
+                    trebleDb = prefs.getInt("toneTreble", 0).coerceIn(-ToneSettings.MAX_DB, ToneSettings.MAX_DB),
+                    vocal = prefs.getBoolean("toneVocal", false),
+                    noise = prefs.getBoolean("toneNoise", true),
+                ),
             )
         }
         applyVolume()
@@ -436,6 +444,16 @@ class PlayerEngine private constructor(private val app: Application) {
         enhancer?.crossfeed = on
     }
 
+    /** 音色・イコライザー（再生中もそのまま切り替わる。保存して次回も使う）。 */
+    fun setTone(t: ToneSettings) {
+        val v = t.copy(bassDb = t.bassDb.coerceIn(-ToneSettings.MAX_DB, ToneSettings.MAX_DB), trebleDb = t.trebleDb.coerceIn(-ToneSettings.MAX_DB, ToneSettings.MAX_DB))
+        if (v == _state.value.tone) return
+        _state.update { it.copy(tone = v) }
+        prefs.edit().putString("toneCharacter", v.character).putInt("toneBass", v.bassDb).putInt("toneTreble", v.trebleDb)
+            .putBoolean("toneVocal", v.vocal).putBoolean("toneNoise", v.noise).apply()
+        enhancer?.tone = v
+    }
+
     /** 帯域最適化の ON/OFF。再生中なら今の位置から切り替える。 */
     fun setBandOpt(on: Boolean) = changeSetting("enhance", on) { it.copy(bandOpt = on) }
 
@@ -589,6 +607,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 // 何も有効でなく音量 0 dB なら、値はほぼそのまま（64bit 浮動小数点で計算し 24bit 以上で出力）。
                 val fx = Enhancer(p.output.sampleRate, p.output.channels, bandLimit = st.bandOpt, autoGain = st.normalize)
                 fx.crossfeed = st.crossfeed
+                fx.tone = st.tone
                 // ポッドキャストは曲全体の解析をしない（もう一度まるごと通信することになるため）。連続可変で整える
                 val whole = st.normalize && st.wholeTrack && !track.podcast && !track.live
                 val cached = if (whole) Loudness.cached(ctx, track.uri, dur) else null
@@ -753,7 +772,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val attrs = if (bt && !direct) btAttributes else mediaAttributes
         btOut = bt
         DiagLog.add("play", "start at ${startMs / 1000}s · ${track.ext.ifEmpty { "?" }} ${fmt.describe()} → ${describeAudioFormat(trackFormat)} · device ${UsbAudioMonitor.short(device)} · " +
-            "${if (direct) "direct" else "system mixer"} · bit-exact=${plain && PcmCodec.lossless(fmt, outFmt)} · app volume ${"%.1f".format(_state.value.volumeDb)} dB (loudness comp. bass +${"%.1f".format(minOf(-_state.value.volumeDb * 0.3f, 12f).coerceAtLeast(0f))} dB) · band=${_state.value.bandOpt} level=${_state.value.normalize} crossfeed=${_state.value.crossfeed} · remote=${track.isRemote} · background: themeCheck=${ThemeSongs.busy} cover=${CoverJob.busy} cd=${RipService.driveBusy}")
+            "${if (direct) "direct" else "system mixer"} · bit-exact=${plain && PcmCodec.lossless(fmt, outFmt)} · app volume ${"%.1f".format(_state.value.volumeDb)} dB (loudness comp. bass +${"%.1f".format(minOf(-_state.value.volumeDb * 0.3f, 12f).coerceAtLeast(0f) + 0f)} dB) · band=${_state.value.bandOpt} level=${_state.value.normalize} crossfeed=${_state.value.crossfeed} tone=${_state.value.tone.parts().ifEmpty { listOf("off") }.joinToString("/")} · remote=${track.isRemote} · background: themeCheck=${ThemeSongs.busy} cover=${CoverJob.busy} cd=${RipService.driveBusy}")
         // Bluetooth は 0.5 秒分ためてから送る（電波の混雑・他の処理で書き込みが遅れても途切れにくく）
         if (!player.start({ takeHeld(track.uri, startMs) ?: PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt, bufferMs = if (bt && !direct) 500 else 0)) {
             return stop(clearFor = device)
@@ -802,6 +821,7 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         if (fx.loudCompDb > 0.05f) parts += "Loudness comp. bass +${"%.1f".format(fx.loudCompDb)} dB"
         if (fx.crossfeed) parts += "Crossfeed"
+        parts += fx.tone.parts()
         if (fx.autoGain) {
             val whole = _state.value.wholeTrack && _state.value.current?.podcast != true
             parts += loudText ?: ("Gain ${"%+.1f".format(fx.gainDb)} dB (adaptive" + (if (whole) ", analyzing track)" else ")"))

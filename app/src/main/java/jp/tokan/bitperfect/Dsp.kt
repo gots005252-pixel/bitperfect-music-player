@@ -101,7 +101,11 @@ class Enhancer(
      * 加工なしか：音量 0 dB（userGain = 1）で、帯域最適化・音量補正・クロスフィードがすべてオフ。
      * このとき処理系は通さず、デコーダーの出力をそのまま書く（ラウドネス補償も 0 dB なので働かない）。
      */
-    fun isIdentity(userGain: Float): Boolean = !bandLimit && !autoGain && !crossfeed && userGain == 1f
+    fun isIdentity(userGain: Float): Boolean = !bandLimit && !autoGain && !crossfeed && tone.isFlat && userGain == 1f
+
+    /** 音色・イコライザー（再生中もそのまま切り替わる）。 */
+    @Volatile var tone = ToneSettings()
+    private val shaper = ToneShaper(fs, ch)
 
     /** 曲全体で測った補正量に固定する（以後、音量は連続追従しない。帯域だけ追従）。 */
     @Volatile private var fixedGainDb: Double? = null
@@ -118,6 +122,7 @@ class Enhancer(
         hp.forEach { s -> s.forEach(Biquad::reset) }
         lp.forEach { s -> s.forEach(Biquad::reset) }
         lcLow.forEach(Biquad::reset); lcHigh.forEach(Biquad::reset)
+        shaper.reset()
         limEnv = 1.0
     }
 
@@ -126,6 +131,9 @@ class Enhancer(
         updateLoudComp(userGain)
         val lcOn = lcAtten > 0.05
         val cfOn = crossfeed && ch == 2
+        val t = tone
+        shaper.configure(t)
+        val toneOn = !t.isFlat
         var p = 0
         for (i in 0 until frames) {
             push(mono(x, i))
@@ -139,6 +147,7 @@ class Enhancer(
                 if (lcOn) { y = lcLow[c].process(y); y = lcHigh[c].process(y) }
                 frameBuf[c] = y
             }
+            if (toneOn) shaper.process(frameBuf)
             if (cfOn) cf.process(frameBuf)
             var peak = 0.0
             for (c in 0 until ch) {
@@ -297,6 +306,19 @@ class Biquad {
     }
 
     fun bypass() { b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0 }
+
+    /** RBJ のピーキング（fc を中心に gainDb 増減、幅は q）。 */
+    fun peaking(fc: Double, fs: Double, gainDb: Double, q: Double) {
+        val a = 10.0.pow(gainDb / 40); val w = 2 * PI * fc / fs; val cs = cos(w); val al = sin(w) / (2 * q)
+        val a0 = 1 + al / a
+        set((1 + al * a) / a0, -2 * cs / a0, (1 - al * a) / a0, -2 * cs / a0, (1 - al / a) / a0)
+    }
+
+    /** RBJ のバンドパス（中心での利得 0 dB）。 */
+    fun bandPass(fc: Double, fs: Double, q: Double) {
+        val w = 2 * PI * fc / fs; val cs = cos(w); val al = sin(w) / (2 * q); val a0 = 1 + al
+        set(al / a0, 0.0, -al / a0, -2 * cs / a0, (1 - al) / a0)
+    }
 
     /** RBJ のシェルフ（傾き S = 1）。gainDb はシェルフ側の増減量。 */
     fun lowShelf(fc: Double, fs: Double, gainDb: Double) = shelf(fc, fs, gainDb, low = true)

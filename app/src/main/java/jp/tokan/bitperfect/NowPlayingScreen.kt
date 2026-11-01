@@ -151,11 +151,13 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "Repeat", s.repeat != Repeat.OFF, vm::cycleRepeat)
         }
 
-        if (s.castName == null) { VolumeRow(s.volumeDb, vm::setVolumeDb); CharacterButtons(s.tone, vm::setTone) }
+        if (s.castName == null) VolumeRow(s.volumeDb, vm::setVolumeDb)
         else Text(
             I18n.f("Playing on {0}. Use the amp’s volume control.", s.castName ?: ""),
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
         )
+        // 音色はアンプへ送るときも使える（スマホで音色をかけた WAV で送る）
+        CharacterButtons(s.tone, vm::setTone)
         StatusRow(s, onRoute = { showDetails = true }, onSound = { showSound = true })
 
         s.banner?.let { msg ->
@@ -339,11 +341,13 @@ private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
     }
 }
 
-private const val CHARACTER_INFO = "Gives the sound the feel of an analog source. Quiet passages stay as they are; louder ones take on the character.\n\n" +
-            "Cassette: tape head bump around 70 Hz, treble that rolls off from about 13 kHz, tape saturation that compresses treble first, slow wow and fast flutter, and faint tape hiss.\n" +
-            "Vinyl: bass below 150 Hz in mono and about 25 dB channel separation as on a cut record, a little low-mid warmth, treble rolling off from about 16 kHz, slight even-order distortion, surface noise and occasional crackle.\n" +
-            "Tube: asymmetric soft saturation like a triode stage (mainly the 2nd harmonic, about 2% at −12 dBFS), a slight bass fullness, and the gentle treble roll-off of an output transformer." + "\n\n" +
-    "Makes voices stand out: +3 dB around 3 kHz, where speech is easiest to understand, and −1.5 dB around 250 Hz, where boominess masks it. Useful for podcasts, radio and busy mixes."
+private const val CHARACTER_INFO = "Each character reproduces measured behaviour of an everyday device, at the clearly audible end of what real units do. Quiet passages stay almost as they are; louder ones take on the character. It also works when sending to an amp (the phone sends WAV with the character applied).\n" +
+    "\n" +
+    "Cassette (belt-driven portable player, normal Type I tape, no noise reduction): head bump +2 dB at 70 Hz; treble −3 dB at about 11 kHz and −6 dB at 14 kHz; tape saturation reaching 3% 3rd harmonic at −6 dBFS, and about 15 dB earlier at 10 kHz because of the recording pre-emphasis (120 µs); wow and flutter 0.2% WRMS; tape hiss about −60 dBFS (A-weighted, S/N 54 dB).\n" +
+    "Vinyl (entry-level turntable with a moving-magnet cartridge, a well-played record): bass below 150 Hz in mono; channel separation about 18 dB at 1 kHz and 15 dB at 10 kHz; 2nd-harmonic distortion about 1% (lateral) and 3% (vertical) on loud grooves; inner-groove treble loss and the stylus resonance peak; off-centre wow 0.3% at 0.56 Hz; surface noise about −62 dBFS with crackle.\n" +
+    "Tube (single-ended triode amplifier, about 2.5 Ω output impedance, driving a typical speaker): 2nd harmonic about 5% at −12 dBFS and 9% at −6 dBFS; bass +2 dB around 55 Hz and treble +1.5 dB from the speaker’s impedance curve.\n" +
+    "\n" +
+    "Vocal clarity: +5 dB around 3 kHz, where speech is easiest to understand, and −2 dB around 250 Hz, where boominess masks it. Useful for podcasts, radio and busy mixes."
 
 /** アプリ内音量。-60〜0 dB を 1 dB 刻み。 */
 @Composable
@@ -429,7 +433,7 @@ private fun DetailsSheet(s: UiState) {
                     ToneSettings.TUBE -> "Tube"
                     else -> "Off"
                 })
-                Item("Vocal clarity", if (s.tone.vocal) "On: +3 dB around 3 kHz, −1.5 dB around 250 Hz" else "Off")
+                Item("Vocal clarity", if (s.tone.vocal) "On: +5 dB around 3 kHz, −2 dB around 250 Hz" else "Off")
                 Item("Status", s.fxInfo?.ifEmpty { null } ?: "No processing")
                 Item("In-app volume", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")
             }

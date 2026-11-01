@@ -21,7 +21,10 @@ import kotlin.concurrent.thread
  * ・ファイルは加工せずそのまま送る（Range 指定に対応＝アンプ側でシーク可能）
  */
 object LocalServer {
-    private class Entry(val uri: Uri, val mime: String, val features: String, val pcm: Boolean = false, val startMs: Long = 0, val durationMs: Long = 0, val remote: Boolean = false)
+    private class Entry(val uri: Uri, val mime: String, val features: String, val pcm: Boolean = false, val startMs: Long = 0, val durationMs: Long = 0, val remote: Boolean = false, val tone: Boolean = false)
+
+    /** アンプへ送るときの音色（再生画面のボタン）。配信中に変えると、アンプが先読みした分のあとから効く。 */
+    @Volatile var castTone = ToneSettings()
 
     /** 動作記録（アンプからの要求と応答）。再生画面の Log に出す。 */
     @Volatile var log: (String) -> Unit = {}
@@ -51,13 +54,13 @@ object LocalServer {
      * startMs から始まる（シークはこの URL を作り直して行う）。
      */
     @Synchronized
-    fun urlForPcm(ctx: Context, uri: Uri, f: CastFormat, startMs: Long, durationMs: Long): String {
+    fun urlForPcm(ctx: Context, uri: Uri, f: CastFormat, startMs: Long, durationMs: Long, tone: Boolean = false): String {
         appCtx = ctx.applicationContext
         val ip = wifiAddress() ?: throw IOException("Not connected to Wi-Fi")
         val s = socket ?: ServerSocket(0).also { socket = it; acceptLoop(it) }
         if (files.size > 50) files.clear()
         val token = ByteArray(12).also(rnd::nextBytes).joinToString("") { "%02x".format(it) }
-        files[token] = Entry(uri, f.mime, f.dlnaFeatures, pcm = true, startMs = startMs, durationMs = durationMs)
+        files[token] = Entry(uri, f.mime, f.dlnaFeatures, pcm = true, startMs = startMs, durationMs = durationMs, tone = tone)
         return "http://$ip:${s.localPort}/m/$token.wav"
     }
 
@@ -278,7 +281,9 @@ object LocalServer {
     private fun servePcm(out: OutputStream, method: String, e: Entry) {
         PcmSources.open(appCtx, e.uri, e.startMs).use { src ->
             val f = src.output
-            val bits = if (f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT) 16 else 24
+            // 音色をかけるときは 24bit で送る（加工した値を 16bit に丸めない）
+            val bits = if (f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT && !e.tone) 16 else 24
+            val shaper = if (e.tone) ToneShaper(f.sampleRate, f.channels) else null
             val frameOut = bits / 8 * f.channels
             val frames = (e.durationMs - e.startMs).coerceAtLeast(1000) * f.sampleRate / 1000
             val dataLen = (frames * frameOut).coerceAtMost(0xFFFFFFFFL - 36)
@@ -290,7 +295,7 @@ object LocalServer {
             }.array()
             out.write(("HTTP/1.1 200 OK\r\nContent-Type: ${e.mime}\r\nContent-Length: ${44 + dataLen}\r\n" +
                 "transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: ${e.features}\r\nConnection: close\r\n\r\n").toByteArray())
-            log("→ 200 decoded to WAV ${bits}bit / ${f.sampleRate} Hz, ${44 + dataLen} bytes")
+            log("→ 200 decoded to WAV ${bits}bit / ${f.sampleRate} Hz, ${44 + dataLen} bytes" + if (e.tone) " with character: ${castTone.parts().joinToString(" · ")}" else "")
             if (method == "HEAD") return out.flush()
             out.write(hdr)
             val inBuf = ByteArray(4096 * f.frameBytes)
@@ -301,10 +306,11 @@ object LocalServer {
                 val n = src.read(inBuf)
                 if (n <= 0) break
                 val chunk: ByteArray; val len: Int
-                if (f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT || f.encoding == android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED) {
+                if (shaper == null && (f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT || f.encoding == android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED)) {
                     chunk = inBuf; len = n
-                } else { // 32bit 整数 / float → 24bit 整数
+                } else { // 32bit 整数 / float、または音色をかけるとき → 24bit 整数
                     val c = PcmCodec.toFloat(inBuf, n, f, fl)
+                    shaper?.processBlock(fl, c / f.channels, castTone)
                     var p = 0
                     for (i in 0 until c) {
                         val v = (fl[i].coerceIn(-1f, 1f) * 8388607f).toInt()

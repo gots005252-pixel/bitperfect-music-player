@@ -121,6 +121,7 @@ class PlayerEngine private constructor(private val app: Application) {
     private val castIo = Dispatchers.IO.limitedParallelism(1) // アンプへの命令は順番どおりに
     private var castRetryPcm: android.net.Uri? = null    // 元のファイルで始まらなかった曲：WAV で送り直す
     private var castPcm = false                    // アンプ非対応の形式をデコードして WAV で送っている（シークは送り直し）
+    private var castToneOn = false                 // アンプへ送る WAV に音色をかけている
     private var castBaseMs = 0L                    // WAV で途中から送ったときの開始位置
     private var castSetAt = 0L                      // アンプに曲を指示した時刻
     private var castRecovered: android.net.Uri? = null // 途中で止まって再開を 1 回試した曲
@@ -444,11 +445,17 @@ class PlayerEngine private constructor(private val app: Application) {
 
     /** 音色・声の明瞭化（再生画面のボタン。再生中もそのまま切り替わる。保存して次回も使う）。 */
     fun setTone(v: ToneSettings) {
-        if (v == _state.value.tone) return
+        val old = _state.value.tone
+        if (v == old) return
+        LocalServer.castTone = v
         _state.update { it.copy(tone = v) }
         prefs.edit().putString("toneCharacter", v.character).putBoolean("toneVocal", v.vocal).putBoolean("toneNoise", v.noise)
             .remove("toneBass").remove("toneTreble").apply()
         enhancer?.tone = v
+        // アンプへ送っている間：音色を付ける／外すときは送り方（元のファイル ⇔ 音色をかけた WAV）が変わるので、今の位置から送り直す。
+        // 音色どうしの切り替えは、送っている WAV にそのまま効く（アンプが先読みした数秒分のあとから）
+        val s = _state.value
+        if (renderer != null && old.isFlat != v.isFlat && s.playState == PlayState.PLAYING && s.current?.live != true) playIndex(s.index, s.positionMs)
     }
 
     /** 帯域最適化の ON/OFF。再生中なら今の位置から切り替える。 */
@@ -935,7 +942,11 @@ class PlayerEngine private constructor(private val app: Application) {
                 // シーク非対応のアンプで途中から始めるときは、その位置からデコードした WAV で送る
                 // 古い版のこのアプリで取り込んだ FLAC（32bit で復号できない係数を含むことがある）は、最初から WAV で送る（待ち時間なし）
                 val oldOwnFlac = head?.let { h -> val t = String(h, Charsets.ISO_8859_1); t.startsWith("fLaC") && t.contains("Tokan Player") && !t.contains(FlacEncoder.VENDOR) } == true
-                val forcePcm = (startMs > 0 && castNoSeek?.avTransport == r.avTransport) || castRetryPcm == track.uri || oldOwnFlac
+                // 音色（カセット等）を使うときは、スマホで音色をかけた WAV で送る
+                // （終わりのない生放送は長さが決まらず WAV にできないので、元のまま送る）
+                val toneOn = !_state.value.tone.isFlat && !track.live
+                LocalServer.castTone = _state.value.tone
+                val forcePcm = (startMs > 0 && castNoSeek?.avTransport == r.avTransport) || castRetryPcm == track.uri || oldOwnFlac || toneOn
                 var f = if (forcePcm) null else Renderers.chooseFormat(sinks, m)
                 var pcm = false
                 if (f == null) {
@@ -947,13 +958,13 @@ class PlayerEngine private constructor(private val app: Application) {
                     pcm = true
                 }
                 val ff: CastFormat = f!!
-                scope.launch { addMessage("File is $m. Sending to ${r.name} as ${ff.protocolInfo}" + (if (forcePcm) " (decoded on the phone to start mid-track)" else if (pcm) " (decoded on the phone, amp doesn’t support $m)" else "") + if (sinks.isEmpty()) " (amp did not report formats)" else "") }
-                castPcm = pcm; castBaseMs = if (pcm) startMs else 0
+                scope.launch { addMessage("File is $m. Sending to ${r.name} as ${ff.protocolInfo}" + (if (toneOn) " (decoded on the phone with the character applied)" else if (forcePcm) " (decoded on the phone to start mid-track)" else if (pcm) " (decoded on the phone, amp doesn’t support $m)" else "") + if (sinks.isEmpty()) " (amp did not report formats)" else "") }
+                castPcm = pcm; castToneOn = toneOn && pcm; castBaseMs = if (pcm) startMs else 0
                 // 端末内の曲はこのアプリが LAN 内で配信し、アンプに取りに来てもらう。ネットワーク上の曲は元の URL をそのまま渡す
                 val url = when {
                     pcm -> {
                         val dur = track.durationMs.takeIf { it > 0 } ?: PcmSources.open(ctx, track.uri).use { it.source.durationMs }
-                        LocalServer.urlForPcm(ctx, track.uri, ff, startMs, dur)
+                        LocalServer.urlForPcm(ctx, track.uri, ff, startMs, dur, tone = toneOn)
                     }
                     // ポッドキャスト等（https・配信元の多段リダイレクト）はアプリが中継して LAN 内の http で渡す。
                     // 家庭内の DLNA サーバーの曲はアンプに直接取りに行ってもらう
@@ -982,8 +993,9 @@ class PlayerEngine private constructor(private val app: Application) {
             it.copy(
                 playState = PlayState.PLAYING, positionMs = startMs, seekMark = SystemClock.elapsedRealtime(),
                 route = if (castPcm) "${r.name} · decoded WAV" else "${r.name} · original file", routeOk = !castPcm, sourceShort = track.ext.ifEmpty { mime.substringAfter('/').uppercase() },
-                outputFormat = "$mime (sent unchanged to ${r.name})", bitExact = true,
-                fxInfo = if (castPcm) "Sound processing is off: decoded on the phone and sent to the amp as lossless WAV" else "Sound processing is off: the amp receives the original file",
+                outputFormat = if (castToneOn) "$mime (character applied on the phone, sent to ${r.name})" else "$mime (sent unchanged to ${r.name})", bitExact = !castToneOn,
+                fxInfo = if (castToneOn) (_state.value.tone.parts() + "decoded on the phone and sent to the amp as 24-bit WAV").joinToString(" · ")
+                    else if (castPcm) "Sound processing is off: decoded on the phone and sent to the amp as lossless WAV" else "Sound processing is off: the amp receives the original file",
             )
         }
         if (startMs > 0 && !castPcm) withContext(castIo) {

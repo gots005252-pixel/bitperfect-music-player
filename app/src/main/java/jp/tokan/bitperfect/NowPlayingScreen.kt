@@ -2,6 +2,7 @@ package jp.tokan.bitperfect
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +53,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -279,24 +283,59 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
 }
 
 /**
- * 再生画面の音色ボタン：カセット・レコード・真空管（どれか 1 つ。選んでいるボタンをもう一度押すとオフ）と声の明瞭化。
- * どれも再生中にそのまま切り替わり、次回も残る。カセット・レコードを選んでいる間だけ、ヒス・針音の有無を切り替えられる。
+ * 再生画面の音色ボタン（ピクトグラム）：カセット・レコード・真空管（どれか 1 つ。選んでいるボタンをもう一度押すとオフ）と声の明瞭化。
+ * 「音色」の見出しと今の状態を上に出し、ボタンを 1 つの枠にまとめて、音を変えるボタンだと分かるようにする。
+ * どれも再生中にそのまま切り替わり、次回も残る。カセット・レコードを選んでいる間だけ、ヒス・針音のボタンが出る。
  */
 @Composable
 private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        listOf(ToneSettings.CASSETTE to "Cassette", ToneSettings.VINYL to "Vinyl", ToneSettings.TUBE to "Tube").forEach { (k, label) ->
-            FilterChip(selected = t.character == k, onClick = { onChange(t.copy(character = if (t.character == k) ToneSettings.OFF else k)) }, label = { FitText(label) })
-        }
-        FilterChip(selected = t.vocal, onClick = { onChange(t.copy(vocal = !t.vocal)) }, label = { FitText("Vocal clarity") })
-        InfoButton("Character", CHARACTER_INFO)
+    val name = when (t.character) {
+        ToneSettings.CASSETTE -> tr("Cassette"); ToneSettings.VINYL -> tr("Vinyl"); ToneSettings.TUBE -> tr("Tube"); else -> tr("Original sound")
     }
-    if (t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        FilterChip(selected = t.noise, onClick = { onChange(t.copy(noise = !t.noise)) },
-            label = { FitText(if (t.character == ToneSettings.CASSETTE) "Tape hiss" else "Surface noise & crackle") })
+    val status = listOfNotNull(name, tr("Vocal clarity").takeIf { t.vocal },
+        tr(if (t.character == ToneSettings.CASSETTE) "Tape hiss" else "Surface noise & crackle").takeIf { t.noise && (t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL) },
+    ).joinToString(" · ")
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+    ) {
+        Column(Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Tune, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(6.dp))
+                Text("Character", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                androidx.compose.material3.Text(status, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                InfoButton("Character", CHARACTER_INFO)
+            }
+            Row(Modifier.fillMaxWidth().padding(end = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                listOf(Triple(ToneSettings.CASSETTE, Icons.Cassette, "Cassette"), Triple(ToneSettings.VINYL, Icons.Vinyl, "Vinyl"), Triple(ToneSettings.TUBE, Icons.Tube, "Tube")).forEach { (k, icon, label) ->
+                    ToneButton(icon, label, t.character == k) { onChange(t.copy(character = if (t.character == k) ToneSettings.OFF else k)) }
+                }
+                Box(Modifier.width(1.dp).height(32.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                ToneButton(Icons.Mic, "Vocal clarity", t.vocal) { onChange(t.copy(vocal = !t.vocal)) }
+                if (t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL)
+                    ToneButton(Icons.Noise, if (t.character == ToneSettings.CASSETTE) "Tape hiss" else "Surface noise & crackle", t.noise, small = true) { onChange(t.copy(noise = !t.noise)) }
+            }
+        }
+    }
+}
+
+/** 丸い音色ボタン：選んでいる間は主色で塗りつぶし、それ以外は枠だけ。名前は見出しの状態表示と読み上げで伝える。 */
+@Composable
+private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, small: Boolean = false, onClick: () -> Unit) {
+    val size = if (small) 40.dp else 52.dp
+    val c = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(size).clip(CircleShape)
+            .background(if (on) c.primary else c.surface)
+            .then(if (on) Modifier else Modifier.border(1.dp, c.outlineVariant, CircleShape))
+            .clickable(onClickLabel = tr(label), role = androidx.compose.ui.semantics.Role.Switch, onClick = onClick)
+            .semantics { contentDescription = tr(label); stateDescription = tr(if (on) "On" else "Off") },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, Modifier.size(if (small) 20.dp else 28.dp), tint = if (on) c.onPrimary else c.onSurfaceVariant)
     }
 }
 

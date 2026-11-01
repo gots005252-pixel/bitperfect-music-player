@@ -142,6 +142,45 @@ object Icons {
         moveTo(16.5f, 12f); curveTo(16.5f, 10.23f, 15.48f, 8.71f, 14f, 7.97f); lineTo(14f, 16.02f)
         curveTo(15.48f, 15.29f, 16.5f, 13.77f, 16.5f, 12f); close()
     }
+    // ---- 音色ボタン（再生画面）----
+    // カセットテープ：本体・窓・2 つのリール・下のヘッド用の切り欠き
+    val Cassette = icon("cassette") {
+        rect(2f, 5f, 22f, 19f)
+        rect(5.5f, 7.5f, 18.5f, 13.5f)
+        circle(9f, 10.5f, 1.9f); circle(9f, 10.5f, 0.7f)
+        circle(15f, 10.5f, 1.9f); circle(15f, 10.5f, 0.7f)
+        moveTo(7.5f, 19f); lineTo(8.7f, 15.8f); lineTo(15.3f, 15.8f); lineTo(16.5f, 19f); close()
+    }
+    // レコード盤：盤・溝 3 本・ラベル・中心の軸
+    val Vinyl = icon("vinyl") {
+        circle(12f, 12f, 10f)
+        circle(12f, 12f, 8.7f); circle(12f, 12f, 8.2f)
+        circle(12f, 12f, 7.3f); circle(12f, 12f, 6.8f)
+        circle(12f, 12f, 5.9f); circle(12f, 12f, 5.4f)
+        circle(12f, 12f, 4f); circle(12f, 12f, 0.9f)
+    }
+    // 真空管：ガラスの丸い頭・中の電極・口金・3 本のピン
+    val Tube = icon("tube") {
+        moveTo(7f, 17f); lineTo(7f, 9f); curveTo(7f, 4.5f, 9.5f, 2.5f, 12f, 2.5f); curveTo(14.5f, 2.5f, 17f, 4.5f, 17f, 9f); lineTo(17f, 17f); close()
+        moveTo(8.8f, 16f); lineTo(8.8f, 9.3f); curveTo(8.8f, 5.6f, 10.3f, 4.3f, 12f, 4.3f); curveTo(13.7f, 4.3f, 15.2f, 5.6f, 15.2f, 9.3f); lineTo(15.2f, 16f); close()
+        rect(10.3f, 7.5f, 13.7f, 12.5f); rect(11.6f, 12.5f, 12.4f, 15.2f)
+        rect(7.5f, 17.6f, 16.5f, 20f)
+        rect(9f, 20f, 10f, 22.5f); rect(11.5f, 20f, 12.5f, 22.5f); rect(14f, 20f, 15f, 22.5f)
+    }
+    // 声（マイク）
+    val Mic = icon("mic") {
+        moveTo(12f, 14f); curveTo(13.66f, 14f, 14.99f, 12.66f, 14.99f, 11f); lineTo(15f, 5f)
+        curveTo(15f, 3.34f, 13.66f, 2f, 12f, 2f); curveTo(10.34f, 2f, 9f, 3.34f, 9f, 5f); lineTo(9f, 11f)
+        curveTo(9f, 12.66f, 10.34f, 14f, 12f, 14f); close()
+        moveTo(17.3f, 11f); curveTo(17.3f, 14f, 14.76f, 16.1f, 12f, 16.1f); curveTo(9.24f, 16.1f, 6.7f, 14f, 6.7f, 11f); lineTo(5f, 11f)
+        curveTo(5f, 14.41f, 7.72f, 17.23f, 11f, 17.72f); lineTo(11f, 21f); lineTo(13f, 21f); lineTo(13f, 17.72f)
+        curveTo(16.28f, 17.24f, 19f, 14.42f, 19f, 11f); close()
+    }
+    // ノイズ（ヒス・針音）：細かい点
+    val Noise = icon("noise") {
+        listOf(3f to 5f, 8f to 3.5f, 14f to 6f, 19f to 3f, 5f to 10f, 11f to 9.5f, 17f to 11f, 2.5f to 15f, 8.5f to 14.5f,
+            13.5f to 14f, 19.5f to 16f, 5f to 19.5f, 11f to 19f, 16f to 20f).forEach { (x, y) -> rect(x, y, x + 2f, y + 2f) }
+    }
     val Queue = icon("queue") { rect(3f, 6f, 15f, 8f); rect(3f, 10f, 15f, 12f); rect(3f, 14f, 11f, 16f); moveTo(17f, 10f); lineTo(17f, 18f); lineTo(22f, 14f); close() }
     val PlaylistAdd = icon("pladd") { rect(3f, 6f, 15f, 8f); rect(3f, 10f, 15f, 12f); rect(3f, 14f, 11f, 16f); rect(17f, 10f, 19f, 20f); rect(14f, 14f, 22f, 16f) }
 }

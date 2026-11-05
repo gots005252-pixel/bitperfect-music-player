@@ -199,7 +199,7 @@ private fun StatusRow(s: UiState, onRoute: () -> Unit, onSound: () -> Unit) {
         playing -> routeLabel(s.route) + (s.bitExact?.let { " · " + tr(if (it) "Unprocessed" else "Processed") } ?: "")
         else -> routeLabel(s.usbName ?: "No output device")
     }
-    val active = listOf(s.bandOpt, s.normalize, s.crossfeed).count { it }
+    val active = listOf(s.bandOpt, s.normalize, s.crossfeed, s.loudComp).count { it }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clip(RoundedCornerShape(50)).clickable(onClick = onRoute).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
@@ -273,9 +273,10 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
             info = "Crossfeed" to "For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.",
             onChange = vm::setCrossfeed,
         )
-        SettingRow(
-            Icons.Loud, "Loudness compensation", "Always on", active = s.volumeDb < 0f,
-            info = "Loudness compensation" to "Our ears lose bass at low volume. When you lower the in-app volume, bass (below 180 Hz) and a little treble are raised to about 70% of the ISO 226 equal-loudness correction. Inactive at max volume.",
+        SwitchRow(
+            Icons.Loud, "Loudness compensation", null, s.loudComp,
+            info = "Loudness compensation" to "Our ears lose bass at low volume. When on, lowering the in-app volume raises bass (below 180 Hz) and a little treble to about 70% of the ISO 226 equal-loudness correction. When off, the volume changes without changing the tonal balance.",
+            onChange = vm::setLoudComp,
         )
         if (!s.fxInfo.isNullOrEmpty()) Text(
             s.fxInfo, Modifier.padding(start = 70.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
@@ -425,7 +426,7 @@ private fun DetailsSheet(s: UiState) {
             Section("Processing", "Processed in 64-bit floating point and sent at 24-bit or better (dithered when only 16-bit is available).") {
                 Item("Band optimization", if (s.bandOpt) "On: empty sub-bass/ultrasonic bands removed with 4th-order filters" else "Off")
                 Item("Volume leveling", if (!s.normalize) "Off" else if (s.wholeTrack) "On: adaptive at first, then glides to a fixed per-track gain once the whole track is analyzed (ITU-R BS.1770, −14 LUFS)" else "On: adaptive (follows over a few seconds)")
-                Item("Loudness compensation", "Always on: boosts bass (below 180 Hz) and a little treble in proportion to the in-app volume reduction, about 70% of the ISO 226 equal-loudness correction. Inactive at max volume.")
+                Item("Loudness compensation", if (s.loudComp) "On: boosts bass (below 180 Hz) and a little treble in proportion to the in-app volume reduction, about 70% of the ISO 226 equal-loudness correction" else "Off")
                 Item("Crossfeed", if (s.crossfeed) "On: Bauer method, 700 Hz / 4.5 dB" else "Off")
                 Item("Character", when (s.tone.character) {
                     ToneSettings.CASSETTE -> "Cassette" + if (s.tone.noise) "" else " (no hiss)"

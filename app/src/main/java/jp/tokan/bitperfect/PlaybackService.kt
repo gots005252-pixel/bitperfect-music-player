@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
 import android.media.MediaMetadata
+import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
@@ -50,6 +52,36 @@ class PlaybackService : Service() {
     private var wake: android.os.PowerManager.WakeLock? = null
     private var foreground = false
 
+    /**
+     * DAC 直結（ビットパーフェクト）のあいだは OS が音量を固定するため、スマホの音量ボタンが効かない。
+     * そのあいだだけ音量ボタン（と OS の音量パネル）をこのアプリの音量につなぐ（MediaSession の「リモート音量」）。
+     * 1 段 2 dB・0〜30 段（−60〜0 dB）。音量の計算は 64bit 浮動小数点で 1 回だけ行い、16bit 出力ではディザをかける。
+     * OS 経由・Bluetooth のときは OS の音量（Bluetooth はヘッドホン側の音量）がそのまま効くので、普段どおり OS に任せる。
+     */
+    private var keysToApp = false
+    private var beforeMute: Float? = null
+    private fun step(db: Float) = ((db - Gain.MIN_DB) / 2f).toInt().coerceIn(0, 30)
+    private val volumeProvider by lazy {
+        object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, 30, step(engine.state.value.volumeDb)) {
+            override fun onSetVolumeTo(volume: Int) { setDb(Gain.MIN_DB + volume.coerceIn(0, 30) * 2f, "set") }
+            override fun onAdjustVolume(direction: Int) {
+                val now = engine.state.value.volumeDb
+                when (direction) {
+                    android.media.AudioManager.ADJUST_RAISE -> setDb(now + 2f, "up")
+                    android.media.AudioManager.ADJUST_LOWER -> setDb(now - 2f, "down")
+                    android.media.AudioManager.ADJUST_MUTE -> { beforeMute = now; setDb(Gain.MIN_DB, "mute") }
+                    android.media.AudioManager.ADJUST_UNMUTE -> setDb(beforeMute ?: -20f, "unmute")
+                    android.media.AudioManager.ADJUST_TOGGLE_MUTE -> if (now <= Gain.MIN_DB) setDb(beforeMute ?: -20f, "unmute") else { beforeMute = now; setDb(Gain.MIN_DB, "mute") }
+                }
+            }
+        }
+    }
+    private fun setDb(db: Float, how: String) {
+        engine.setVolumeDb(db)
+        volumeProvider.currentVolume = step(engine.state.value.volumeDb)
+        DiagLog.add("control", "volume key ($how) → ${"%.0f".format(engine.state.value.volumeDb)} dB (app volume, DAC direct)")
+    }
+
     /** 通知の作り直しが必要な項目だけ（再生位置の毎秒更新では作り直さない）。 */
     private data class Key(val track: Track?, val state: PlayState, val art: Bitmap?, val durationMs: Long, val seekMark: Long)
 
@@ -73,6 +105,21 @@ class PlaybackService : Service() {
             })
             setSessionActivity(openAppIntent())
             isActive = true
+        }
+        // 音量ボタンの行き先：DAC 直結のあいだはアプリの音量、それ以外は OS の音量
+        scope.launch {
+            engine.state.collect { s ->
+                // 曲の切り替え中（経路が未定 = null）は今の行き先のまま（曲ごとに切り替えない）
+                val want = when { s.castName != null || s.current == null -> false; s.routeOk == null -> keysToApp; else -> s.routeOk == true }
+                if (want != keysToApp) {
+                    keysToApp = want
+                    if (want) { volumeProvider.currentVolume = step(s.volumeDb); session.setPlaybackToRemote(volumeProvider) }
+                    else session.setPlaybackToLocal(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    DiagLog.add("control", if (want) "volume keys now control the app volume (DAC direct: system volume is fixed)" else "volume keys control the system volume")
+                } else if (want && volumeProvider.currentVolume != step(s.volumeDb)) {
+                    volumeProvider.currentVolume = step(s.volumeDb) // 画面のつまみで変えたとき、OS の音量パネルの表示も合わせる
+                }
+            }
         }
         scope.launch {
             combine(engine.state, engine.artwork) { s, art ->

@@ -74,6 +74,8 @@ class Enhancer(
     private var lcAtten = -1.0                       // 係数を作ったときの減衰量（dB）
     /** 画面表示用：ラウドネス補償による低域の持ち上げ量（dB）。 */
     @Volatile var loudCompDb = 0f; private set
+    /** ラウドネス補償を使うか（設定。オフならアプリ内音量を下げても音色は変わらない）。 */
+    @Volatile var loudComp = false
 
     // ---- クロスフィード（Bauer 方式 / bs2b 既定値 700 Hz・4.5 dB）。ステレオのみ ----
     @Volatile var crossfeed = false
@@ -246,7 +248,7 @@ class Enhancer(
      * 係数は ISO 226:2003 の等ラウドネス曲線から必要量を計算し、その 7 割を目安に当てはめたもの（全量補償はこもりやすい）。
      */
     private fun updateLoudComp(userGain: Float) {
-        val a = if (userGain <= 0f) 0.0 else (-20 * log10(userGain.toDouble())).coerceIn(0.0, 60.0)
+        val a = if (!loudComp || userGain <= 0f) 0.0 else (-20 * log10(userGain.toDouble())).coerceIn(0.0, 60.0)
         if (kotlin.math.abs(a - lcAtten) < 0.1) return
         lcAtten = a
         val low = minOf(a * 0.3, 12.0, a)

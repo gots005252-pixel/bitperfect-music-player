@@ -309,22 +309,73 @@ object LyricsFetch {
         return o.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" } ?: o.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
     }
 
-    /** 見つかれば歌詞（時刻付きなら LRC）。 */
-    fun find(t: Track): String? {
-        val title = t.title?.trim().orEmpty().ifEmpty { t.displayTitle }
-        val artist = (t.artist ?: t.albumArtist)?.trim().orEmpty()
-        val durS = t.durationMs / 1000.0
-        if (artist.isNotEmpty() && t.durationMs > 0) {
-            val q = "track_name=${enc(title)}&artist_name=${enc(artist)}" + (t.album?.let { "&album_name=${enc(it)}" } ?: "") + "&duration=${(durS).toLong()}"
-            get("https://lrclib.net/api/get?$q")?.let { JSONObject(it) }?.let(::best)?.let { return it }
+    // 曲名の飾り：(feat. …)・[Remastered]・【TV サイズ】・「 - Remastered 2011」など
+    private val titleNoise = Regex("""\s*[(\[（【［〔][^)\]）】］〕]*[)\]）】］〕]|\s+[-–—~〜]\s+.*$""")
+    private val featSplit = Regex("""(?i)\s*(?:\bfeat\b\.?|\bft\b\.?|\bfeaturing\b|\bwith\b|\bvs\b\.?|&|＆|,|、|，|/|／|×|\bx\b|\band\b)\s*""")
+    private val castWords = Regex("""(?i)\b(original (film |motion picture |broadway |soundtrack )?cast( recording)?|soundtrack|ost|cv[:：].*)\b""")
+
+    private fun norm(s: String) = s.lowercase().replace(Regex("[\\s\\p{Punct}「」『』・〜～ー—–'’\"]+"), "")
+
+    private fun titleVariants(t: Track): List<String> {
+        val raw = t.title?.trim().orEmpty().ifEmpty { t.displayTitle }
+        return listOf(raw, raw.replace(titleNoise, "").trim()).filter { it.isNotBlank() }.distinct()
+    }
+
+    private fun artistVariants(t: Track): List<String> {
+        val out = LinkedHashSet<String>()
+        listOfNotNull(t.artist, t.albumArtist).map { it.trim() }.filter { it.isNotEmpty() && it != UNKNOWN_ARTIST }.forEach { a ->
+            out += a
+            a.split(featSplit).map { it.replace(castWords, "").trim() }.filter { it.length >= 2 }.forEach { out += it }
         }
-        // 検索：長さが近く、時刻付きのものを優先
-        val q = if (artist.isNotEmpty()) "track_name=${enc(title)}&artist_name=${enc(artist)}" else "q=${enc(title)}"
-        val arr = get("https://lrclib.net/api/search?$q")?.let { JSONArray(it) } ?: return null
-        val cands = (0 until arr.length()).map { arr.getJSONObject(it) }
-            .filter { t.durationMs <= 0 || abs(it.optDouble("duration", -100.0) - durS) <= 3.0 }
-            .filter { !it.optBoolean("instrumental") }
-        return (cands.firstOrNull { it.optString("syncedLyrics").let { s -> s.isNotBlank() && s != "null" } } ?: cands.firstOrNull())?.let(::best)
+        return out.toList()
+    }
+
+    private fun synced(o: JSONObject) = o.optString("syncedLyrics").let { it.isNotBlank() && it != "null" }
+
+    /**
+     * 見つかれば歌詞（時刻付きなら LRC）。次の順に探し、時刻付きが見つかった時点でやめる：
+     *  1) 曲名・アーティスト（「feat.」で分けた各人・「Original Film Cast」などを除いた名前も）・長さで完全一致（/api/get）
+     *  2) 曲名とアーティストで検索 3) 曲名だけで検索（長さ ±3 秒、アーティスト名の一部が合うもの）4) 「曲名 アーティスト」の語で検索
+     * どれも長さが ±3 秒以内のものだけ使う。探した経過は動作記録（Log）に残す。
+     */
+    fun find(t: Track): String? {
+        val titles = titleVariants(t); val artists = artistVariants(t)
+        val durS = t.durationMs / 1000.0
+        val artistKeys = artists.map(::norm).filter { it.length >= 2 }
+        var plain: String? = null
+        fun consider(o: JSONObject, needArtist: Boolean): String? {
+            if (o.optBoolean("instrumental")) return null
+            if (t.durationMs > 0 && abs(o.optDouble("duration", -100.0) - durS) > 3.0) return null
+            if (needArtist && artistKeys.isNotEmpty()) {
+                val a = norm(o.optString("artistName"))
+                if (artistKeys.none { k -> a.contains(k) || k.contains(a) && a.length >= 2 }) return null
+            }
+            val b = best(o) ?: return null
+            if (synced(o)) return b
+            if (plain == null) plain = b
+            return null
+        }
+        fun search(q: String, needArtist: Boolean): String? {
+            val arr = runCatching { get("https://lrclib.net/api/search?$q")?.let { JSONArray(it) } }
+                .onFailure { DiagLog.add("lyrics", "LRCLIB search failed: ${it.message}") }.getOrNull() ?: return null
+            DiagLog.add("lyrics", "LRCLIB search ${java.net.URLDecoder.decode(q, "UTF-8")} → ${arr.length()} results")
+            val list = (0 until arr.length()).map { arr.getJSONObject(it) }.sortedBy { abs(it.optDouble("duration", 1e9) - durS) }
+            for (o in list) consider(o, needArtist)?.let { return it }
+            return null
+        }
+        // 1) 完全一致
+        if (t.durationMs > 0) for (ti in titles) for (ar in artists.take(4)) {
+            val q = "track_name=${enc(ti)}&artist_name=${enc(ar)}&duration=${durS.toLong()}" + (t.album?.let { "&album_name=${enc(it)}" } ?: "")
+            val o = runCatching { get("https://lrclib.net/api/get?$q")?.let { JSONObject(it) } }
+                .onFailure { DiagLog.add("lyrics", "LRCLIB get failed: ${it.message}") }.getOrNull()
+            DiagLog.add("lyrics", "LRCLIB get “$ti” / “$ar” → ${if (o == null) "none" else if (synced(o)) "timed" else "plain"}")
+            if (o != null) consider(o, false)?.let { return it }
+        }
+        // 2) 曲名＋アーティスト 3) 曲名だけ 4) 語で
+        for (ti in titles) for (ar in artists.take(3)) search("track_name=${enc(ti)}&artist_name=${enc(ar)}", false)?.let { return it }
+        for (ti in titles) search("track_name=${enc(ti)}", true)?.let { return it }
+        for (ti in titles) for (ar in artists.take(2)) search("q=${enc("$ti $ar")}", true)?.let { return it }
+        return plain
     }
 }
 

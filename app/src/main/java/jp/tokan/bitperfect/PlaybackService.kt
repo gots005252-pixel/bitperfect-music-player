@@ -39,6 +39,9 @@ class PlaybackService : Service() {
         private const val ACTION_PREV = "prev"
         private const val ACTION_STOP = "stop"
 
+        /** 再生のセッション（画面側で音量ボタンをこのセッションへ直接送るため）。 */
+        @Volatile var token: MediaSession.Token? = null
+
         fun start(ctx: Context) {
             try { ctx.startForegroundService(Intent(ctx, PlaybackService::class.java)) } catch (_: Exception) {}
         }
@@ -123,6 +126,7 @@ class PlaybackService : Service() {
             setSessionActivity(openAppIntent())
             isActive = true
         }
+        token = session.sessionToken
         // 音量ボタンの行き先：DAC 直結のあいだはアプリの音量、それ以外は OS の音量
         scope.launch {
             engine.state.collect { s ->
@@ -304,6 +308,7 @@ class PlaybackService : Service() {
         scope.cancel()
         releaseWifi()
         releaseWake()
+        token = null
         session.release()
         super.onDestroy()
     }

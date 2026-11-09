@@ -72,6 +72,25 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null && !shared) AdGate.showOnce(this) { player.resumeLast() }
     }
 
+    /**
+     * 音量ボタン：アプリの音量・アンプの音量につないでいる間（再生セッションが「リモート音量」のとき）は、
+     * 文字の入力中（検索欄などにキーボードが出ている間）でも確実にそちらを動かす。
+     * 入力欄がキーを先に受け取ると、OS が音量ボタンを再生セッションへ回さないことがあるため、画面で受けて直接送る。
+     */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val k = event.keyCode
+        if (k == android.view.KeyEvent.KEYCODE_VOLUME_UP || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val c = PlaybackService.token?.let { runCatching { android.media.session.MediaController(this, it) }.getOrNull() }
+            if (c != null && c.playbackInfo?.playbackType == android.media.session.MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) {
+                if (event.action == android.view.KeyEvent.ACTION_DOWN)
+                    c.adjustVolume(if (k == android.view.KeyEvent.KEYCODE_VOLUME_UP) android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER,
+                        android.media.AudioManager.FLAG_SHOW_UI)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         takeShared(intent)

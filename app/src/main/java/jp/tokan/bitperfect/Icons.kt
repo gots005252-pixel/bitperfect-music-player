@@ -167,6 +167,20 @@ object Icons {
         rect(7.5f, 17.6f, 16.5f, 20f)
         rect(9f, 20f, 10f, 22.5f); rect(11.5f, 20f, 12.5f, 22.5f); rect(14f, 20f, 15f, 22.5f)
     }
+    // ステレオ：左右 2 台のスピーカー（箱・ウーファー・中心・ツイーター）
+    val Stereo = icon("stereo") {
+        for (x0 in listOf(1.5f, 13f)) {
+            rect(x0, 3f, x0 + 9.5f, 21f)
+            circle(x0 + 4.75f, 15f, 3.3f); circle(x0 + 4.75f, 15f, 1.2f)
+            circle(x0 + 4.75f, 7.5f, 1.6f)
+        }
+    }
+    // モノラル：中央に 1 台のスピーカー
+    val Mono = icon("mono") {
+        rect(6.5f, 2f, 17.5f, 22f)
+        circle(12f, 15f, 3.9f); circle(12f, 15f, 1.4f)
+        circle(12f, 7f, 1.9f)
+    }
     // 声（マイク）
     val Mic = icon("mic") {
         moveTo(12f, 14f); curveTo(13.66f, 14f, 14.99f, 12.66f, 14.99f, 11f); lineTo(15f, 5f)

@@ -307,6 +307,12 @@ class Biquad {
         b0 = (1 + cs) / 2 / a0; b1 = -(1 + cs) / a0; b2 = b0; a1 = -2 * cs / a0; a2 = (1 - al) / a0
     }
 
+    /** RBJ のオールパス（振幅は平坦、位相だけ回す）。 */
+    fun allPass(fc: Double, fs: Double, q: Double) {
+        val w = 2 * PI * fc / fs; val cs = cos(w); val al = sin(w) / (2 * q); val a0 = 1 + al
+        set((1 - al) / a0, -2 * cs / a0, 1.0, -2 * cs / a0, (1 - al) / a0)
+    }
+
     fun bypass() { b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0 }
 
     /** RBJ のピーキング（fc を中心に gainDb 増減、幅は q）。 */

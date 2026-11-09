@@ -6,11 +6,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -113,7 +115,11 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     var showOutput by remember { mutableStateOf(false) }
     val t = s.current
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    // 縦にスクロールさせない：ジャケット画像は、ほかの部品を置いて残った高さに収まる大きさまで縮める。
+    // 画面の高さがどうしても足りないとき（横向きなど）だけスクロールにする
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val fits = maxHeight >= 620.dp
+    Column(if (fits) Modifier.fillMaxSize() else Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Down, "Close") }
             Spacer(Modifier.weight(1f))
@@ -129,7 +135,9 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                 "Playback details" to { showDetails = true },
             ))
         }
-        AlbumArt(t?.albumId ?: 0, Modifier.padding(horizontal = 28.dp, vertical = 8.dp).fillMaxWidth().aspectRatio(1f), 20.dp, bitmap = art)
+        if (fits) Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+            AlbumArt(t?.albumId ?: 0, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true), 20.dp, bitmap = art)
+        } else AlbumArt(t?.albumId ?: 0, Modifier.padding(horizontal = 28.dp, vertical = 8.dp).fillMaxWidth().aspectRatio(1f), 20.dp, bitmap = art)
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)) {
             Text(t?.displayTitle ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -169,7 +177,8 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(if (fits) 8.dp else 24.dp))
+    }
     }
 
     if (showDetails) ModalBottomSheet(onDismissRequest = { showDetails = false }) { DetailsSheet(s) }
@@ -296,7 +305,7 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
     val name = when (t.character) {
         ToneSettings.CASSETTE -> tr("Cassette"); ToneSettings.VINYL -> tr("Vinyl"); ToneSettings.TUBE -> tr("Tube"); else -> tr("Original sound")
     }
-    val status = listOfNotNull(name, tr("Vocal clarity").takeIf { t.vocal },
+    val status = listOfNotNull(name, tr("Vocal clarity").takeIf { t.vocal }, tr("Mono").takeIf { t.mono },
         tr(if (t.character == ToneSettings.CASSETTE) "Tape hiss" else "Surface noise & crackle").takeIf { t.noise && (t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL) },
     ).joinToString(" · ")
     Surface(
@@ -313,14 +322,22 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 InfoButton("Character", CHARACTER_INFO)
             }
-            Row(Modifier.fillMaxWidth().padding(end = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                listOf(Triple(ToneSettings.CASSETTE, Icons.Cassette, "Cassette"), Triple(ToneSettings.VINYL, Icons.Vinyl, "Vinyl"), Triple(ToneSettings.TUBE, Icons.Tube, "Tube")).forEach { (k, icon, label) ->
-                    ToneButton(icon, label, t.character == k) { onChange(t.copy(character = if (t.character == k) ToneSettings.OFF else k)) }
+            // ボタンは横幅に収まる大きさにする（横にも縦にもスクロールさせない）
+            val withNoise = t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(end = 10.dp)) {
+                val count = if (withNoise) 6 else 5
+                val size = ((maxWidth - 17.dp) / count - 6.dp).coerceIn(36.dp, 52.dp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    listOf(Triple(ToneSettings.CASSETTE, Icons.Cassette, "Cassette"), Triple(ToneSettings.VINYL, Icons.Vinyl, "Vinyl"), Triple(ToneSettings.TUBE, Icons.Tube, "Tube")).forEach { (k, icon, label) ->
+                        ToneButton(icon, label, t.character == k, size) { onChange(t.copy(character = if (t.character == k) ToneSettings.OFF else k)) }
+                    }
+                    Box(Modifier.width(1.dp).height(32.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                    ToneButton(Icons.Mic, "Vocal clarity", t.vocal, size) { onChange(t.copy(vocal = !t.vocal)) }
+                    // ステレオ／モノラル：絵は今の状態（スピーカー 2 台＝ステレオ、1 台＝モノラル）。モノラルのときは塗りつぶし
+                    ToneButton(if (t.mono) Icons.Mono else Icons.Stereo, if (t.mono) "Mono" else "Stereo", t.mono, size) { onChange(t.copy(mono = !t.mono)) }
+                    if (withNoise)
+                        ToneButton(Icons.Noise, if (t.character == ToneSettings.CASSETTE) "Tape hiss" else "Surface noise & crackle", t.noise, size * 0.8f) { onChange(t.copy(noise = !t.noise)) }
                 }
-                Box(Modifier.width(1.dp).height(32.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                ToneButton(Icons.Mic, "Vocal clarity", t.vocal) { onChange(t.copy(vocal = !t.vocal)) }
-                if (t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL)
-                    ToneButton(Icons.Noise, if (t.character == ToneSettings.CASSETTE) "Tape hiss" else "Surface noise & crackle", t.noise, small = true) { onChange(t.copy(noise = !t.noise)) }
             }
         }
     }
@@ -328,8 +345,7 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
 
 /** 丸い音色ボタン：選んでいる間は主色で塗りつぶし、それ以外は枠だけ。名前は見出しの状態表示と読み上げで伝える。 */
 @Composable
-private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, small: Boolean = false, onClick: () -> Unit) {
-    val size = if (small) 40.dp else 52.dp
+private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Box(
         Modifier.size(size).clip(CircleShape)
@@ -339,7 +355,7 @@ private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
             .semantics { contentDescription = tr(label); stateDescription = tr(if (on) "On" else "Off") },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, Modifier.size(if (small) 20.dp else 28.dp), tint = if (on) c.onPrimary else c.onSurfaceVariant)
+        Icon(icon, null, Modifier.size(size * 0.54f), tint = if (on) c.onPrimary else c.onSurfaceVariant)
     }
 }
 
@@ -349,7 +365,9 @@ private const val CHARACTER_INFO = "Each character reproduces measured behaviour
     "Vinyl (entry-level turntable with a moving-magnet cartridge, a well-played record): bass below 150 Hz in mono; channel separation about 18 dB at 1 kHz and 15 dB at 10 kHz; 2nd-harmonic distortion about 1% (lateral) and 3% (vertical) on loud grooves; inner-groove treble loss and the stylus resonance peak; off-centre wow 0.3% at 0.56 Hz; surface noise about −62 dBFS with crackle.\n" +
     "Tube (single-ended triode amplifier, about 2.5 Ω output impedance, driving a typical speaker): 2nd harmonic about 5% at −12 dBFS and 9% at −6 dBFS; bass +2 dB around 55 Hz and treble +1.5 dB from the speaker’s impedance curve.\n" +
     "\n" +
-    "Vocal clarity: +5 dB around 3 kHz, where speech is easiest to understand, and −2 dB around 250 Hz, where boominess masks it. Useful for podcasts, radio and busy mixes."
+    "Vocal clarity: +5 dB around 3 kHz, where speech is easiest to understand, and −2 dB around 250 Hz, where boominess masks it. Useful for podcasts, radio and busy mixes.\n" +
+    "\n" +
+    "Mono: plays the same sound from left and right. Instead of a plain (L+R)/2, the sound is split into five bands and each band is brought back to the loudness it had in stereo, so instruments panned to one side and spacious reverb don't get quieter, and recordings made with spaced microphones lose less treble to cancellation. Sound that was exactly opposite in phase between the channels cannot be recovered."
 
 /**
  * アンプへ送っているときの音量（アンプ本体の音量を UPnP で操作）。範囲はアンプが公開している仕様（0〜最大値）。
@@ -470,6 +488,7 @@ private fun DetailsSheet(s: UiState) {
                     ToneSettings.TUBE -> "Tube"
                     else -> "Off"
                 })
+                Item("Channels", if (s.tone.mono) "Mono: left and right mixed equally" else "Stereo")
                 Item("Vocal clarity", if (s.tone.vocal) "On: +5 dB around 3 kHz, −2 dB around 250 Hz" else "Off")
                 Item("Status", s.fxInfo?.ifEmpty { null } ?: "No processing")
                 Item("In-app volume", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")

@@ -2,6 +2,7 @@ package jp.tokan.bitperfect
 
 import kotlin.math.PI
 import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
@@ -17,8 +18,9 @@ data class ToneSettings(
     val character: String = OFF,  // OFF / CASSETTE / VINYL / TUBE（どれか 1 つ）
     val vocal: Boolean = false,   // 声の明瞭化
     val noise: Boolean = true,    // カセットのヒス・レコードの盤面ノイズと針音も再現する
+    val mono: Boolean = false,    // モノラル（左右を混ぜて両方から同じ音を出す）
 ) {
-    val isFlat: Boolean get() = character == OFF && !vocal
+    val isFlat: Boolean get() = character == OFF && !vocal && !mono
 
     /** 記録・処理の状態表示用（英語。画面では部分ごとに訳す）。 */
     fun parts(): List<String> = buildList {
@@ -28,6 +30,7 @@ data class ToneSettings(
             TUBE -> add("Tube")
         }
         if (vocal) add("Vocal clarity")
+        if (mono) add("Mono")
     }
 
     companion object {
@@ -47,6 +50,7 @@ data class ToneSettings(
  * デジタルとの対応：テープの MOL（3 次高調波 3%）＝ −6 dBFS、レコードの +12 dB 溝 ＝ −2 dBFS、真空管アンプの定格出力 ＝ 0 dBFS。
  */
 class ToneShaper(private val fs: Int, private val ch: Int) {
+    private val monoMix = MonoMixer(fs.toDouble())
     private var cur: ToneSettings? = null
     private val fsd = fs.toDouble()
     private fun f(hz: Double) = min(hz, fs / 2.0 * 0.9) // 低いサンプルレートでも成り立つように
@@ -129,7 +133,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         listOf(presence, mud, casHp, casBump, casErase, casLp, casEmph, casDeemph, vinHp, vinInner, vinTip, crackle,
             tubeHp, tubeBump, tubeHs, tubeLp, tubeDc).forEach { a -> a.forEach(Biquad::reset) }
         sideHp.reset(); sideHs.reset(); vinDcM.reset(); vinDcS.reset()
-        ring.forEach { it.fill(0.0) }; surfaceLp.fill(0.0); clickEnv = 0.0
+        ring.forEach { it.fill(0.0) }; surfaceLp.fill(0.0); clickEnv = 0.0; monoMix.reset()
     }
 
     /** 1 フレーム（全チャンネル）をその場で処理する。 */
@@ -142,7 +146,10 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
             ToneSettings.VINYL -> { wobble(x); vinyl(x, t.noise) }
             ToneSettings.TUBE -> tube(x)
         }
+        // モノラル：最後に左右を混ぜる（音色のノイズ・針音も左右同じになる）
+        if (t.mono && ch >= 2) { val m = monoMix.process(x[0], x[1]); x[0] = m; x[1] = m }
     }
+
 
     private fun rnd(): Double { // xorshift32 → [-1, 1)
         var s = seed; s = s xor (s shl 13); s = s xor (s ushr 17); s = s xor (s shl 5); seed = s
@@ -247,4 +254,68 @@ fun Biquad.shelf1(zeroHz: Double, poleHz: Double, fs: Double) {
     val wz = k * tan(PI * zeroHz / fs); val wp = k * tan(PI * poleHz / fs)
     val a0 = 1 + k / wp
     set((1 + k / wz) / a0, (1 - k / wz) / a0, 0.0, (1 - k / wp) / a0, 0.0)
+}
+
+/**
+ * 聴感上の違和感が少ないモノラル化。
+ * 単純な (L+R)/2 だと、左右で違う音（片側だけの楽器・広がった残響）は 3 dB 小さくなり、
+ * 左右で時間差のある録音（離れたマイク）は特定の周波数が打ち消し合って音がこもる（くし形フィルター）。
+ * そこで M=(L+R)/2 を 5 帯域（200 / 600 / 1800 / 5000 Hz の 4 次リンクウィッツ・ライリーで分割、合計すると平坦）に分け、
+ * 帯域ごとに「左右の平均パワー」と「M のパワー」の比で M を持ち上げ、元のステレオと同じ大きさに戻す。
+ *  - 中央の音（L=R）：補正 0 dB（そのまま）
+ *  - 片側だけの音・無相関の残響：+3 dB で元の大きさに戻る
+ *  - 打ち消し合った帯域：最大 +6 dB まで（完全に逆相の成分は元に戻せない。持ち上げ過ぎるとノイズが目立つため上限を設ける）
+ * パワーは 40 ms、補正量は dB で 80 ms かけて滑らかに動かすので、音量が揺れる「ポンピング」を感じにくい。
+ * 出力は左右に同じ信号なので、スピーカーの左右の干渉やハウリングのような響きは生じない。
+ */
+class MonoMixer(private val fs: Double) {
+    private val xo = doubleArrayOf(200.0, 600.0, 1800.0, 5000.0)
+    private val nb = xo.size + 1
+    // M 用：LR4（バターワース 2 段）の LP/HP と、下側の帯域に上側の分割点の位相をそろえるオールパス
+    private val mLp = Array(xo.size) { i -> Array(2) { Biquad().apply { lowPass(xo[i], fs, SQ) } } }
+    private val mHp = Array(xo.size) { i -> Array(2) { Biquad().apply { highPass(xo[i], fs, SQ) } } }
+    private val mAp = Array(xo.size) { i -> Array(xo.size - 1 - i) { j -> Biquad().apply { allPass(xo[i + 1 + j], fs, SQ) } } }
+    // S 用：パワーを測るだけなので位相合わせは不要
+    private val sLp = Array(xo.size) { i -> Array(2) { Biquad().apply { lowPass(xo[i], fs, SQ) } } }
+    private val sHp = Array(xo.size) { i -> Array(2) { Biquad().apply { highPass(xo[i], fs, SQ) } } }
+    private val pm = DoubleArray(nb); private val ps = DoubleArray(nb); private val gdb = DoubleArray(nb)
+    private val mb = DoubleArray(nb); private val sb = DoubleArray(nb)
+    private val aPow = exp(-1.0 / (0.040 * fs)); private val aGain = exp(-1.0 / (0.080 * fs))
+
+    fun reset() {
+        listOf(mLp, mHp, mAp, sLp, sHp).forEach { a -> a.forEach { b -> b.forEach(Biquad::reset) } }
+        pm.fill(0.0); ps.fill(0.0); gdb.fill(0.0)
+    }
+
+    private fun split(x: Double, lp: Array<Array<Biquad>>, hp: Array<Array<Biquad>>, ap: Array<Array<Biquad>>?, out: DoubleArray) {
+        var rest = x
+        for (i in xo.indices) {
+            var l = lp[i][1].process(lp[i][0].process(rest))
+            if (ap != null) for (a in ap[i]) l = a.process(l)
+            out[i] = l
+            rest = hp[i][1].process(hp[i][0].process(rest))
+        }
+        out[xo.size] = rest
+    }
+
+    fun process(l: Double, r: Double): Double {
+        split((l + r) * 0.5, mLp, mHp, mAp, mb)
+        split((l - r) * 0.5, sLp, sHp, null, sb)
+        var y = 0.0
+        for (b in 0 until nb) {
+            pm[b] = mb[b] * mb[b] + (pm[b] - mb[b] * mb[b]) * aPow
+            ps[b] = sb[b] * sb[b] + (ps[b] - sb[b] * sb[b]) * aPow
+            // 10·log10((PM+PS)/PM) = 必要な持ち上げ量（dB）。0〜+6 dB に制限
+            val want = (10 * log10((pm[b] + ps[b] + EPS) / (pm[b] + EPS))).coerceIn(0.0, MAX_DB)
+            gdb[b] = want + (gdb[b] - want) * aGain
+            y += mb[b] * 10.0.pow(gdb[b] / 20)
+        }
+        return y
+    }
+
+    private companion object {
+        const val SQ = 0.7071067811865476
+        const val MAX_DB = 6.0
+        const val EPS = 1e-12
+    }
 }

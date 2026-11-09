@@ -380,18 +380,22 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
             else if (adj != 0L) TextButton(onClick = { setAdj(0) }) { Text("Reset") }
         }
         val list = rememberLazyListState()
-        val cur = if (l.synced) Lrc.current(l.lines, pos - adj) else -1
+        val shown = remember(l) { if (l.synced) Lrc.display(l.lines) else l.lines }
+        val cur = if (l.synced) Lrc.current(shown, pos - adj) else -1
         LaunchedEffect(cur) { if (cur >= 0) list.animateScrollToItem((cur - 2).coerceAtLeast(0)) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
-            itemsIndexed(l.lines) { i, line ->
+            itemsIndexed(shown) { i, line ->
                 val now = i == cur
                 val past = l.synced && i < cur
-                val text = line.text.ifEmpty { if (l.synced) "♪" else "" }
+                val text = when (line.text) {
+                    Lrc.INTRO -> "♪ " + tr("Intro"); Lrc.INTERLUDE -> "♪ " + tr("Interlude"); Lrc.OUTRO -> "♪"
+                    else -> line.text
+                }
                 val style = if (now) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge
                 val col = when { !l.synced -> c.onSurface; now -> c.primary; past -> c.onSurfaceVariant.copy(alpha = 0.6f); else -> c.onSurface.copy(alpha = 0.85f) }
                 // タップ：その行へ移る。長押し：いま歌っているのがこの行だとして、全体の時刻を合わせる
                 val mod = Modifier.fillMaxWidth().then(if (l.synced) Modifier.pointerInput(line, adj) {
-                    detectTapGestures(onTap = { vm.seekTo((line.timeMs + adj).coerceAtLeast(0)) }, onLongPress = { setAdj(pos - line.timeMs) })
+                    detectTapGestures(onTap = { vm.seekTo((line.timeMs + adj).coerceAtLeast(0)) }, onLongPress = { if (!line.text.startsWith('\u0000')) setAdj(pos - line.timeMs) })
                 } else Modifier).padding(vertical = if (now) 6.dp else 4.dp)
                 if (now && line.words.isNotEmpty()) {
                     val ann = androidx.compose.ui.text.buildAnnotatedString {

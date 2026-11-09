@@ -92,6 +92,27 @@ object Lrc {
         return ans
     }
 
+    /**
+     * 画面に出す行。LRC の空の行は「ここで歌が止まる」という印なので、
+     *  - 次の歌まで 6 秒以上あく所だけ「♪ 間奏」として出し、短い息継ぎの空行は出さない（前の行が続く）
+     *  - 最初の歌詞が 3 秒以降なら、先頭に「♪ 前奏」を置く（歌い出しまでの間）
+     *  - 最後の空行は「♪」として出す（後奏）
+     */
+    fun display(lines: List<LyricLine>): List<LyricLine> {
+        val out = ArrayList<LyricLine>()
+        val firstSung = lines.firstOrNull { it.text.isNotBlank() }?.timeMs ?: return lines
+        if (firstSung >= 3000) out += LyricLine(0, INTRO)
+        lines.forEachIndexed { i, l ->
+            if (l.text.isNotBlank()) { out += l; return@forEachIndexed }
+            if (l.timeMs < firstSung) return@forEachIndexed // 前奏の空行は先頭の印にまとめた
+            val next = lines.drop(i + 1).firstOrNull { it.text.isNotBlank() }
+            if (next == null) out += LyricLine(l.timeMs, OUTRO)
+            else if (next.timeMs - l.timeMs >= 6000) out += LyricLine(l.timeMs, INTERLUDE)
+        }
+        return out
+    }
+    const val INTRO = "\u0000intro"; const val INTERLUDE = "\u0000interlude"; const val OUTRO = "\u0000outro"
+
     fun format(ms: Long): String = "[%02d:%02d.%02d]".format(ms / 60_000, ms / 1000 % 60, ms / 10 % 100)
 }
 

@@ -22,6 +22,9 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- DLNA（同じ Wi-Fi 内のメディアサーバー）からの再生 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 歌詞を歌声に合わせる「聞き取り」だけで使う。Android の音声認識はマイクの許可を求めるが、マイクは使わず曲から抜き出した歌声を渡す。
+         押したときに初めて尋ねる（断っても他の機能はそのまま） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Android 17+：同じ Wi-Fi 内の機器（DLNA サーバー・AV アンプ）との通信。実行時に利用者の許可を得る -->
@@ -35,6 +38,11 @@
          USB DAC は Android のオーディオフレームワーク経由で使うため UsbManager の権限は不要。
          外部への通信は https のみ（ポッドキャスト、CD の曲名照会＝MusicBrainz・Cover Art Archive）。
          CD の照会で送るのはディスクの目次から計算した ID だけ。 -->
+
+    <queries>
+        <!-- 端末の音声認識サービスを見つけるため（Android 11 以降） -->
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+    </queries>
 
     <application
         android:allowBackup="false"

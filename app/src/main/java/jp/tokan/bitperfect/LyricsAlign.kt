@@ -13,14 +13,16 @@ import kotlin.math.sqrt
  * 1) 歌声らしさ：短時間フーリエ変換（約 46 ms）で、左右の中央にある成分（歌声はふつう中央）の 250 Hz〜3.5 kHz の量を出し、
  *    80 ms のメディアンで太鼓のような短い音を消す（歌声は伸びる音なので残る）。
  * 2) 歌い出しの強さ：直後 0.3 秒の平均が直前 0.3 秒の平均よりどれだけ上がったか（上がった分だけ）。
- * 3) 全体のずれ：歌詞の各行の時刻（×速さ 0.98〜1.02 ＋ずれ −20〜+20 秒）での歌い出しの強さの合計が最大になる組を探す。
+ * 3) 全体のずれ：歌詞の各行の時刻（×速さ 0.94〜1.06 ＋ずれ −20〜+20 秒）での歌い出しの強さの合計が最大になる組を探す。
  *    元の時刻より 4 割以上はっきり合い、ほかのずれより飛び抜けているとき（z > 4）だけ使う。迷うときは元の時刻のまま
  *    （元の歌詞が合っている曲を、似た節の繰り返しに引きずられてずらしてしまわないように）。
- * 4) 行ごとの微調整：各行を ±0.4 秒の範囲で、寄せた先がはっきり（1.6 倍以上）歌い出しのときだけ寄せる。
+ * 4) 区間ごとのずれ：曲の途中からずれ方が変わる歌詞（別の版・登録した人の打ち込みのずれ）用。行ごとのずれ（±6 秒）を、
+ *    ゆっくりしか変わらない道としてビタビで選ぶ（元より 15% 以上よく合うときだけ）。
+ * 5) 行ごとの微調整：各行を ±0.4 秒の範囲で、寄せた先がはっきり（1.6 倍以上）歌い出しのときだけ寄せる。
  * 単語ごとの時刻は、その行と同じだけずらす。
  */
 object LyricsAlign {
-    class Result(val lines: List<LyricLine>, val offsetMs: Long, val scale: Double, val moved: Int, val confident: Boolean)
+    class Result(val lines: List<LyricLine>, val offsetMs: Long, val scale: Double, val moved: Int, val confident: Boolean, val score: Double = 0.0)
 
     /** 曲を流し込んで歌声の特徴を作る。fs はサンプルレート。 */
     class Analyzer(private val fs: Int, private val ch: Int) {
@@ -114,8 +116,8 @@ object LyricsAlign {
         // 全体のずれ
         var bestOff = 0.0; var bestSc = 1.0; var best = -1.0
         val all = ArrayList<Double>()
-        var sc = 0.98
-        while (sc <= 1.0201) {
+        var sc = 0.94
+        while (sc <= 1.0601) {
             var off = -20_000.0
             while (off <= 20_000.0) { val s = score(off, sc); all += s; if (s > best) { best = s; bestOff = off; bestSc = sc }; off += hopMs * 2 }
             sc += 0.002
@@ -129,7 +131,37 @@ object LyricsAlign {
         val ds = (-steps..steps).map { it * hopMs }
         val m = timed.size; val k = ds.size
         val cost = Array(m) { DoubleArray(k) }; val from = Array(m) { IntArray(k) }
-        val base0 = timed.map { it.timeMs * sc0 + off0 }
+        // 区間ごとのずれ（ビタビ）：曲の途中からずれ方が変わる歌詞（別の版・登録した人の打ち込みのずれ）用。
+        // 行ごとのずれ d を ±6 秒から選ぶ。ずれは行から行へゆっくりしか変わらない（1 秒変わるごとに罰 0.6、1 行で 1.5 秒まで）、
+        // 動かさないことにも少しだけ有利（1 秒あたり 0.03）。歌い出しの強さの合計が最大になる道を選び、
+        // 元より 15% 以上よく合うときだけ使う
+        val baseG = timed.map { it.timeMs * sc0 + off0 }
+        val dStep = hopMs * 2
+        val dn = (6000 / dStep).toInt(); val dk = 2 * dn + 1
+        fun dv(j: Int) = (j - dn) * dStep
+        val jump = (1500 / dStep).toInt()
+        val vc = Array(m) { DoubleArray(dk) }; val vf = Array(m) { IntArray(dk) }
+        for (j in 0 until dk) vc[0][j] = -at(baseG[0] + dv(j)) + abs(dv(j)) / 1000 * 0.03
+        for (i in 1 until m) for (j in 0 until dk) {
+            var bc = Double.MAX_VALUE; var bj = j
+            for (q in maxOf(0, j - jump)..minOf(dk - 1, j + jump)) {
+                if (baseG[i - 1] + dv(q) + 150 > baseG[i] + dv(j)) continue
+                val c = vc[i - 1][q] + abs(dv(j) - dv(q)) / 1000 * 0.6
+                if (c < bc) { bc = c; bj = q }
+            }
+            vc[i][j] = (if (bc == Double.MAX_VALUE) 1e6 else bc) - at(baseG[i] + dv(j)) + abs(dv(j)) / 1000 * 0.03
+            vf[i][j] = bj
+        }
+        val dsel = IntArray(m)
+        dsel[m - 1] = (0 until dk).minByOrNull { vc[m - 1][it] } ?: dn
+        for (i in m - 1 downTo 1) dsel[i - 1] = vf[i][dsel[i]]
+        val before = timed.indices.sumOf { at(baseG[it]) } / m
+        val after = timed.indices.sumOf { at(baseG[it] + dv(dsel[it])) } / m
+        val useLocal = after > before * 1.15 + 0.03
+        val local = DoubleArray(m) { if (useLocal) dv(dsel[it]) else 0.0 }
+        val localMoved = local.count { abs(it) >= 200 }
+        val base0 = DoubleArray(m) { baseG[it] + local[it] }.toMutableList()
+        for (i in 1 until m) if (base0[i] < base0[i - 1] + 150) base0[i] = base0[i - 1] + 150
         val lam = 0.12 / 100.0 // 100 ms 変わるごとに 0.12
         for (j in 0 until k) cost[0][j] = -at(base0[0] + ds[j]) + abs(ds[j]) * lam * 0.5
         for (i in 1 until m) for (j in 0 until k) {
@@ -154,15 +186,30 @@ object LyricsAlign {
             val keep = at(base0[i]); val got = at(base0[i] + d)
             shift[l] = if (got > keep * 1.6 + 0.1 && abs(d) <= 400) { if (abs(d) > hopMs) moved++; d } else 0.0
         }
-        fun map(t: Long, l: LyricLine?): Long = (t * sc0 + off0 + (l?.let { shift[it] } ?: 0.0)).toLong().coerceAtLeast(0)
+        // 時刻の写し方：歌詞の行は base0 ＋ 寄せた分。空の行などは前後の行のずれを直線で補う
+        val origT = timed.map { it.timeMs.toDouble() }
+        val newT = timed.indices.map { base0[it] + (shift[timed[it]] ?: 0.0) }
+        fun map(t: Long, l: LyricLine?): Long {
+            val idx = l?.let { timed.indexOf(it) } ?: -1
+            if (idx >= 0) return newT[idx].toLong().coerceAtLeast(0)
+            val j = origT.indexOfFirst { it > t }
+            val v = when {
+                j <= 0 -> t * sc0 + off0 + (if (j == 0) newT[0] - (origT[0] * sc0 + off0) else newT.last() - (origT.last() * sc0 + off0))
+                else -> { val a0 = origT[j - 1]; val a1 = origT[j]; val f = (t - a0) / (a1 - a0).coerceAtLeast(1.0); newT[j - 1] + f * (newT[j] - newT[j - 1]) }
+            }
+            return v.toLong().coerceAtLeast(0)
+        }
+        moved += localMoved
         val out = lines.map { l ->
             if (l.timeMs < 0) l else {
-                val nt = map(l.timeMs, l.takeIf { shift.containsKey(it) })
+                val nt = map(l.timeMs, l.takeIf { timed.contains(it) })
                 val dt = nt - l.timeMs
                 l.copy(timeMs = nt, words = l.words.map { (wt, w) -> (wt + dt).coerceAtLeast(0) to w })
             }
         }.sortedBy { it.timeMs }
-        return Result(out, off0.toLong(), sc0, moved, confident)
+        // 合わせた後の一致の度合い（各行の頭での歌い出しの強さの平均）。歌詞の候補どうしを比べる用
+        val fit = out.filter { it.timeMs >= 0 && it.text.isNotBlank() }.let { ls -> if (ls.isEmpty()) 0.0 else ls.sumOf { at(it.timeMs.toDouble()) } / ls.size }
+        return Result(out, off0.toLong(), sc0, moved, confident || localMoved > 0, fit)
     }
 
     /** 合わせた行を LRC の文に戻す（タグに保存する用）。 */

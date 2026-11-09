@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -345,6 +346,7 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                         l == null -> ""
                         !l.synced -> " · " + tr("not timed")
                         aligning -> " · " + tr("matching to the vocals…")
+                        l.byListening > 0 -> " · " + I18n.f("matched by listening ({0} words)", l.byListening)
                         l.changed -> " · " + I18n.f("matched to the vocals ({0})", "%+.1f s".format(l.shiftMs / 1000.0) + if (l.moved > 0) ", " + I18n.f("{0} lines adjusted", l.moved) else "")
                         l.aligned -> " · " + tr("timing already matches")
                         else -> ""
@@ -378,6 +380,40 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
             // 自動補正を外す（元の時刻に戻す）
             if (l.original != null && !aligning) TextButton(onClick = { l.original?.let { o -> lyr = o; LyricsStore.remember(t, o) }; saved = false }) { Text("Undo auto-correction") }
             else if (adj != 0L) TextButton(onClick = { setAdj(0) }) { Text("Reset") }
+        }
+        // 歌声を聞き取って合わせる（端末内の音声認識。曲の長さほどかかる）
+        if (LyricsAsr.supported() && !t.isRemote) {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            var listening by remember(t.uri) { mutableStateOf<Float?>(null) }
+            var listenMsg by remember(t.uri) { mutableStateOf<String?>(null) }
+            var askMic by remember { mutableStateOf(false) }
+            fun runListen() {
+                scope.launch {
+                    listening = 0f; listenMsg = null
+                    val (nl, msg) = LyricsStore.alignByListening(ctx, t, l) { p -> listening = p }
+                    listening = null
+                    if (nl != null) { lyr = nl; saved = false; setAdj(0) } else listenMsg = tr(msg)
+                }
+            }
+            val mic = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+                if (ok) runListen() else listenMsg = tr("Microphone permission was not granted")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = listening == null, onClick = {
+                    if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) runListen() else askMic = true
+                }) { Text("Match by listening to the vocals") }
+                androidx.compose.material3.Text(
+                    listening?.let { I18n.f("listening… {0}%", (it * 100).toInt()) } ?: listenMsg ?: "",
+                    Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (askMic) androidx.compose.material3.AlertDialog(
+                onDismissRequest = { askMic = false },
+                confirmButton = { TextButton(onClick = { askMic = false; mic.launch(android.Manifest.permission.RECORD_AUDIO) }) { Text("Continue") } },
+                dismissButton = { TextButton(onClick = { askMic = false }) { Text("Cancel") } },
+                title = { Text("Microphone permission") },
+                text = { Text("Android’s speech recognition asks for the microphone permission. The microphone is not used: the app passes the vocals taken out of the song to the phone’s own (offline) speech recognition.") },
+            )
         }
         val list = rememberLazyListState()
         val shown = remember(l) { if (l.synced) Lrc.display(l.lines) else l.lines }

@@ -28,6 +28,7 @@ data class Lyrics(
     val moved: Int = 0,                // 行ごとに寄せた行の数
     val changed: Boolean = false,      // 補正で時刻が変わったか（タグに保存し直す価値がある）
     val original: Lyrics? = null,      // 自動補正の前（元に戻す用）
+    val byListening: Int = 0,          // 歌声の聞き取りで合わせたとき、一致した言葉の数
 )
 
 /**
@@ -360,11 +361,16 @@ object LyricsFetch {
      *  2) 曲名とアーティストで検索 3) 曲名だけで検索（長さ ±3 秒、アーティスト名の一部が合うもの）4) 「曲名 アーティスト」の語で検索
      * どれも長さが ±3 秒以内のものだけ使う。探した経過は動作記録（Log）に残す。
      */
+    /** 直近に探した曲の、時刻付きの候補（find が最初に返したもの以外も含む）。 */
+    private val cands = HashMap<String, List<String>>()
+    fun candidates(t: Track): List<String> = synchronized(cands) { cands[t.uri.toString()].orEmpty() }
+
     fun find(t: Track): String? {
         val titles = titleVariants(t); val artists = artistVariants(t)
         val durS = t.durationMs / 1000.0
         val artistKeys = artists.map(::norm).filter { it.length >= 2 }
         var plain: String? = null
+        val others = LinkedHashSet<String>() // 時刻付きの候補（別の人が登録した別の版）。後で曲の歌声に一番合うものを選ぶ
         fun consider(o: JSONObject, needArtist: Boolean): String? {
             if (o.optBoolean("instrumental")) return null
             if (t.durationMs > 0 && abs(o.optDouble("duration", -100.0) - durS) > 3.0) return null
@@ -382,21 +388,24 @@ object LyricsFetch {
                 .onFailure { DiagLog.add("lyrics", "LRCLIB search failed: ${it.message}") }.getOrNull() ?: return null
             DiagLog.add("lyrics", "LRCLIB search ${java.net.URLDecoder.decode(q, "UTF-8")} → ${arr.length()} results")
             val list = (0 until arr.length()).map { arr.getJSONObject(it) }.sortedBy { abs(it.optDouble("duration", 1e9) - durS) }
-            for (o in list) consider(o, needArtist)?.let { return it }
-            return null
+            var first: String? = null
+            for (o in list) consider(o, needArtist)?.let { if (first == null) first = it; others += it }
+            return first
         }
+        fun done(r: String): String { synchronized(cands) { cands[t.uri.toString()] = (listOf(r) + others).distinct().take(6) }; return r }
         // 1) 完全一致
         if (t.durationMs > 0) for (ti in titles) for (ar in artists.take(4)) {
             val q = "track_name=${enc(ti)}&artist_name=${enc(ar)}&duration=${durS.toLong()}" + (t.album?.let { "&album_name=${enc(it)}" } ?: "")
             val o = runCatching { get("https://lrclib.net/api/get?$q")?.let { JSONObject(it) } }
                 .onFailure { DiagLog.add("lyrics", "LRCLIB get failed: ${it.message}") }.getOrNull()
             DiagLog.add("lyrics", "LRCLIB get “$ti” / “$ar” → ${if (o == null) "none" else if (synced(o)) "timed" else "plain"}")
-            if (o != null) consider(o, false)?.let { return it }
+            // 見つかっても、同じ曲の別の登録（別の版の時刻）も集めておく
+            if (o != null) consider(o, false)?.let { search("track_name=${enc(ti)}&artist_name=${enc(ar)}", false); return done(it) }
         }
         // 2) 曲名＋アーティスト 3) 曲名だけ 4) 語で
-        for (ti in titles) for (ar in artists.take(3)) search("track_name=${enc(ti)}&artist_name=${enc(ar)}", false)?.let { return it }
-        for (ti in titles) search("track_name=${enc(ti)}", true)?.let { return it }
-        for (ti in titles) for (ar in artists.take(2)) search("q=${enc("$ti $ar")}", true)?.let { return it }
+        for (ti in titles) for (ar in artists.take(3)) search("track_name=${enc(ti)}&artist_name=${enc(ar)}", false)?.let { return done(it) }
+        for (ti in titles) search("track_name=${enc(ti)}", true)?.let { return done(it) }
+        for (ti in titles) for (ar in artists.take(2)) search("q=${enc("$ti $ar")}", true)?.let { return done(it) }
         return plain
     }
 }
@@ -420,6 +429,17 @@ object LyricsStore {
 
     fun remember(t: Track, l: Lyrics) = synchronized(memo) { memo[t.uri.toString()] = l }
 
+    /** 歌声を聞き取って合わせる（LyricsAsr）。時刻の無い歌詞もここで時刻付きになる。 */
+    suspend fun alignByListening(ctx: Context, t: Track, l: Lyrics, progress: (Float) -> Unit): Pair<Lyrics?, String> {
+        val base = l.original ?: l
+        val r = LyricsAsr.align(ctx, t, base, progress)
+        val lines = r.lines ?: return null to r.message
+        val out = base.copy(lines = lines, text = LyricsAlign.toLrc(lines), synced = true, aligned = true, changed = true,
+            shiftMs = 0, moved = 0, original = base, byListening = r.matched)
+        remember(t, out)
+        return out to r.message
+    }
+
     /** 手で合わせたずれ（ミリ秒。歌詞の時刻に足す）。アプリが動いている間だけ覚える（ずっと残すなら「タグに保存」）。 */
     private val adjust = HashMap<String, Long>()
     fun adjustOf(t: Track): Long = synchronized(adjust) { adjust[t.uri.toString()] ?: 0L }
@@ -431,7 +451,7 @@ object LyricsStore {
      */
     suspend fun align(ctx: Context, t: Track, l: Lyrics): Lyrics = withContext(Dispatchers.Default) {
         if (!l.synced || l.aligned || t.isRemote) return@withContext l
-        val r = runCatching {
+        val rr = runCatching {
             PcmSources.open(ctx, t.uri).use { src ->
                 val fmt = src.output
                 val an = LyricsAlign.Analyzer(fmt.sampleRate, fmt.channels)
@@ -443,14 +463,29 @@ object LyricsStore {
                     val count = PcmCodec.toFloat(buf, n, fmt, f)
                     an.feed(f, count / fmt.channels)
                 }
-                LyricsAlign.align(l.lines, LyricsAlign.onsets(an.energy, an.hopMs), an.hopMs)
+                val o = LyricsAlign.onsets(an.energy, an.hopMs)
+                val mine = LyricsAlign.align(l.lines, o, an.hopMs)
+                // ネットの歌詞なら、同じ曲の別の登録（別の版の時刻）も合わせてみて、歌声に一番合うものを使う
+                var bestR = mine; var bestL = l
+                if (!l.fromTag) for (txt in LyricsFetch.candidates(t)) {
+                    if (txt == l.text) continue
+                    val cl = Lrc.parse(txt, fromTag = false, source = l.source) ?: continue
+                    if (!cl.synced) continue
+                    val cr = LyricsAlign.align(cl.lines, o, an.hopMs) ?: continue
+                    DiagLog.add("lyrics", "candidate fit ${"%.3f".format(cr.score)} vs ${"%.3f".format(bestR?.score ?: 0.0)}")
+                    if (cr.score > (bestR?.score ?: 0.0) * 1.1 + 0.02) { bestR = cr; bestL = cl }
+                }
+                bestL to bestR
             }
         }.onFailure { DiagLog.add("lyrics", "align failed: ${it.message}") }.getOrNull()
-        val out = if (r == null) l.copy(aligned = true) else {
+        val base = rr?.first ?: l
+        val r = rr?.second
+        val out = if (r == null) base.copy(aligned = true) else {
             val changed = r.confident || r.moved > 0
             DiagLog.add("lyrics", "aligned ${t.displayTitle}: shift ${r.offsetMs} ms, speed ${"%.3f".format(r.scale)}, confident=${r.confident}, lines moved ${r.moved}")
-            l.copy(lines = r.lines, text = if (changed) LyricsAlign.toLrc(r.lines) else l.text, aligned = true,
-                shiftMs = r.offsetMs, scale = r.scale, moved = r.moved, changed = changed, original = if (changed) l.copy(aligned = true) else null)
+            val switched = base !== l
+            base.copy(lines = r.lines, text = if (changed || switched) LyricsAlign.toLrc(r.lines) else l.text, aligned = true,
+                shiftMs = r.offsetMs, scale = r.scale, moved = r.moved, changed = changed || switched, original = if (changed || switched) l.copy(aligned = true) else null)
         }
         remember(t, out)
         out

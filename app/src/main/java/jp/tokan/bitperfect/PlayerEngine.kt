@@ -30,6 +30,9 @@ import kotlin.math.roundToInt
 enum class PlayState { IDLE, LOADING, PLAYING, PAUSED }
 enum class Repeat { OFF, ALL, ONE }
 
+/** 送り先のアンプの音量。volume は 0〜max（アンプの値）、db はアンプが dB で返したときだけ。 */
+data class AmpState(val volume: Int, val max: Int, val db: Float?, val mute: Boolean, val canMute: Boolean, val canSet: Boolean)
+
 data class UiState(
     val deviceInfo: String = "",
     // キュー・再生
@@ -70,6 +73,7 @@ data class UiState(
     val askSpeaker: Boolean = false,     // 外部機器がないとき「スピーカーで再生するか」を確認する
     // ネットワーク再生機器（AV アンプ等）
     val castName: String? = null,        // 送り先のアンプ名（null = このスマホから出力）
+    val amp: AmpState? = null,           // 送り先のアンプの音量（操作できないアンプなら null）
     val renderers: List<DlnaRenderer> = emptyList(),
     val castSearching: Boolean = false,
     val castSearched: Boolean = false,
@@ -921,6 +925,63 @@ class PlayerEngine private constructor(private val app: Application) {
     }
 
     /** 出力先を切り替える（null = このスマホ）。再生中なら今の位置から新しい出力先で続ける。 */
+    // ---- アンプの音量（UPnP RenderingControl）----
+    private var ampCaps: AmpCaps? = null
+    private var ampCapsFor: String? = null
+    private var ampSetJob: Job? = null
+
+    /** アンプの音量・消音の状態を読み直す（初回はアンプの説明 XML から音量の範囲と使える命令も読む）。 */
+    private suspend fun ampRefresh(r: DlnaRenderer) {
+        val a = withContext(castIo) {
+            runCatching {
+                if (ampCapsFor != r.avTransport) {
+                    ampCaps = Renderers.ampCaps(r); ampCapsFor = r.avTransport
+                    DiagLog.add("cast", "amp volume control (${r.model.ifBlank { r.name }}): " + (ampCaps?.let { "0–${it.max}${if (it.hasDb) ", dB readout" else ""}${if (it.canMute) ", mute" else ""}${if (!it.canSet) ", read-only" else ""}" } ?: "not offered by this device"))
+                }
+                val c = ampCaps ?: return@runCatching null
+                AmpState(Renderers.getVolume(r), c.max, if (c.hasDb) Renderers.getVolumeDb(r) else null,
+                    if (c.canMute) runCatching { Renderers.getMute(r) }.getOrDefault(false) else false, c.canMute, c.canSet)
+            }.getOrNull()
+        }
+        if (renderer?.avTransport == r.avTransport && ampSetJob?.isActive != true) _state.update { it.copy(amp = a) }
+    }
+
+    /**
+     * アンプの音量を変える。急な大音量を防ぐため、1 回の操作で上げられるのは範囲の 15% まで（下げるのは制限なし）。
+     * 続けて操作したときは最後の値だけを送る。
+     */
+    fun ampSetVolume(target: Int) {
+        val r = renderer ?: return
+        val a = _state.value.amp ?: return
+        if (!a.canSet) return
+        val jump = maxOf(2, a.max * 15 / 100)
+        val v = target.coerceIn(0, a.max).let { if (it > a.volume + jump) a.volume + jump else it }
+        if (v == a.volume && !a.mute) return
+        _state.update { it.copy(amp = a.copy(volume = v)) }
+        ampSetJob?.cancel()
+        ampSetJob = scope.launch(castIo) {
+            val err = runCatching { Renderers.setVolume(r, v); if (a.mute && a.canMute) Renderers.setMute(r, false) }.exceptionOrNull()
+            if (err != null) addMessage("${r.name}: could not change the volume (${err.message})", banner = true)
+            val db = if (ampCaps?.hasDb == true) Renderers.getVolumeDb(r) else null
+            DiagLog.add("cast", "amp volume → $v/${a.max}" + (db?.let { " (%.1f dB)".format(it) } ?: ""))
+            _state.update { s -> s.copy(amp = s.amp?.let { m -> m.copy(volume = v, db = db ?: m.db, mute = if (a.canMute) false else m.mute) }) }
+        }
+    }
+
+    /** 音量ボタン用：1 段（範囲の 2%、最低 1）上げ下げ。 */
+    fun ampStep(dir: Int) { val a = _state.value.amp ?: return; ampSetVolume(a.volume + dir * maxOf(1, a.max / 50)) }
+
+    fun ampToggleMute() {
+        val r = renderer ?: return
+        val a = _state.value.amp ?: return
+        if (!a.canMute) return
+        _state.update { it.copy(amp = a.copy(mute = !a.mute)) }
+        scope.launch(castIo) {
+            runCatching { Renderers.setMute(r, !a.mute) }.onFailure { addMessage("${r.name}: could not change mute (${it.message})", banner = true) }
+            DiagLog.add("cast", "amp mute → ${!a.mute}")
+        }
+    }
+
     fun selectRenderer(r: DlnaRenderer?) {
         if (r?.avTransport == renderer?.avTransport) return
         val s = _state.value
@@ -928,7 +989,8 @@ class PlayerEngine private constructor(private val app: Application) {
         stop()
         renderer = r
         r?.let { prefs.edit().putString("castLocation", it.location).apply() }
-        _state.update { it.copy(castName = r?.name) }
+        _state.update { it.copy(castName = r?.name, amp = null) }
+        if (r != null) scope.launch { ampRefresh(r) }
         // 再生中なら新しい出力先で続きから。一時停止中は鳴らさず、位置だけ残す（再生ボタンで新しい出力先から続く）
         if (wasActive && s.current != null) {
             if (s.playState == PlayState.PAUSED) _state.update { it.copy(positionMs = s.positionMs) } else playIndex(s.index, s.positionMs)
@@ -1032,8 +1094,11 @@ class PlayerEngine private constructor(private val app: Application) {
                 }
                 return false
             }
+            var tick = 0
             while (true) {
                 delay(1000)
+                // アンプ側（リモコン・本体のつまみ）で音量を変えたときも画面に合わせる
+                if (++tick % 3 == 0) ampRefresh(r)
                 val st = withContext(castIo) { runCatching { Renderers.state(r) to Renderers.position(r) }.getOrNull() } ?: continue
                 val (ts, pd) = st
                 if (ts != lastTs) { addMessage("${r.name}: $ts"); lastTs = ts }

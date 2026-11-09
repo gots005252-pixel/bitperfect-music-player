@@ -152,6 +152,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
         }
 
         if (s.castName == null) VolumeRow(s.volumeDb, vm::setVolumeDb)
+        else if (s.amp != null) AmpVolumeRow(s.castName, s.amp, vm::ampSetVolume, vm::ampToggleMute)
         else Text(
             I18n.f("Playing on {0}. Use the amp’s volume control.", s.castName ?: ""),
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
@@ -349,6 +350,41 @@ private const val CHARACTER_INFO = "Each character reproduces measured behaviour
     "Tube (single-ended triode amplifier, about 2.5 Ω output impedance, driving a typical speaker): 2nd harmonic about 5% at −12 dBFS and 9% at −6 dBFS; bass +2 dB around 55 Hz and treble +1.5 dB from the speaker’s impedance curve.\n" +
     "\n" +
     "Vocal clarity: +5 dB around 3 kHz, where speech is easiest to understand, and −2 dB around 250 Hz, where boominess masks it. Useful for podcasts, radio and busy mixes."
+
+/**
+ * アンプへ送っているときの音量（アンプ本体の音量を UPnP で操作）。範囲はアンプが公開している仕様（0〜最大値）。
+ * つまみを離したときに送る（動かしている間は送らない）。1 回で上げられるのは範囲の 15% まで（急な大音量の防止）。
+ */
+@Composable
+private fun AmpVolumeRow(name: String, a: AmpState, onSet: (Int) -> Unit, onMute: () -> Unit) {
+    var dragging by remember { mutableStateOf(false) }
+    var drag by remember { mutableStateOf(a.volume.toFloat()) }
+    LaunchedEffect(a.volume) { if (!dragging) drag = a.volume.toFloat() }
+    Column(Modifier.fillMaxWidth()) {
+        Text(I18n.f("Amp volume: {0}", name), Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onMute, enabled = a.canMute) {
+                Icon(Icons.Volume, if (a.mute) "Unmute" else "Mute", tint = if (a.mute) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Slider(
+                value = drag, onValueChange = { dragging = true; drag = it },
+                onValueChangeFinished = { dragging = false; onSet(drag.roundToInt()) },
+                valueRange = 0f..a.max.toFloat(), enabled = a.canSet, modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+            )
+            Text(
+                when {
+                    a.mute -> "Mute"
+                    dragging -> "${drag.roundToInt()}"
+                    a.db != null -> "%.1f dB".format(a.db)
+                    else -> "${a.volume}"
+                },
+                Modifier.width(64.dp), textAlign = TextAlign.End, style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
 
 /** アプリ内音量。-60〜0 dB を 1 dB 刻み。 */
 @Composable

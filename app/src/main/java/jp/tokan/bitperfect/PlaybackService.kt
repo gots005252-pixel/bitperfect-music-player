@@ -59,7 +59,24 @@ class PlaybackService : Service() {
      * OS 経由・Bluetooth のときは OS の音量（Bluetooth はヘッドホン側の音量）がそのまま効くので、普段どおり OS に任せる。
      */
     private var keysToApp = false
+    /** 音量ボタンの行き先："app"＝アプリ内音量（DAC 直結）、"amp"＝送り先のアンプの音量、"system"＝OS の音量。 */
+    private var keysMode = "system"
+    private var ampProvider: VolumeProvider? = null
+    private fun ampProviderFor(a: AmpState): VolumeProvider {
+        ampProvider?.let { if (it.maxVolume == a.max) return it }
+        return object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, a.max, a.volume) {
+            override fun onSetVolumeTo(volume: Int) { DiagLog.add("control", "volume panel → amp $volume"); engine.ampSetVolume(volume) }
+            override fun onAdjustVolume(direction: Int) {
+                when (direction) {
+                    android.media.AudioManager.ADJUST_RAISE -> engine.ampStep(1)
+                    android.media.AudioManager.ADJUST_LOWER -> engine.ampStep(-1)
+                    android.media.AudioManager.ADJUST_MUTE, android.media.AudioManager.ADJUST_UNMUTE, android.media.AudioManager.ADJUST_TOGGLE_MUTE -> engine.ampToggleMute()
+                }
+            }
+        }.also { ampProvider = it }
+    }
     private var beforeMute: Float? = null
+    private var currentRemote: VolumeProvider? = null
     private fun step(db: Float) = ((db - Gain.MIN_DB) / 2f).toInt().coerceIn(0, 30)
     private val volumeProvider by lazy {
         object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, 30, step(engine.state.value.volumeDb)) {
@@ -109,15 +126,32 @@ class PlaybackService : Service() {
         // 音量ボタンの行き先：DAC 直結のあいだはアプリの音量、それ以外は OS の音量
         scope.launch {
             engine.state.collect { s ->
-                // 曲の切り替え中（経路が未定 = null）は今の行き先のまま（曲ごとに切り替えない）
-                val want = when { s.castName != null || s.current == null -> false; s.routeOk == null -> keysToApp; else -> s.routeOk == true }
-                if (want != keysToApp) {
-                    keysToApp = want
-                    if (want) { volumeProvider.currentVolume = step(s.volumeDb); session.setPlaybackToRemote(volumeProvider) }
-                    else session.setPlaybackToLocal(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                    DiagLog.add("control", if (want) "volume keys now control the app volume (DAC direct: system volume is fixed)" else "volume keys control the system volume")
-                } else if (want && volumeProvider.currentVolume != step(s.volumeDb)) {
+                // アンプへ送っている間はアンプの音量。曲の切り替え中（経路が未定 = null）は今の行き先のまま（曲ごとに切り替えない）
+                val amp = s.amp?.takeIf { s.castName != null && it.canSet }
+                val want = when {
+                    amp != null -> "amp"
+                    s.castName != null || s.current == null -> "system"
+                    s.routeOk == null -> keysMode
+                    s.routeOk == true -> "app"
+                    else -> "system"
+                }
+                val ampProv = amp?.let { ampProviderFor(it) }
+                if (want != keysMode || (want == "amp" && ampProv !== currentRemote)) {
+                    keysMode = want; keysToApp = want == "app"
+                    when (want) {
+                        "app" -> { volumeProvider.currentVolume = step(s.volumeDb); session.setPlaybackToRemote(volumeProvider); currentRemote = volumeProvider }
+                        "amp" -> { ampProv!!.currentVolume = amp!!.volume; session.setPlaybackToRemote(ampProv); currentRemote = ampProv }
+                        else -> { session.setPlaybackToLocal(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()); currentRemote = null }
+                    }
+                    DiagLog.add("control", when (want) {
+                        "app" -> "volume keys now control the app volume (DAC direct: system volume is fixed)"
+                        "amp" -> "volume keys now control the amp volume (${s.castName})"
+                        else -> "volume keys control the system volume"
+                    })
+                } else if (want == "app" && volumeProvider.currentVolume != step(s.volumeDb)) {
                     volumeProvider.currentVolume = step(s.volumeDb) // 画面のつまみで変えたとき、OS の音量パネルの表示も合わせる
+                } else if (want == "amp" && ampProv != null && ampProv.currentVolume != amp.volume) {
+                    ampProv.currentVolume = amp.volume
                 }
             }
         }

@@ -11,7 +11,18 @@ import java.net.SocketTimeoutException
 import java.net.URL
 
 /** ネットワーク上の再生機器（AV アンプ・ネットワークプレーヤー等の DLNA/UPnP MediaRenderer）。 */
-data class DlnaRenderer(val name: String, val location: String, val avTransport: String, val rendering: String?, val connMgr: String? = null)
+data class DlnaRenderer(
+    val name: String, val location: String, val avTransport: String, val rendering: String?, val connMgr: String? = null,
+    val renderingType: String? = null,  // RenderingControl の版（:1 / :2 / :3）。SOAP の宛先はこの文字列で書く
+    val renderingScpd: String? = null,  // RenderingControl の説明 XML（音量の範囲・使える命令が書いてある）
+    val model: String = "",             // メーカーと型番（記録用）
+)
+
+/**
+ * アンプの音量の仕様（アンプ自身が公開している RenderingControl の説明 XML から読む）。
+ * max：音量の最大値（規格では最小 0・刻み 1、最大はメーカーが決める）。hasDb：dB で読める（GetVolumeDB）。canMute：消音できる。
+ */
+data class AmpCaps(val max: Int, val hasDb: Boolean, val canMute: Boolean, val canSet: Boolean)
 
 /** アンプに渡す形式：protocolInfo（http-get:*:mime:DLNA情報）と、HTTP で返す Content-Type。 */
 data class CastFormat(val protocolInfo: String, val mime: String, val dlnaFeatures: String)
@@ -63,7 +74,8 @@ object Renderers {
     fun describe(location: String): DlnaRenderer? {
         var name: String? = null; var urlBase: String? = null
         var avt: String? = null; var rc: String? = null; var cm: String? = null
-        var svcType: String? = null; var svcControl: String? = null
+        var rcType: String? = null; var rcScpd: String? = null; var maker = ""; var model = ""
+        var svcType: String? = null; var svcControl: String? = null; var svcScpd: String? = null
         get(location).byteInputStream().use { input ->
             val p = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true); setInput(input, null) }
             var tag = ""
@@ -74,6 +86,9 @@ object Renderers {
                         val t = p.text.trim()
                         if (t.isNotEmpty()) when (tag) {
                             "friendlyName" -> if (name == null) name = t
+                            "manufacturer" -> if (maker.isEmpty()) maker = t
+                            "modelName" -> if (model.isEmpty()) model = t
+                            "SCPDURL" -> svcScpd = t
                             "URLBase" -> urlBase = t
                             "serviceType" -> svcType = t
                             "controlURL" -> svcControl = t
@@ -83,9 +98,9 @@ object Renderers {
                         if (p.name == "service") {
                             val ty = svcType ?: ""
                             if (ty.startsWith("urn:schemas-upnp-org:service:AVTransport:") && avt == null) avt = svcControl
-                            if (ty.startsWith("urn:schemas-upnp-org:service:RenderingControl:") && rc == null) rc = svcControl
+                            if (ty.startsWith("urn:schemas-upnp-org:service:RenderingControl:") && rc == null) { rc = svcControl; rcType = ty; rcScpd = svcScpd }
                             if (ty.startsWith("urn:schemas-upnp-org:service:ConnectionManager:") && cm == null) cm = svcControl
-                            svcType = null; svcControl = null
+                            svcType = null; svcControl = null; svcScpd = null
                         }
                         tag = ""
                     }
@@ -94,7 +109,8 @@ object Renderers {
         }
         val base = URL(urlBase ?: location)
         val a = avt ?: return null
-        return DlnaRenderer(name ?: location, location, URL(base, a).toString(), rc?.let { URL(base, it).toString() }, cm?.let { URL(base, it).toString() })
+        return DlnaRenderer(name ?: location, location, URL(base, a).toString(), rc?.let { URL(base, it).toString() }, cm?.let { URL(base, it).toString() },
+            renderingType = rcType, renderingScpd = rcScpd?.let { URL(base, it).toString() }, model = listOf(maker, model).filter { it.isNotBlank() }.joinToString(" "))
     }
 
     // ---- 操作 ----
@@ -186,6 +202,32 @@ object Renderers {
             "<upnp:class>object.item.audioItem.musicTrack</upnp:class>" +
             "<res protocolInfo=\"${esc(f.protocolInfo)}\"$dur>${esc(url)}</res></item></DIDL-Lite>"
     }
+
+    // ---- 音量（UPnP RenderingControl。DLNA の再生機器は規格上これを持つ。チャンネルは全体＝Master）----
+
+    /** アンプの説明 XML から音量の仕様を読む。RenderingControl が無い・音量の命令が無ければ null。 */
+    fun ampCaps(r: DlnaRenderer): AmpCaps? {
+        if (r.rendering == null) return null
+        val scpd = r.renderingScpd?.let { runCatching { get(it) }.getOrNull() }
+        if (scpd == null) return AmpCaps(100, hasDb = false, canMute = true, canSet = true) // 説明が読めない：規格の範囲で試す
+        val actions = Regex("<(?:\\w+:)?action>.*?<(?:\\w+:)?name>\\s*([^<]+?)\\s*</", RegexOption.DOT_MATCHES_ALL).findAll(scpd).map { it.groupValues[1] }.toSet()
+        if ("GetVolume" !in actions) return null
+        val volVar = Regex("<(?:\\w+:)?stateVariable[^>]*>(?:(?!</(?:\\w+:)?stateVariable>).)*?<(?:\\w+:)?name>\\s*Volume\\s*</(?:\\w+:)?name>(.*?)</(?:\\w+:)?stateVariable>", RegexOption.DOT_MATCHES_ALL).find(scpd)?.groupValues?.get(1) ?: ""
+        val max = value(volVar, "maximum")?.toIntOrNull()?.takeIf { it > 0 } ?: 100
+        return AmpCaps(max, hasDb = "GetVolumeDB" in actions, canMute = "SetMute" in actions && "GetMute" in actions, canSet = "SetVolume" in actions)
+    }
+
+    private fun rcType(r: DlnaRenderer) = r.renderingType ?: RC
+    private const val MASTER = "<InstanceID>0</InstanceID><Channel>Master</Channel>"
+
+    fun getVolume(r: DlnaRenderer): Int = value(soap(r.rendering!!, rcType(r), "GetVolume", MASTER), "CurrentVolume")?.toIntOrNull() ?: throw IOException("GetVolume: no value")
+    fun setVolume(r: DlnaRenderer, v: Int) { soap(r.rendering!!, rcType(r), "SetVolume", "$MASTER<DesiredVolume>$v</DesiredVolume>") }
+    fun getMute(r: DlnaRenderer): Boolean = value(soap(r.rendering!!, rcType(r), "GetMute", MASTER), "CurrentMute").let { it == "1" || it.equals("true", true) }
+    fun setMute(r: DlnaRenderer, on: Boolean) { soap(r.rendering!!, rcType(r), "SetMute", "$MASTER<DesiredMute>${if (on) 1 else 0}</DesiredMute>") }
+    /** dB 表示用（規格の単位は 1/256 dB）。読めなければ null。 */
+    fun getVolumeDb(r: DlnaRenderer): Float? = runCatching {
+        value(soap(r.rendering!!, rcType(r), "GetVolumeDB", MASTER), "CurrentVolume")?.toIntOrNull()?.let { it.toShort() / 256f }
+    }.getOrNull()
 
     private fun soap(control: String, service: String, action: String, args: String): String {
         Lan.require(control)

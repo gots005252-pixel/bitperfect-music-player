@@ -219,6 +219,12 @@ object Icons {
         moveTo(17.2f, 14.5f); lineTo(18.8f, 14.5f); lineTo(12f, 20.8f); lineTo(12f, 19f); close()
         rect(11.2f, 20.8f, 12.8f, 23f)
     }
+    // 歌詞：文字の行と音符
+    val Lyrics = icon("lyrics") {
+        rect(2.5f, 5f, 14f, 7f); rect(2.5f, 10f, 14f, 12f); rect(2.5f, 15f, 10f, 17f)
+        circle(16.5f, 18.5f, 2.6f); rect(18f, 4.5f, 19.6f, 17.8f)
+        moveTo(19.6f, 4.5f); curveTo(21.2f, 5.8f, 22.4f, 7.5f, 21.6f, 9.8f); curveTo(21.3f, 8.3f, 20.6f, 7.5f, 19.6f, 7.2f); close()
+    }
     // カラオケ：手持ちのマイクと音符（歌声を消して自分で歌う）
     val Karaoke = icon("karaoke") {
         circle(8.5f, 6.5f, 4.2f); rect(5.6f, 6f, 11.4f, 6.9f)

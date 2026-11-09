@@ -220,6 +220,7 @@ private fun Track.value(f: Field): String = when (f) {
  */
 @Composable
 fun TagEditScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: (String) -> Unit) {
+    val ctx = LocalContext.current
     val tracks = remember { TagSession.tracks }
     val single = tracks.size == 1
     val fields = if (single) Field.entries else Field.entries - Field.TITLE - Field.TRACK
@@ -265,6 +266,13 @@ fun TagEditScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: (St
             // 複数曲：「アーティスト」を「アルバムアーティスト」にもコピー／ジャケット画像をネットから
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { TagSession.tracks = tracks; TagSession.coverItem = null; nav.go(Route.CoverR) }) { Text("Get cover art…") }
+                // 歌詞：LRCLIB で探してタグに入れる（すでに歌詞の入っている曲はそのまま）
+                TextButton(enabled = !saver.busy, onClick = {
+                    saver.startLazy(tracks) { t ->
+                        if (LyricsTags.read(ctx, t.uri) != null) TagChange()
+                        else LyricsFetch.find(t)?.let { TagChange(lyrics = it) } ?: throw java.io.IOException("Lyrics not found")
+                    }
+                }) { Text("Get lyrics") }
                 // 日本語で登録された欧米の歌手名・曲名を英語名・原題に
                 if (tracks.any { OriginalNames.japanese(it.title) || OriginalNames.japanese(it.artist) })
                     TextButton(onClick = { TagSession.tracks = tracks; nav.go(Route.OriginalNamesR) }) { Text("English names / original titles…") }

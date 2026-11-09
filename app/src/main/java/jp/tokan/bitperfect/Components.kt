@@ -77,6 +77,7 @@ class TrackActions(
     val enqueue: (Track) -> Unit,
     val addToPlaylist: (Track) -> Unit,
     val editTags: ((Track) -> Unit)? = null,
+    val saveLyrics: ((Track, String) -> Unit)? = null, // 歌詞をタグに書き込む（許可の確認つき）
 )
 
 /** 曲の1行。leading は曲番号やジャケット。extraMenu で画面固有の項目（プレイリストから削除など）を足せる。 */

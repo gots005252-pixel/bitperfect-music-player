@@ -113,7 +113,9 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     var showQueue by remember { mutableStateOf(false) }
     var showSound by remember { mutableStateOf(false) }
     var showOutput by remember { mutableStateOf(false) }
+    var showLyrics by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val t = s.current
+    val lyricsOk = t != null && !t.live && !t.podcast
 
     // 縦にスクロールさせない：ジャケット画像は、ほかの部品を置いて残った高さに収まる大きさまで縮める。
     // 画面の高さがどうしても足りないとき（横向きなど）だけスクロールにする
@@ -126,6 +128,9 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             IconButton(onClick = { showOutput = true }) {
                 Icon(Icons.Speaker, "Output", tint = if (s.castName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
             }
+            if (lyricsOk) IconButton(onClick = { showLyrics = !showLyrics }) {
+                Icon(Icons.Lyrics, "Lyrics", tint = if (showLyrics) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            }
             IconButton(onClick = { showQueue = true }) { Icon(Icons.Queue, "Queue") }
             // 右上の 3 つ（検索・メニュー・設定）。メニューにはこの画面の項目を先に並べる
             TopActions(listOfNotNull(
@@ -135,7 +140,10 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                 "Playback details" to { showDetails = true },
             ))
         }
-        if (fits) Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+        // 歌詞を開いている間は、ジャケットの場所に歌詞を出す
+        if (showLyrics && lyricsOk && t != null) {
+            LyricsPanel(t, s, vm, actions, if (fits) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth().height(360.dp))
+        } else if (fits) Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
             AlbumArt(t?.albumId ?: 0, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true), 20.dp, bitmap = art)
         } else AlbumArt(t?.albumId ?: 0, Modifier.padding(horizontal = 28.dp, vertical = 8.dp).fillMaxWidth().aspectRatio(1f), 20.dp, bitmap = art)
 
@@ -296,6 +304,76 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
 }
 
 /**
+ * 歌詞（再生画面のジャケットの場所）。曲のタグにあればそれを、無ければ LRCLIB で探す。
+ * 時刻付き（LRC）なら、歌っている行を大きく・主色で示し、自動で送る。単語ごとの時刻（拡張 LRC）があれば単語ごとに色が変わる。
+ * 行をタップするとその時刻へ移る。ネットで見つけた歌詞は「タグに保存」で曲のファイルに書き込める。
+ * 位置は 250 ms ごとに届くので、再生中はその間を時計で補って滑らかに切り替える。
+ */
+@Composable
+private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackActions, modifier: Modifier) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val c = MaterialTheme.colorScheme
+    var lyr by remember(t.uri) { mutableStateOf(LyricsStore.cached(t)) }
+    var loading by remember(t.uri) { mutableStateOf(false) }
+    var tried by remember(t.uri) { mutableStateOf(lyr != null) }
+    var saved by remember(t.uri) { mutableStateOf(false) }
+    LaunchedEffect(t.uri, tried) {
+        if (!tried) { loading = true; lyr = LyricsStore.load(ctx, t, online = true); loading = false; tried = true }
+    }
+    val playing = s.playState == PlayState.PLAYING
+    var pos by remember { mutableStateOf(s.positionMs) }
+    LaunchedEffect(s.positionMs, playing) {
+        val base = s.positionMs; val t0 = android.os.SystemClock.elapsedRealtime()
+        pos = base
+        while (playing) { kotlinx.coroutines.delay(40); pos = base + (android.os.SystemClock.elapsedRealtime() - t0) }
+    }
+    val l = lyr
+    Column(modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Text(
+                tr(when { loading -> "Looking for lyrics…"; l == null -> "No lyrics found"; l.fromTag -> "Lyrics from the song’s tags"; else -> "Lyrics from LRCLIB" }) +
+                    if (l != null && !l.synced) " · " + tr("not timed") else "",
+                Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (l != null && !l.fromTag && !saved && actions.saveLyrics != null && TagEditor.editable(t))
+                TextButton(onClick = { actions.saveLyrics.invoke(t, l.text); saved = true; LyricsStore.remember(t, l.copy(fromTag = true, source = "Tag")) }) { Text("Save to tags") }
+            if (!loading && l == null) TextButton(onClick = { LyricsStore.forget(t); tried = false }) { Text("Retry") }
+        }
+        if (l == null) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (loading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp))
+                else Text("Lyrics are read from the song’s tags (FLAC LYRICS, MP3 USLT/SYLT, M4A ©lyr) or looked up on LRCLIB.",
+                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
+            return@Column
+        }
+        val list = rememberLazyListState()
+        val cur = if (l.synced) Lrc.current(l.lines, pos) else -1
+        LaunchedEffect(cur) { if (cur >= 0) list.animateScrollToItem((cur - 2).coerceAtLeast(0)) }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
+            itemsIndexed(l.lines) { i, line ->
+                val now = i == cur
+                val past = l.synced && i < cur
+                val text = line.text.ifEmpty { if (l.synced) "♪" else "" }
+                val style = if (now) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge
+                val col = when { !l.synced -> c.onSurface; now -> c.primary; past -> c.onSurfaceVariant.copy(alpha = 0.6f); else -> c.onSurface.copy(alpha = 0.85f) }
+                val mod = Modifier.fillMaxWidth().then(if (l.synced) Modifier.clickable { vm.seekTo(line.timeMs) } else Modifier).padding(vertical = if (now) 6.dp else 4.dp)
+                if (now && line.words.isNotEmpty()) {
+                    val ann = androidx.compose.ui.text.buildAnnotatedString {
+                        line.words.forEach { (wt, w) ->
+                            pushStyle(androidx.compose.ui.text.SpanStyle(color = if (wt <= pos) c.primary else c.onSurface.copy(alpha = 0.55f)))
+                            append(w); pop()
+                        }
+                    }
+                    androidx.compose.material3.Text(ann, mod, style = style, fontWeight = FontWeight.Bold)
+                } else androidx.compose.material3.Text(text, mod, style = style, color = col, fontWeight = if (now) FontWeight.Bold else FontWeight.Normal)
+            }
+            item { Spacer(Modifier.height(120.dp)) }
+        }
+    }
+}
+
+/**
  * 再生画面の音色ボタン（ピクトグラム）。4 つの欄から 1 つずつ選ぶ：
  *  音源（原音・AM・FM・カセット・レコード）、アンプ（原音・ラジカセ・カーオーディオ・真空管）、
  *  スピーカー（ステレオ・モノラル・イヤホン・ヘッドホン）、ボーカル（原音・カラオケ）。
@@ -397,8 +475,8 @@ private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 private const val CHARACTER_INFO = "Each button follows the signal path of a typical product or broadcast standard of the time, not just an equalizer. Like real tapes, stations and machines, every track gets its own unit within the ranges below (the same track always gets the same one). AM, FM and cassette end up at the same overall loudness as the original (the processing’s ups and downs stay). It also works when sending to an amp.\n" +
     "\n" +
     "SOUND SOURCE\n" +
-    "AM radio (Japanese medium-wave broadcast and a portable receiver): heavy broadcast processing (automatic level control and limiting); broadcast audio band 100 Hz–7.5 kHz; negative peaks cut off at −100% modulation; the receiver’s 455 kHz IF filter narrows it to 2.6–4 kHz; envelope-detector distortion; mono; static, crashes and slow fading (the receiver’s AGC brings the sound back, so noise rises when the signal fades). S/N 30–48 dB.\n" +
-    "FM radio (Optimod-FM-style processing): automatic level control and a 2 ms limiter, a high-frequency limiter matched to the 50 µs pre-emphasis (cymbals pull back in loud passages), 15 kHz bandwidth, stereo separation 25–40 dB, stereo hiss (S/N 50–64 dB).\n" +
+    "AM radio (Japanese medium-wave broadcast and a portable receiver): heavy broadcast processing (automatic level control and limiting); broadcast audio band 100 Hz–7.5 kHz; negative peaks cut off at −100% modulation; the receiver’s 455 kHz IF filter narrows it to 2.6–4 kHz; envelope-detector distortion; mono; just enough noise to sound like radio: faint hiss (S/N 54–60 dB), a rare soft crackle and shallow fading.\n" +
+    "FM radio (Optimod-FM-style processing): automatic level control and a 2 ms limiter, a high-frequency limiter matched to the 50 µs pre-emphasis (cymbals pull back in loud passages), 15 kHz bandwidth, stereo separation 25–40 dB, a faint stereo hiss (S/N 68–74 dB), just enough to sound like radio.\n" +
     "Cassette (recorded on a radio-cassette with ALC, normal Type I tape, no noise reduction, played on a portable): ALC with the BA3306-type time constants, 0.1 s attack and 22 s recovery (loud parts push the level down for a long time, quiet parts slowly come up together with the hiss); radio-cassette record/playback band 9–12 kHz (Sony CFS-W301: 80 Hz–10 kHz); tape saturation (3% 3rd harmonic at MOL, earlier in the treble because of the 120 µs pre-emphasis); hiss −58 to −52 dBFS (A) and modulation noise; head azimuth off by 6–12 arc minutes, wavering as the tape runs; wow and flutter 0.27–0.43% WRMS; dropouts 1–6 a minute.\n" +
     "Vinyl (entry-level turntable with a moving-magnet cartridge, a well-played record): bass below 150 Hz in mono; channel separation about 18 dB; 2nd-harmonic distortion 1.6–4% (lateral) and 4–9.5% (vertical), more toward the inner grooves, plus tracing distortion on sibilants; inner-groove treble loss; phono EQ tolerance ±1 dB; off-centre wow 0.15–0.4%; rumble; surface noise −62 to −50 dBFS with crackle and pops depending on wear.\n" +
     "\n" +

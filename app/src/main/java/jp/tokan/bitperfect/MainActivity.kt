@@ -147,11 +147,15 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
         if (uris.isNotEmpty()) go(Route.NowPlaying)
     }
 
+    val lyricSaver = rememberTagSaver(lvm) { r ->
+        pvm.notify(if (r.failed.isEmpty()) tr("Lyrics saved to the song’s tags") else I18n.f("Couldn’t save the lyrics: {0}", r.failed.first().second))
+    }
     val actions = TrackActions(
         playNext = { pvm.playNext(listOf(it)) },
         enqueue = { pvm.enqueue(listOf(it)) },
         addToPlaylist = { addTarget = listOf(it) },
         editTags = { TagSession.tracks = listOf(it); go(Route.TagEditR) },
+        saveLyrics = { t, text -> lyricSaver.start(listOf(t to TagChange(lyrics = text))) },
     )
     val nav = LibNav(
         go = go, back = back,

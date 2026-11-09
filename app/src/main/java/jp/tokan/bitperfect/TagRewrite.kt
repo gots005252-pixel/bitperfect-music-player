@@ -22,8 +22,9 @@ data class TagChange(
     val track: Int? = null,
     val disc: Int? = null,
     val cover: ByteArray? = null, // ジャケット画像（JPEG または PNG）。入れると既存の画像と置き換える
+    val lyrics: String? = null,   // 歌詞（時刻付きなら LRC の文）。FLAC：LYRICS、MP3・WAV：USLT、M4A：©lyr
 ) {
-    val isEmpty: Boolean get() = listOf(title, artist, albumArtist, album, year, track, disc, cover).all { it == null }
+    val isEmpty: Boolean get() = listOf(title, artist, albumArtist, album, year, track, disc, cover, lyrics).all { it == null }
     val coverMime: String get() = if (cover != null && cover.size > 4 && cover[0] == 0x89.toByte() && cover[1] == 'P'.code.toByte()) "image/png" else "image/jpeg"
 }
 
@@ -53,6 +54,7 @@ object TagRewrite {
     private val vorbisKeys = mapOf(
         "TITLE" to listOf("TITLE"), "ARTIST" to listOf("ARTIST"), "ALBUMARTIST" to listOf("ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST"),
         "ALBUM" to listOf("ALBUM"), "DATE" to listOf("DATE", "YEAR"), "TRACKNUMBER" to listOf("TRACKNUMBER"), "DISCNUMBER" to listOf("DISCNUMBER"),
+        "LYRICS" to listOf("LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS", "SYNCEDLYRICS"),
     )
 
     private fun flac(src: File, dst: File, ch: TagChange) {
@@ -92,6 +94,7 @@ object TagRewrite {
             }
             set("TITLE", ch.title); set("ARTIST", ch.artist); set("ALBUMARTIST", ch.albumArtist); set("ALBUM", ch.album)
             set("DATE", ch.year); set("TRACKNUMBER", ch.track?.let { if (it > 0) "$it" else "" }); set("DISCNUMBER", ch.disc?.let { if (it > 0) "$it" else "" })
+            set("LYRICS", ch.lyrics)
             val vc = ByteArrayOutputStream().also { o ->
                 fun le(v: Int) { o.write(v); o.write(v shr 8); o.write(v shr 16); o.write(v ushr 24) }
                 val vb = vendor.toByteArray(Charsets.UTF_8); le(vb.size); o.write(vb)
@@ -182,6 +185,15 @@ object TagRewrite {
         put("TIT2", ch.title); put("TPE1", ch.artist); put("TPE2", ch.albumArtist); put("TALB", ch.album)
         put("TRCK", numbered("TRCK", ch.track)); put("TPOS", numbered("TPOS", ch.disc))
         if (major == 4) put("TDRC", ch.year, listOf("TYER")) else put("TYER", ch.year, listOf("TDRC"))
+        ch.lyrics?.let { lyr ->
+            // USLT：文字コード・言語（und＝不明）・説明（空）・本文。時刻付き（SYLT）は新しい歌詞と食い違うので外す
+            frames.removeAll { it.first == "USLT" || it.first == "SYLT" }
+            if (lyr.isNotEmpty()) {
+                val body = if (major == 4) byteArrayOf(3) + "und".toByteArray(Charsets.ISO_8859_1) + byteArrayOf(0) + lyr.toByteArray(Charsets.UTF_8)
+                else byteArrayOf(1) + "und".toByteArray(Charsets.ISO_8859_1) + byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0, 0) + lyr.toByteArray(Charsets.UTF_16LE).let { byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + it }
+                frames.add("USLT" to (byteArrayOf(0, 0) + body))
+            }
+        }
         ch.cover?.let { img ->
             frames.removeAll { it.first == "APIC" }
             // 文字コード 0・MIME・種類 3（表ジャケット）・説明なし・画像
@@ -373,6 +385,7 @@ object TagRewrite {
         }
         fun text(name: String, v: String?) { if (v != null) put(name, v.ifEmpty { null }?.toByteArray(Charsets.UTF_8), 1) }
         text("©nam", ch.title); text("©ART", ch.artist); text("aART", ch.albumArtist); text("©alb", ch.album); text("©day", ch.year)
+        text("©lyr", ch.lyrics)
         ch.cover?.let { put("covr", it, if (ch.coverMime == "image/png") 14 else 13) }
         // trkn / disk：番号を変え、総数は残す
         fun num(name: String, n: Int?, len: Int) {

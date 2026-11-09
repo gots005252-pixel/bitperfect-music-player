@@ -1,0 +1,342 @@
+package jp.tokan.bitperfect
+
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.FileInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import kotlin.math.abs
+
+/** 歌詞の 1 行。timeMs は歌い始めの時刻（時刻の無い歌詞は -1）。words は単語ごとの時刻（拡張 LRC の <mm:ss.xx>、無ければ空）。 */
+data class LyricLine(val timeMs: Long, val text: String, val words: List<Pair<Long, String>> = emptyList())
+
+/**
+ * 歌詞。text は保存する形（時刻付きなら LRC、無ければふつうの文）。fromTag = 曲のタグに入っていたもの。
+ */
+data class Lyrics(val text: String, val lines: List<LyricLine>, val synced: Boolean, val fromTag: Boolean, val source: String)
+
+/**
+ * LRC 形式（[mm:ss.xx]歌詞）の読み書き。1 行に時刻が複数あれば同じ歌詞を複数の時刻に置く。
+ * [offset:±ms] に対応。拡張 LRC（行の中の <mm:ss.xx>単語）は単語ごとの時刻として読む。
+ */
+object Lrc {
+    private val stamp = Regex("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?]")
+    private val word = Regex("<(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?>")
+    private val offsetTag = Regex("^\\s*\\[offset:\\s*([+-]?\\d+)\\s*]", RegexOption.IGNORE_CASE)
+
+    private fun ms(m: MatchResult): Long {
+        val (mm, ss, frac) = m.destructured
+        val f = when (frac.length) { 0 -> 0L; 1 -> frac.toLong() * 100; 2 -> frac.toLong() * 10; else -> frac.take(3).toLong() }
+        return mm.toLong() * 60_000 + ss.toLong() * 1000 + f
+    }
+
+    fun isSynced(text: String) = text.lineSequence().count { stamp.containsMatchIn(it) } >= 3
+
+    fun parse(text: String, fromTag: Boolean, source: String): Lyrics? {
+        val clean = text.replace("\r\n", "\n").replace('\r', '\n').trim()
+        if (clean.isEmpty()) return null
+        if (!isSynced(clean)) {
+            val lines = clean.lines().map { LyricLine(-1, it.trim()) }
+            return Lyrics(clean, lines, synced = false, fromTag = fromTag, source = source)
+        }
+        var offset = 0L
+        val out = ArrayList<LyricLine>()
+        for (raw in clean.lines()) {
+            val off = offsetTag.find(raw)
+            if (off != null) { offset = off.groupValues[1].toLongOrNull() ?: 0L; continue }
+            val stamps = ArrayList<Long>()
+            var rest = raw
+            while (true) {
+                val m = stamp.find(rest) ?: break
+                if (m.range.first != rest.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)) break
+                stamps += ms(m); rest = rest.substring(m.range.last + 1)
+            }
+            if (stamps.isEmpty()) continue // [ti:…] などの情報行・時刻の無い行
+            // 拡張 LRC：<時刻>単語
+            val words = ArrayList<Pair<Long, String>>()
+            val ws = word.findAll(rest).toList()
+            if (ws.isNotEmpty()) {
+                ws.forEachIndexed { i, m ->
+                    val end = if (i + 1 < ws.size) ws[i + 1].range.first else rest.length
+                    val w = rest.substring(m.range.last + 1, end)
+                    if (w.isNotEmpty()) words += (ms(m) - offset) to w
+                }
+            }
+            val lineText = rest.replace(word, "").trim()
+            stamps.forEach { s -> out += LyricLine((s - offset).coerceAtLeast(0), lineText, words) }
+        }
+        if (out.isEmpty()) return null
+        out.sortBy { it.timeMs }
+        return Lyrics(clean, out, synced = true, fromTag = fromTag, source = source)
+    }
+
+    /** 時刻 positionMs に歌っている行（まだ始まっていなければ -1）。 */
+    fun current(lines: List<LyricLine>, positionMs: Long): Int {
+        var lo = 0; var hi = lines.size - 1; var ans = -1
+        while (lo <= hi) { val mid = (lo + hi) ushr 1; if (lines[mid].timeMs <= positionMs) { ans = mid; lo = mid + 1 } else hi = mid - 1 }
+        return ans
+    }
+
+    fun format(ms: Long): String = "[%02d:%02d.%02d]".format(ms / 60_000, ms / 1000 % 60, ms / 10 % 100)
+}
+
+/**
+ * 曲のファイルに埋め込まれた歌詞を読む（音のデータは読まない。先頭のタグ・MP4 の目次だけ）。
+ *  - FLAC：VORBIS_COMMENT の LYRICS / UNSYNCEDLYRICS / SYNCEDLYRICS
+ *  - MP3・WAV（id3 チャンク）：ID3v2 の SYLT（時刻付き、ミリ秒）／ USLT（時刻付き LRC が入っていることも多い）
+ *  - M4A：iTunes の ©lyr
+ * 時刻付きのものがあればそちらを優先する。
+ */
+object LyricsTags {
+    fun read(ctx: Context, uri: Uri): String? = runCatching {
+        ctx.contentResolver.openFileDescriptor(uri, "r")?.use { pfd -> FileInputStream(pfd.fileDescriptor).channel.use { read(it) } }
+    }.getOrNull()
+
+    fun read(ch: FileChannel): String? {
+        val head = bytes(ch, 0, 12) ?: return null
+        val s4 = String(head, 0, 4, Charsets.ISO_8859_1)
+        return when {
+            s4 == "fLaC" -> flac(ch, 4)
+            s4.startsWith("ID3") -> {
+                val size = syncsafe(head, 6) + 10L + (if (head[5].toInt() and 0x10 != 0) 10 else 0)
+                val after = bytes(ch, size, 4)
+                if (after != null && String(after, Charsets.ISO_8859_1) == "fLaC") flac(ch, size + 4)
+                else bytes(ch, 0, size.toInt().coerceAtMost(32 shl 20))?.let { id3(it) }
+            }
+            String(head, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> mp4(ch)
+            s4 == "RIFF" && String(head, 8, 4, Charsets.ISO_8859_1) == "WAVE" -> wav(ch)
+            else -> null
+        }
+    }
+
+    private fun bytes(ch: FileChannel, at: Long, n: Int): ByteArray? {
+        if (n < 0 || at < 0 || at + n > ch.size()) return null
+        val b = ByteBuffer.allocate(n); ch.position(at)
+        while (b.hasRemaining()) if (ch.read(b) <= 0) return null
+        return b.array()
+    }
+
+    private fun pick(cands: List<String>): String? {
+        val c = cands.map { it.trim() }.filter { it.isNotEmpty() }
+        return c.firstOrNull { Lrc.isSynced(it) } ?: c.firstOrNull()
+    }
+
+    private fun flac(ch: FileChannel, start: Long): String? {
+        var p = start
+        while (p + 4 <= ch.size()) {
+            val h = bytes(ch, p, 4) ?: return null
+            val last = h[0].toInt() and 0x80 != 0; val type = h[0].toInt() and 0x7F
+            val len = ((h[1].toInt() and 0xFF) shl 16) or ((h[2].toInt() and 0xFF) shl 8) or (h[3].toInt() and 0xFF)
+            if (type == 4) {
+                val b = bytes(ch, p + 4, len) ?: return null
+                val bb = ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                val vl = bb.int; bb.position(4 + vl)
+                val found = ArrayList<String>()
+                repeat(bb.int) {
+                    val l = bb.int; val c = String(b, bb.position(), l, Charsets.UTF_8); bb.position(bb.position() + l)
+                    val k = c.substringBefore('=').uppercase()
+                    if (k == "LYRICS" || k == "UNSYNCEDLYRICS" || k == "SYNCEDLYRICS" || k == "UNSYNCED LYRICS") found += c.substringAfter('=')
+                }
+                return pick(found)
+            }
+            if (last) break
+            p += 4 + len
+        }
+        return null
+    }
+
+    /** ID3v2.3 / 2.4（2.2 は ULT のみ）。 */
+    fun id3(t: ByteArray): String? {
+        if (t.size < 10) return null
+        val major = t[3].toInt()
+        val end = minOf(t.size, 10 + syncsafe(t, 6))
+        var p = 10
+        val found = ArrayList<String>()
+        if (major == 2) {
+            while (p + 6 <= end) {
+                val id = String(t, p, 3, Charsets.ISO_8859_1); if (t[p].toInt() == 0) break
+                val len = ((t[p + 3].toInt() and 0xFF) shl 16) or ((t[p + 4].toInt() and 0xFF) shl 8) or (t[p + 5].toInt() and 0xFF)
+                if (p + 6 + len > end) break
+                if (id == "ULT") uslt(t.copyOfRange(p + 6, p + 6 + len))?.let { found += it }
+                p += 6 + len
+            }
+            return pick(found)
+        }
+        if (t[5].toInt() and 0x40 != 0) p += if (major == 3) 4 + be32(t, 10) else syncsafe(t, 10)
+        while (p + 10 <= end) {
+            if (t[p].toInt() == 0) break
+            val id = String(t, p, 4, Charsets.ISO_8859_1)
+            val len = if (major == 4) syncsafe(t, p + 4) else be32(t, p + 4)
+            if (len < 0 || p + 10 + len > end) break
+            val body = t.copyOfRange(p + 10, p + 10 + len)
+            when (id) {
+                "SYLT" -> sylt(body)?.let { found.add(0, it) }
+                "USLT" -> uslt(body)?.let { found += it }
+            }
+            p += 10 + len
+        }
+        return pick(found)
+    }
+
+    private fun charset(enc: Int) = when (enc) { 1 -> Charsets.UTF_16; 2 -> Charsets.UTF_16BE; 3 -> Charsets.UTF_8; else -> Charsets.ISO_8859_1 }
+    private fun wide(enc: Int) = enc == 1 || enc == 2
+
+    /** 文字コード enc の終端（0 または 00 00）の位置。 */
+    private fun term(b: ByteArray, from: Int, enc: Int): Int {
+        var i = from
+        if (wide(enc)) { while (i + 1 < b.size) { if (b[i].toInt() == 0 && b[i + 1].toInt() == 0) return i; i += 2 } }
+        else while (i < b.size) { if (b[i].toInt() == 0) return i; i++ }
+        return b.size
+    }
+
+    private fun uslt(b: ByteArray): String? {
+        if (b.size < 5) return null
+        val enc = b[0].toInt()
+        val d = term(b, 4, enc)
+        val start = d + if (wide(enc)) 2 else 1
+        if (start > b.size) return null
+        return String(b, start, b.size - start, charset(enc)).trimEnd('\u0000')
+    }
+
+    /** SYLT（時刻の単位がミリ秒のものだけ）を LRC の文に直す。 */
+    private fun sylt(b: ByteArray): String? {
+        if (b.size < 7) return null
+        val enc = b[0].toInt(); val fmt = b[4].toInt()
+        if (fmt != 2) return null
+        var p = term(b, 6, enc) + if (wide(enc)) 2 else 1
+        val sb = StringBuilder()
+        var cur = StringBuilder(); var curT = -1L
+        while (p < b.size) {
+            val e = term(b, p, enc)
+            val txt = String(b, p, e - p, charset(enc))
+            p = e + if (wide(enc)) 2 else 1
+            if (p + 4 > b.size) break
+            val ms = be32(b, p).toLong() and 0xFFFFFFFFL; p += 4
+            // 改行で行が分かれる。行の頭の時刻を行の時刻にする
+            val parts = txt.split('\n')
+            parts.forEachIndexed { i, part ->
+                if (i > 0 || curT < 0) { if (curT >= 0) sb.append(Lrc.format(curT)).append(cur.toString().trim()).append('\n'); cur = StringBuilder(); curT = ms }
+                cur.append(part)
+            }
+        }
+        if (curT >= 0) sb.append(Lrc.format(curT)).append(cur.toString().trim()).append('\n')
+        return sb.toString().trim().ifEmpty { null }
+    }
+
+    private fun mp4(ch: FileChannel): String? {
+        fun walk(from: Long, to: Long, want: String): Pair<Long, Long>? {
+            var p = from
+            while (p + 8 <= to) {
+                val h = bytes(ch, p, 16) ?: bytes(ch, p, 8) ?: return null
+                var len = be32(h, 0).toLong() and 0xFFFFFFFFL
+                val type = String(h, 4, 4, Charsets.ISO_8859_1)
+                var hdr = 8L
+                if (len == 1L && h.size >= 16) { len = ByteBuffer.wrap(h, 8, 8).long; hdr = 16 }
+                if (len == 0L) len = to - p
+                if (len < hdr || p + len > to) return null
+                if (type == want) return (p + hdr) to (p + len)
+                p += len
+            }
+            return null
+        }
+        val moov = walk(0, ch.size(), "moov") ?: return null
+        val udta = walk(moov.first, moov.second, "udta") ?: return null
+        val meta = walk(udta.first, udta.second, "meta") ?: return null
+        // meta は version/flags（4 バイト）付きのことが多い
+        val ilst = walk(meta.first + 4, meta.second, "ilst") ?: walk(meta.first, meta.second, "ilst") ?: return null
+        val lyr = walk(ilst.first, ilst.second, "©lyr") ?: return null
+        val data = walk(lyr.first, lyr.second, "data") ?: return null
+        val n = (data.second - data.first - 8).toInt()
+        val b = bytes(ch, data.first + 8, n) ?: return null
+        return String(b, Charsets.UTF_8).trim().ifEmpty { null }
+    }
+
+    private fun wav(ch: FileChannel): String? {
+        var p = 12L
+        while (p + 8 <= ch.size()) {
+            val h = bytes(ch, p, 8) ?: return null
+            val id = String(h, 0, 4, Charsets.ISO_8859_1)
+            val len = ((h[4].toInt() and 0xFF) or ((h[5].toInt() and 0xFF) shl 8) or ((h[6].toInt() and 0xFF) shl 16) or ((h[7].toInt() and 0xFF) shl 24)).toLong() and 0xFFFFFFFFL
+            if (id.equals("id3 ", true) && len in 10..(32L shl 20)) return bytes(ch, p + 8, len.toInt())?.let { id3(it) }
+            p += 8 + len + (len and 1)
+        }
+        return null
+    }
+
+    private fun syncsafe(b: ByteArray, p: Int) = ((b[p].toInt() and 0x7F) shl 21) or ((b[p + 1].toInt() and 0x7F) shl 14) or ((b[p + 2].toInt() and 0x7F) shl 7) or (b[p + 3].toInt() and 0x7F)
+    private fun be32(b: ByteArray, p: Int) = ((b[p].toInt() and 0xFF) shl 24) or ((b[p + 1].toInt() and 0xFF) shl 16) or ((b[p + 2].toInt() and 0xFF) shl 8) or (b[p + 3].toInt() and 0xFF)
+}
+
+/**
+ * ネットから歌詞を探す：LRCLIB（https://lrclib.net、登録不要・無料の公開データベース。時刻付きの LRC が多い）。
+ * 曲名・アーティスト・アルバム・長さで探し、長さが ±3 秒以内のものだけを使う（別の版の時刻ずれを避ける）。
+ */
+object LyricsFetch {
+    private const val UA = "TokanPlayer/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    private fun get(url: String): String? {
+        Lan.require(url)
+        val c = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000; readTimeout = 15000
+            setRequestProperty("User-Agent", UA); setRequestProperty("Accept", "application/json")
+        }
+        try {
+            return when (c.responseCode) {
+                200 -> c.inputStream.bufferedReader().readText()
+                404 -> null
+                else -> throw java.io.IOException("LRCLIB: HTTP ${c.responseCode}")
+            }
+        } finally { c.disconnect() }
+    }
+
+    private fun best(o: JSONObject): String? {
+        if (o.optBoolean("instrumental")) return null
+        return o.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" } ?: o.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
+    }
+
+    /** 見つかれば歌詞（時刻付きなら LRC）。 */
+    fun find(t: Track): String? {
+        val title = t.title?.trim().orEmpty().ifEmpty { t.displayTitle }
+        val artist = (t.artist ?: t.albumArtist)?.trim().orEmpty()
+        val durS = t.durationMs / 1000.0
+        if (artist.isNotEmpty() && t.durationMs > 0) {
+            val q = "track_name=${enc(title)}&artist_name=${enc(artist)}" + (t.album?.let { "&album_name=${enc(it)}" } ?: "") + "&duration=${(durS).toLong()}"
+            get("https://lrclib.net/api/get?$q")?.let { JSONObject(it) }?.let(::best)?.let { return it }
+        }
+        // 検索：長さが近く、時刻付きのものを優先
+        val q = if (artist.isNotEmpty()) "track_name=${enc(title)}&artist_name=${enc(artist)}" else "q=${enc(title)}"
+        val arr = get("https://lrclib.net/api/search?$q")?.let { JSONArray(it) } ?: return null
+        val cands = (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { t.durationMs <= 0 || abs(it.optDouble("duration", -100.0) - durS) <= 3.0 }
+            .filter { !it.optBoolean("instrumental") }
+        return (cands.firstOrNull { it.optString("syncedLyrics").let { s -> s.isNotBlank() && s != "null" } } ?: cands.firstOrNull())?.let(::best)
+    }
+}
+
+/** 再生画面の歌詞：タグ → ネットの順に探す。アプリが動いている間だけ覚えておく。 */
+object LyricsStore {
+    private val memo = object : LinkedHashMap<String, Lyrics?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Lyrics?>?) = size > 100
+    }
+
+    fun cached(t: Track): Lyrics? = synchronized(memo) { memo[t.uri.toString()] }
+    fun forget(t: Track) = synchronized(memo) { memo.remove(t.uri.toString()) }
+
+    suspend fun load(ctx: Context, t: Track, online: Boolean): Lyrics? = withContext(Dispatchers.IO) {
+        synchronized(memo) { if (memo.containsKey(t.uri.toString()) && (memo[t.uri.toString()] != null || !online)) return@withContext memo[t.uri.toString()] }
+        val fromTag = if (!t.isRemote) LyricsTags.read(ctx, t.uri)?.let { Lrc.parse(it, fromTag = true, source = "Tag") } else null
+        val r = fromTag ?: if (online) runCatching { LyricsFetch.find(t) }.getOrNull()?.let { Lrc.parse(it, fromTag = false, source = "LRCLIB") } else null
+        synchronized(memo) { memo[t.uri.toString()] = r }
+        r
+    }
+
+    fun remember(t: Track, l: Lyrics) = synchronized(memo) { memo[t.uri.toString()] = l }
+}

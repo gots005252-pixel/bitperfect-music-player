@@ -123,11 +123,11 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     private var amIf = bw4(3200.0)                                     // vary：受信機の帯域 2.6〜4.0 kHz（ポータブル〜カーラジオ）
     private var amIfHz = 3200.0
     private val amDc = Biquad().apply { highPass(15.0, fsd, 0.707) }
-    private var amSnr = 40.0                                           // vary：受信状態 S/N 30〜48 dB（100% 変調基準）
-    private var amFadeDb = 6.0                                         // vary：フェージングの深さ ±3〜10 dB（夜間・遠距離）
+    private var amSnr = 57.0                                           // vary：S/N 54〜60 dB（100% 変調基準。よく入る局）
+    private var amFadeDb = 2.0                                         // vary：フェージングの深さ ±1〜2.5 dB
     private var fadeA = 0.0; private var fadeB = 0.0
     private val fadeLp = exp(-1.0 / (2.0 * fs))
-    private var staticRate = 0.5; private var staticEnv = 0.0; private var staticAmp = 0.0  // 空電：毎秒 0.1〜2 回
+    private var staticRate = 0.1; private var staticEnv = 0.0; private var staticAmp = 0.0  // 空電：毎秒 0.03〜0.15 回、−50〜−40 dB
     private val staticDecay = exp(-1.0 / (0.003 * fs))
 
     private fun amRadio(x: DoubleArray) {
@@ -141,7 +141,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         fadeB = fadeA + (fadeB - fadeA) * fadeLp
         val carrierDb = fadeB * amFadeDb
         val sigG = 10.0.pow(carrierDb * 0.1 / 20); val noiseG = 10.0.pow(-carrierDb * 0.9 / 20)
-        if ((rnd() + 1) * 0.5 < staticRate / fs) { staticEnv = 1.0; staticAmp = 10.0.pow((-30 + 15 * (rnd() + 1) * 0.5) / 20) * (if (rnd() > 0) 1 else -1) }
+        if ((rnd() + 1) * 0.5 < staticRate / fs) { staticEnv = 1.0; staticAmp = 10.0.pow((-50 + 10 * (rnd() + 1) * 0.5) / 20) * (if (rnd() > 0) 1 else -1) }
         val st = staticAmp * staticEnv * rnd(); staticEnv *= staticDecay
         // 雑音は受信機のフィルターを通るので、帯域の広さから量を合わせる（100% 変調の正弦波 −3 dBFS が基準）
         val n = rnd() * amNoiseAmp * noiseG + st * noiseG
@@ -159,7 +159,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     private val fmHfAtt = exp(-1.0 / (0.003 * fs)); private val fmHfRel = exp(-1.0 / (0.015 * fs)) // Optimod：3 ms／15 ms
     private val fmLp = Array(ch) { bw4(15_000.0) }
     private var fmSep = 0.94                                           // vary：分離 25〜40 dB
-    private var fmNoiseAmp = 0.0                                       // vary：ステレオ S/N 50〜64 dB
+    private var fmNoiseAmp = 0.0                                       // vary：ステレオ S/N 68〜74 dB
     private val fmNoiseHp = Biquad().apply { highPass1(3183.0, fsd) }  // 三角雑音 × 50 µs 補正 ＝ 3.2 kHz 以下で下がる形（近似）
     private val fmNoiseLp = bw4(15_000.0)
 
@@ -441,7 +441,8 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         fun r(a: Double, b: Double) = a + (b - a) * u()
         // AM
         amIfHz = r(2600.0, 4000.0); amIf = bw4(amIfHz)
-        amSnr = r(30.0, 48.0); amFadeDb = r(3.0, 10.0); staticRate = r(0.1, 2.0)
+        // 雑音は「ラジオと分かる最低限」：静かな所でうっすら聞こえる程度（S/N 54〜60 dB）、空電はまれで小さく、フェージングは浅く
+        amSnr = r(54.0, 60.0); amFadeDb = r(1.0, 2.5); staticRate = r(0.03, 0.15)
         // 雑音の量：4 次バターワースの等価雑音帯域 ≈ 1.026 fc。白色（一様乱数、実効値 1/√3）をその帯域に通した値で割る
         amNoiseAmp = 10.0.pow((-3 - amSnr) / 20) / (sqrt(1.0 / 3) * sqrt(1.026 * min(amIfHz, fs / 2.0 * 0.9) / (fs / 2.0)))
         val amDrive = r(8.0, 12.0)
@@ -449,7 +450,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         fmSep = run { val sep = 10.0.pow(-r(25.0, 40.0) / 20); (1 - sep) / (1 + sep) }
         // 三角雑音（50 µs 補正後）の等価帯域：15 kHz − f0·atan(15 kHz / f0)、f0 = 3183 Hz
         val fmB = 15_000.0 - 3183.0 * atan(15_000.0 / 3183.0)
-        fmNoiseAmp = 10.0.pow((-3 - r(50.0, 64.0)) / 20) / (sqrt(1.0 / 3) * sqrt(min(fmB, fs / 2.0 * 0.8) / (fs / 2.0)))
+        fmNoiseAmp = 10.0.pow((-3 - r(68.0, 74.0)) / 20)  // ステレオの雑音は「ラジオと分かる最低限」：S/N 68〜74 dB / (sqrt(1.0 / 3) * sqrt(min(fmB, fs / 2.0 * 0.8) / (fs / 2.0)))
         val fmDrive = r(3.0, 8.0)
         procDrive = if (cur?.source == ToneSettings.AM) amDrive else fmDrive
         amDriveV = amDrive; fmDriveV = fmDrive

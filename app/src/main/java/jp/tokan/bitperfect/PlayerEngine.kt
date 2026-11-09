@@ -219,7 +219,8 @@ class PlayerEngine private constructor(private val app: Application) {
                             ?: old?.takeIf { it == ToneSettings.CASSETTE || it == ToneSettings.VINYL } ?: ToneSettings.ORIGINAL,
                         amp = prefs.getString("toneAmp", null)?.takeIf { it in ToneSettings.amps }
                             ?: if (old == ToneSettings.TUBE) ToneSettings.TUBE else ToneSettings.ORIGINAL,
-                        mono = prefs.getBoolean("toneMono", false),
+                        speaker = prefs.getString("toneSpeaker", null)?.takeIf { it in ToneSettings.speakers }
+                            ?: if (prefs.getBoolean("toneMono", false)) ToneSettings.MONO else ToneSettings.STEREO,
                         karaoke = prefs.getBoolean("toneKaraoke", false),
                     )
                 },
@@ -469,8 +470,8 @@ class PlayerEngine private constructor(private val app: Application) {
         if (v == old) return
         LocalServer.castTone = v
         _state.update { it.copy(tone = v) }
-        prefs.edit().putString("toneSource", v.source).putString("toneAmp", v.amp).putBoolean("toneMono", v.mono).putBoolean("toneKaraoke", v.karaoke)
-            .remove("toneCharacter").remove("toneVocal").remove("toneNoise").remove("toneBass").remove("toneTreble").apply()
+        prefs.edit().putString("toneSource", v.source).putString("toneAmp", v.amp).putString("toneSpeaker", v.speaker).putBoolean("toneKaraoke", v.karaoke)
+            .remove("toneMono").remove("toneCharacter").remove("toneVocal").remove("toneNoise").remove("toneBass").remove("toneTreble").apply()
         enhancer?.tone = v
         // アンプへ送っている間：音色を付ける／外すときは送り方（元のファイル ⇔ 音色をかけた WAV）が変わるので、今の位置から送り直す。
         // 音色どうしの切り替えは、送っている WAV にそのまま効く（アンプが先読みした数秒分のあとから）

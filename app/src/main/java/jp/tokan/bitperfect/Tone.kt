@@ -16,23 +16,25 @@ import kotlin.math.tanh
  * 音色の設定（再生画面のボタン）。4 つの欄から 1 つずつ選ぶ。
  *  - 音源：原音・AM ラジオ・FM ラジオ・カセットテープ・レコード（音が「どこから来たか」）
  *  - アンプ：原音・ラジカセ・カーオーディオ・真空管アンプ（音を「何で鳴らしたか」）
- *  - ステレオ／モノラル
+ *  - スピーカー：ステレオ・モノラル・イヤホン・ヘッドホン（何で聴くか）
  *  - ボーカル：原音・カラオケ（中央の歌声を消す）
  * 初期値はすべて原音。原音のままなら処理系は何もしない（加工なしの判定にも含まれる）。
  */
 data class ToneSettings(
     val source: String = ORIGINAL,
     val amp: String = ORIGINAL,
-    val mono: Boolean = false,
+    val speaker: String = STEREO,
     val karaoke: Boolean = false,
 ) {
-    val isFlat: Boolean get() = source == ORIGINAL && amp == ORIGINAL && !mono && !karaoke
+    val mono: Boolean get() = speaker == MONO
+    val phones: Boolean get() = speaker == EARPHONES || speaker == HEADPHONES
+    val isFlat: Boolean get() = source == ORIGINAL && amp == ORIGINAL && speaker == STEREO && !karaoke
 
     /** 記録・処理の状態表示用（英語。画面では部分ごとに訳す）。 */
     fun parts(): List<String> = buildList {
         sourceLabel(source)?.let(::add)
         ampLabel(amp)?.let(::add)
-        if (mono) add("Mono")
+        speakerLabel(speaker)?.let(::add)
         if (karaoke) add("Karaoke")
     }
 
@@ -42,13 +44,16 @@ data class ToneSettings(
         const val BOOMBOX = "boombox"; const val CAR = "car"; const val TUBE = "tube"
         val sources = listOf(ORIGINAL, AM, FM, CASSETTE, VINYL)
         val amps = listOf(ORIGINAL, BOOMBOX, CAR, TUBE)
+        const val STEREO = "stereo"; const val MONO = "mono"; const val EARPHONES = "earphones"; const val HEADPHONES = "headphones"
+        val speakers = listOf(STEREO, MONO, EARPHONES, HEADPHONES)
+        fun speakerLabel(v: String) = when (v) { MONO -> "Mono"; EARPHONES -> "Earphones"; HEADPHONES -> "Headphones"; else -> null }
         fun sourceLabel(v: String) = when (v) { AM -> "AM radio"; FM -> "FM radio"; CASSETTE -> "Cassette"; VINYL -> "Vinyl"; else -> null }
         fun ampLabel(v: String) = when (v) { BOOMBOX -> "Boombox"; CAR -> "Car audio"; TUBE -> "Tube amp"; else -> null }
     }
 }
 
 /**
- * ToneSettings を実際の音に当てる処理（1 フレームずつ、64bit 浮動小数点）。順番は カラオケ → 音源 → アンプ → モノラル。
+ * ToneSettings を実際の音に当てる処理（1 フレームずつ、64bit 浮動小数点）。順番は カラオケ → 音源 → アンプ → スピーカー。
  * configure と process は同じスレッド（書き込みスレッド）から呼ぶ。
  *
  * 音源は「単なるイコライジング」ではなく、当時の代表的な製品・規格の信号の通り道を順にたどる：
@@ -305,8 +310,8 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         // 左右のスピーカーが 30 cm ほどしか離れていない：音の広がりを 3 割に
         if (ch >= 2) { val m = (x[0] + x[1]) * 0.5; val s = (x[0] - x[1]) * 0.5 * 0.3; x[0] = m + s; x[1] = m - s }
         for (c in 0 until ch) {
-            val y = bbLp2[c].process(bbLp[c].process(bbCone[c].process(bbBox[c].process(bbHp[c].process(x[c])))))
-            x[c] = softClip(y, 0.5, 0.75)   // 小さなパワー IC：0 dBFS（音量最大）で 10%
+            // 小さなパワー IC の音割れ（音量最大で 10%）は、雑音に聞こえるので再現しない
+            x[c] = bbLp2[c].process(bbLp[c].process(bbCone[c].process(bbBox[c].process(bbHp[c].process(x[c])))))
         }
     }
 
@@ -324,7 +329,6 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
 
     private fun car(x: DoubleArray) {
         for (c in 0 until ch) x[c] = carLp[c].process(carAxis[c].process(carGlass[c].process(carDip[c].process(carBoom[c].process(carHp[c].process(carCabin[c].process(x[c])))))))
-        for (c in 0 until ch) x[c] = softClip(x[c], 0.6, 0.8) // 内蔵アンプ：音量最大で 約 9%
         if (ch >= 2) {
             carRing[carPos] = x[0]
             val d = carDelay; val di = d.toInt(); val fr = d - di
@@ -364,6 +368,60 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
             y = tubeDc[c].process(y)
             x[c] = tubeLp[c].process(tubeHs[c].process(tubeBump[c].process(tubeHp[c].process(y))))
         }
+    }
+
+    // ================= イヤホン・ヘッドホン（機種を決めずに、どの機種にも当てはまる補正だけをかける）
+    // 1) クロスフィード：スピーカーでは両耳が両方のスピーカーを聞くが、イヤホン・ヘッドホンは左右が完全に分かれ、音が頭の中に貼り付く。
+    //    反対側の音を 700 Hz 以下・4.5 dB 小さく・0.3 ms（頭の幅の時間差）遅らせて足す（Bauer の値）。
+    //    中央の音（L=R）は変わらないように、自分側の同じ成分を差し引く形にする。カーオーディオは両耳の混ざりを含むので重ねない
+    // 2) 低音：耳との隙間から低音が漏れる（300 Hz 以下が下がる）。イヤホン +3 dB、ヘッドホン +1.5 dB（120 Hz 以下のシェルフ）
+    // 3) イヤホンだけ：耳の穴をふさぐと、開いた耳の 2.7 kHz の共鳴の代わりに 7〜9 kHz に共鳴の山ができる → 8 kHz を −2.5 dB
+    private val xfLp = Array(2) { Biquad().apply { lowPass1(700.0, fsd) } }
+    private val xfK = 0.373  // 反対側／自分側 = k / (1 − k) = −4.5 dB
+    private val xfLen = Integer.highestOneBit((fs * 0.001).toInt().coerceAtLeast(8)) * 2
+    private val xfRing = Array(2) { DoubleArray(xfLen) }; private var xfPos = 0; private val xfDelay = 0.0003 * fs
+    private val phBassE = Array(ch) { Biquad().apply { lowShelf(120.0, fsd, 3.0) } }
+    private val phBassH = Array(ch) { Biquad().apply { lowShelf(120.0, fsd, 1.5) } }
+    private val phCanal = Array(ch) { Biquad().apply { peaking(f(8000.0), fsd, -2.5, 2.0) } }
+
+    private fun phones(x: DoubleArray, ear: Boolean, crossfeed: Boolean) {
+        if (crossfeed && ch >= 2) {
+            val lL = xfLp[0].process(x[0]); val lR = xfLp[1].process(x[1])
+            xfRing[0][xfPos] = lL; xfRing[1][xfPos] = lR
+            val di = xfDelay.toInt(); val fr = xfDelay - di
+            fun dl(r: DoubleArray): Double { val a = r[(xfPos - di) and (xfLen - 1)]; val b = r[(xfPos - di - 1) and (xfLen - 1)]; return a + (b - a) * fr }
+            val dL = dl(xfRing[0]); val dR = dl(xfRing[1])
+            x[0] = x[0] + xfK * (dR - lL); x[1] = x[1] + xfK * (dL - lR)
+            xfPos = (xfPos + 1) and (xfLen - 1)
+        }
+        for (c in 0 until ch) x[c] = if (ear) phCanal[c].process(phBassE[c].process(x[c])) else phBassH[c].process(x[c])
+    }
+
+    // ================= 音量合わせ（AM・FM・カセット）
+    // 放送の音声処理やラジカセの ALC は、入ってくる音の大きさに関係なく一定の大きさで出すので、元の曲や他の音源より大きく（小さく）なる。
+    // 曲の頭からの平均ラウドネス（K 特性に近いフィルター、−50 dBFS 未満は数えない）を入口と出口で比べ、その差だけを戻す。
+    // 平均は曲全体にわたるので、圧縮・ALC の息づきといった音の動きはそのまま残り、全体の大きさだけがそろう。
+    // 最初の 8 秒は、−14 LUFS の曲で測った差（AM −0.6 dB・FM −1.7 dB・カセット −2.8 dB）から徐々に切り替える
+    private val lmPreI = Biquad().apply { highShelf(f(1682.0), fsd, 4.0) }; private val lmHpI = Biquad().apply { highPass(38.0, fsd, 0.5) }
+    private val lmPreO = Biquad().apply { highShelf(f(1682.0), fsd, 4.0) }; private val lmHpO = Biquad().apply { highPass(38.0, fsd, 0.5) }
+    private var lmIn = 0.0; private var lmOut = 0.0; private var lmN = 0.0; private var lmGate = 0.0; private var lmG = 1.0
+    private val lmGateA = exp(-1.0 / (0.4 * fs)); private val lmSmooth = exp(-1.0 / (1.0 * fs))
+
+    private fun levelIn(x: DoubleArray): Double {
+        var m = 0.0; for (c in 0 until ch) m += x[c]
+        val y = lmHpI.process(lmPreI.process(m)); return y * y
+    }
+
+    private fun levelMatch(x: DoubleArray, pin: Double, initDb: Double) {
+        var m = 0.0; for (c in 0 until ch) m += x[c]
+        val y = lmHpO.process(lmPreO.process(m)); val pout = y * y
+        lmGate = pin + (lmGate - pin) * lmGateA
+        if (lmGate > 1e-5 * ch * ch) { lmIn += pin; lmOut += pout; lmN += 1.0 }
+        val w = (lmN / (8.0 * fs)).coerceAtMost(1.0)
+        val measured = if (lmOut > 0 && lmIn > 0) (10 * log10(lmIn / lmOut)).coerceIn(-12.0, 12.0) else initDb
+        val want = 10.0.pow(((1 - w) * initDb + w * measured) / 20)
+        lmG = want + (lmG - want) * lmSmooth
+        for (c in 0 until ch) x[c] *= lmG
     }
 
     // ================= 共通
@@ -444,7 +502,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     /** 設定を当てる（音源・アンプが変わったときは内部状態を消して切り替える）。 */
     fun configure(t: ToneSettings) {
         if (t == cur) return
-        val changed = t.source != cur?.source || t.amp != cur?.amp
+        val changed = t.source != cur?.source || t.amp != cur?.amp || t.speaker != cur?.speaker
         val kChanged = t.karaoke != cur?.karaoke
         cur = t
         if (changed) { applySource(); reset() }
@@ -461,8 +519,12 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         ring.forEach { it.fill(0.0) }; surfaceLp.fill(0.0); clickEnv = 0.0; monoMix.reset()
         azRing.forEach { it.fill(0.0) }; dropRemain = 0; dropG = 1.0; sagEnv = 0.0; modEnv.fill(0.0)
         agcPow = 0.0; agcDb = 0.0; limG = 1.0; fmHfG = 1.0; alcDet = 0.0; staticEnv = 0.0
-        carRing.fill(0.0)
+        carRing.fill(0.0); xfRing.forEach { it.fill(0.0) }
+        listOf(lmPreI, lmHpI, lmPreO, lmHpO).forEach(Biquad::reset); lmIn = 0.0; lmOut = 0.0; lmN = 0.0; lmGate = 0.0; lmG = 10.0.pow(lmInitDb() / 20)
+        listOf(xfLp, phBassE, phBassH, phCanal).forEach { a -> a.forEach(Biquad::reset) }
     }
+
+    private fun lmInitDb() = when (cur?.source) { ToneSettings.AM -> -0.6; ToneSettings.FM -> -1.7; ToneSettings.CASSETTE -> -2.8; else -> 0.0 }
 
     /** 1 フレーム（全チャンネル）をその場で処理する。 */
     fun process(x: DoubleArray) {
@@ -470,9 +532,9 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         if (t.isFlat) return
         if (t.karaoke) karaoke.process(x)
         when (t.source) {
-            ToneSettings.AM -> amRadio(x)
-            ToneSettings.FM -> fmRadio(x)
-            ToneSettings.CASSETTE -> { wobble(x); cassette(x) }
+            ToneSettings.AM -> { val p = levelIn(x); amRadio(x); levelMatch(x, p, -0.6) }
+            ToneSettings.FM -> { val p = levelIn(x); fmRadio(x); levelMatch(x, p, -1.7) }
+            ToneSettings.CASSETTE -> { val p = levelIn(x); wobble(x); cassette(x); levelMatch(x, p, -2.8) }
             ToneSettings.VINYL -> { wobble(x); vinyl(x) }
         }
         when (t.amp) {
@@ -480,8 +542,12 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
             ToneSettings.CAR -> car(x)
             ToneSettings.TUBE -> tube(x)
         }
-        // モノラル：最後に左右を混ぜる（ノイズ・針音も左右同じになる）
-        if (t.mono && ch >= 2) { val m = monoMix.process(x[0], x[1]); x[0] = m; x[1] = m }
+        when (t.speaker) {
+            // モノラル：最後に左右を混ぜる（ノイズ・針音も左右同じになる）
+            ToneSettings.MONO -> if (ch >= 2) { val m = monoMix.process(x[0], x[1]); x[0] = m; x[1] = m }
+            ToneSettings.EARPHONES -> phones(x, ear = true, crossfeed = t.amp != ToneSettings.CAR)
+            ToneSettings.HEADPHONES -> phones(x, ear = false, crossfeed = t.amp != ToneSettings.CAR)
+        }
     }
 
     /** 回転むら：全チャンネル共通の揺れで読み出し位置をずらす（遅い揺れの速さもわずかにふらつかせる）。 */
@@ -636,6 +702,12 @@ class Karaoke(fs: Int, private val ch: Int) {
 
 /** 音色の個体差を決める曲ごとの鍵（スマホで再生してもアンプへ送っても同じ値になる）。 */
 fun toneKey(uri: android.net.Uri): Long = uri.toString().fold(1125899906842597L) { h, c -> 31 * h + c.code }
+
+/** 1 次のローパス（−6 dB/oct）。 */
+fun Biquad.lowPass1(fc: Double, fs: Double) {
+    val k = tan(PI * fc / fs)
+    set(k / (1 + k), k / (1 + k), 0.0, (k - 1) / (1 + k), 0.0)
+}
 
 /** 1 次のハイパス（−6 dB/oct）。 */
 fun Biquad.highPass1(fc: Double, fs: Double) {

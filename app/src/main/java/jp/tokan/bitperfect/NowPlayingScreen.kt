@@ -297,7 +297,8 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
 
 /**
  * 再生画面の音色ボタン（ピクトグラム）。4 つの欄から 1 つずつ選ぶ：
- *  音源（原音・AM・FM・カセット・レコード）、アンプ（原音・ラジカセ・カーオーディオ・真空管）、ステレオ／モノラル、ボーカル（原音・カラオケ）。
+ *  音源（原音・AM・FM・カセット・レコード）、アンプ（原音・ラジカセ・カーオーディオ・真空管）、
+ *  スピーカー（ステレオ・モノラル・イヤホン・ヘッドホン）、ボーカル（原音・カラオケ）。
  * 「音色」の見出しと今の状態を上に出し、1 つの枠にまとめて、音を変えるボタンだと分かるようにする。
  * どれも再生中にそのまま切り替わり、次回も残る。横幅に合わせてボタンの大きさを変え、スクロールさせない。
  */
@@ -341,9 +342,13 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
                             ToneButton(icon, ToneSettings.ampLabel(k) ?: "Original sound", t.amp == k, size) { onChange(t.copy(amp = k)) }
                         }
                     }
-                    ToneRow("Stereo / mono", labelW, gap) {
-                        ToneButton(Icons.Stereo, "Stereo", !t.mono, size) { onChange(t.copy(mono = false)) }
-                        ToneButton(Icons.Mono, "Mono", t.mono, size) { onChange(t.copy(mono = true)) }
+                    ToneRow("Speaker", labelW, gap) {
+                        listOf(
+                            ToneSettings.STEREO to Icons.Stereo, ToneSettings.MONO to Icons.Mono,
+                            ToneSettings.EARPHONES to Icons.Earphones, ToneSettings.HEADPHONES to Icons.Headphones,
+                        ).forEach { (k, icon) ->
+                            ToneButton(icon, ToneSettings.speakerLabel(k) ?: "Stereo", t.speaker == k, size) { onChange(t.copy(speaker = k)) }
+                        }
                     }
                     ToneRow("Vocal", labelW, gap) {
                         ToneButton(Icons.Original, "Original sound", !t.karaoke, size) { onChange(t.copy(karaoke = false)) }
@@ -389,7 +394,7 @@ private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
     }
 }
 
-private const val CHARACTER_INFO = "Each button follows the signal path of a typical product or broadcast standard of the time, not just an equalizer. Like real tapes, stations and machines, every track gets its own unit within the ranges below (the same track always gets the same one). It also works when sending to an amp.\n" +
+private const val CHARACTER_INFO = "Each button follows the signal path of a typical product or broadcast standard of the time, not just an equalizer. Like real tapes, stations and machines, every track gets its own unit within the ranges below (the same track always gets the same one). AM, FM and cassette end up at the same overall loudness as the original (the processing’s ups and downs stay). It also works when sending to an amp.\n" +
     "\n" +
     "SOUND SOURCE\n" +
     "AM radio (Japanese medium-wave broadcast and a portable receiver): heavy broadcast processing (automatic level control and limiting); broadcast audio band 100 Hz–7.5 kHz; negative peaks cut off at −100% modulation; the receiver’s 455 kHz IF filter narrows it to 2.6–4 kHz; envelope-detector distortion; mono; static, crashes and slow fading (the receiver’s AGC brings the sound back, so noise rises when the signal fades). S/N 30–48 dB.\n" +
@@ -398,14 +403,15 @@ private const val CHARACTER_INFO = "Each button follows the signal path of a typ
     "Vinyl (entry-level turntable with a moving-magnet cartridge, a well-played record): bass below 150 Hz in mono; channel separation about 18 dB; 2nd-harmonic distortion 1.6–4% (lateral) and 4–9.5% (vertical), more toward the inner grooves, plus tracing distortion on sibilants; inner-groove treble loss; phono EQ tolerance ±1 dB; off-centre wow 0.15–0.4%; rumble; surface noise −62 to −50 dBFS with crackle and pops depending on wear.\n" +
     "\n" +
     "AMPLIFIER (how it is played back, including the speakers)\n" +
-    "Boombox (Sony CFS-W301 class, 1987: two 10 cm full-range speakers, 80 Hz–10 kHz, 1.7 W per channel at 10% distortion): small-box bass limit 80–100 Hz, cabinet resonance, cone break-up peak +3–5 dB at 2.5–3.5 kHz, narrow stereo (speakers about 30 cm apart), power IC reaching 10% distortion at full volume.\n" +
-    "Car audio (cassette head unit with built-in amp, 16 cm door speakers, sedan, right-hand drive): cabin gain below 60 Hz, door-mounted bass limit, cabin standing wave +3–5 dB at 90–130 Hz, seat and glass cancellation −3–5 dB at 300–500 Hz, windscreen reflection, treble lost off-axis at knee height, the left speaker 1.6–2.4 ms later and 4 dB quieter than the right, both ears hearing both speakers.\n" +
+    "Boombox (Sony CFS-W301 class, 1987: two 10 cm full-range speakers, 80 Hz–10 kHz, 1.7 W per channel at 10% distortion): small-box bass limit 80–100 Hz, cabinet resonance, cone break-up peak +3–5 dB at 2.5–3.5 kHz, narrow stereo (speakers about 30 cm apart) (the small power IC’s clipping is not reproduced).\n" +
+    "Car audio (cassette head unit with built-in amp, 16 cm door speakers, sedan, right-hand drive): cabin gain below 60 Hz, door-mounted bass limit, cabin standing wave +3–5 dB at 90–130 Hz, seat and glass cancellation −3–5 dB at 300–500 Hz, windscreen reflection, treble lost off-axis at knee height, the left speaker 1.6–2.4 ms later and 4 dB quieter than the right, both ears hearing both speakers (the built-in amp’s clipping is not reproduced).\n" +
     "Tube amp (single-ended 300B triode driving a typical speaker): 2nd harmonic about 3% at −20 dBFS, 7% at −12 dBFS and 12% at −6 dBFS (±15–20% between tubes); output-transformer saturation in the deep bass; power-supply sag of 1–2 dB on sustained loud passages; bass +1.5–3 dB around 55 Hz and treble +1.5 dB from the speaker’s impedance.\n" +
+    "\n" +
+    "SPEAKER\nStereo: as it is.\nMono (one speaker): plays the same sound from left and right. Instead of a plain (L+R)/2, the sound is split into five bands and each band is brought back to the loudness it had in stereo, so instruments panned to one side and spacious reverb don't get quieter, and recordings made with spaced microphones lose less treble to cancellation. Sound that was exactly opposite in phase between the channels cannot be recovered.\nEarphones and headphones (no particular model assumed; only corrections that apply to most models): crossfeed, so each ear also hears the other side as it would from speakers (below 700 Hz, 4.5 dB lower, 0.3 ms later, Bauer’s values; centre sounds unchanged; not added on top of Car audio, which already includes it); bass +3 dB (earphones) or +1.5 dB (headphones) below 120 Hz for the bass that leaks out around the ear (it falls below 300 Hz); earphones only, −2.5 dB around 8 kHz, where sealing the ear canal creates a resonance in place of the open ear’s 2.7 kHz one. The Crossfeed switch in sound settings is not applied on top.\n" +
     "\n" +
     "VOCAL\n" +
     "Karaoke: removes sound placed in the centre (usually the lead vocal) between about 120 Hz and 9 kHz. Instead of plain L−R, it compares left and right for each frequency every 12 ms and subtracts only the centre component, so bass, drums and instruments panned to the sides remain. Reverb on the vocal and backing vocals spread left and right stay. Recordings that are already mono are left untouched. Adds about 46 ms of delay.\n" +
-    "\n" +
-    "Mono: plays the same sound from left and right. Instead of a plain (L+R)/2, the sound is split into five bands and each band is brought back to the loudness it had in stereo, so instruments panned to one side and spacious reverb don't get quieter, and recordings made with spaced microphones lose less treble to cancellation. Sound that was exactly opposite in phase between the channels cannot be recovered."
+    ""
 
 /**
  * アンプへ送っているときの音量（アンプ本体の音量を UPnP で操作）。範囲はアンプが公開している仕様（0〜最大値）。
@@ -522,7 +528,12 @@ private fun DetailsSheet(s: UiState) {
                 Item("Crossfeed", if (s.crossfeed) "On: Bauer method, 700 Hz / 4.5 dB" else "Off")
                 Item("Sound source", ToneSettings.sourceLabel(s.tone.source) ?: "Original sound")
                 Item("Amplifier", ToneSettings.ampLabel(s.tone.amp) ?: "Original sound")
-                Item("Channels", if (s.tone.mono) "Mono: left and right mixed equally" else "Stereo")
+                Item("Speaker", when (s.tone.speaker) {
+                    ToneSettings.MONO -> "Mono: left and right mixed equally"
+                    ToneSettings.EARPHONES -> "Earphones: crossfeed, bass +3 dB, 8 kHz −2.5 dB"
+                    ToneSettings.HEADPHONES -> "Headphones: crossfeed, bass +1.5 dB"
+                    else -> "Stereo"
+                })
                 Item("Vocal", if (s.tone.karaoke) "Karaoke: centre vocals removed (about 120 Hz–9 kHz)" else "Original sound")
                 Item("Status", s.fxInfo?.ifEmpty { null } ?: "No processing")
                 Item("In-app volume", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")

@@ -211,6 +211,14 @@ object Icons {
         circle(6.5f, 17.4f, 2.3f); circle(6.5f, 17.4f, 0.9f)
         circle(17.5f, 17.4f, 2.3f); circle(17.5f, 17.4f, 0.9f)
     }
+    // イヤホン：左右 2 つの本体とつながったコード
+    val Earphones = icon("earphones") {
+        circle(6f, 6.5f, 3.6f); rect(4.6f, 10.1f, 7.4f, 14.5f)
+        circle(18f, 6.5f, 3.6f); rect(16.6f, 10.1f, 19.4f, 14.5f)
+        moveTo(5.2f, 14.5f); lineTo(6.8f, 14.5f); lineTo(12f, 19f); lineTo(12f, 20.8f); close()
+        moveTo(17.2f, 14.5f); lineTo(18.8f, 14.5f); lineTo(12f, 20.8f); lineTo(12f, 19f); close()
+        rect(11.2f, 20.8f, 12.8f, 23f)
+    }
     // カラオケ：手持ちのマイクと音符（歌声を消して自分で歌う）
     val Karaoke = icon("karaoke") {
         circle(8.5f, 6.5f, 4.2f); rect(5.6f, 6f, 11.4f, 6.9f)

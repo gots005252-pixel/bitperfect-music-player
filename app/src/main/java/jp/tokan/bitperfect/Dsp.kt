@@ -134,7 +134,8 @@ class Enhancer(
     fun process(x: FloatArray, frames: Int, userGain: Float) {
         updateLoudComp(userGain)
         val lcOn = lcAtten > 0.05
-        val cfOn = crossfeed && ch == 2
+        // イヤホン・ヘッドホンの音色はクロスフィードを含むので、ここでは重ねない
+        val cfOn = crossfeed && ch == 2 && !tone.phones
         val t = tone
         shaper.configure(t)
         val toneOn = !t.isFlat

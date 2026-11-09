@@ -1094,11 +1094,11 @@ class PlayerEngine private constructor(private val app: Application) {
                 }
                 return false
             }
-            var tick = 0
+            var ampTick = 0
             while (true) {
                 delay(1000)
                 // アンプ側（リモコン・本体のつまみ）で音量を変えたときも画面に合わせる
-                if (++tick % 3 == 0) ampRefresh(r)
+                if (++ampTick % 3 == 0) ampRefresh(r)
                 val st = withContext(castIo) { runCatching { Renderers.state(r) to Renderers.position(r) }.getOrNull() } ?: continue
                 val (ts, pd) = st
                 if (ts != lastTs) { addMessage("${r.name}: $ts"); lastTs = ts }

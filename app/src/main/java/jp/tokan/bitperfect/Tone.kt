@@ -323,7 +323,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     private val carRing = DoubleArray(carLen); private var carPos = 0; private var carDelay = 2.0e-3 * fs
 
     private fun car(x: DoubleArray) {
-        for (c in 0 until ch) x[c] = carLp[c].process(carAxis[c].process(carGlass[c].process(carDip[c].process(carBoom[c].process(carHp[c].process(carCabin[c].process(x[c]))))))))
+        for (c in 0 until ch) x[c] = carLp[c].process(carAxis[c].process(carGlass[c].process(carDip[c].process(carBoom[c].process(carHp[c].process(carCabin[c].process(x[c])))))))
         for (c in 0 until ch) x[c] = softClip(x[c], 0.6, 0.8) // 内蔵アンプ：音量最大で 約 9%
         if (ch >= 2) {
             carRing[carPos] = x[0]

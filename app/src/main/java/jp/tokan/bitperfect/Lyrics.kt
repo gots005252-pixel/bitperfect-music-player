@@ -323,7 +323,7 @@ object LyricsFetch {
 
     private fun artistVariants(t: Track): List<String> {
         val out = LinkedHashSet<String>()
-        listOfNotNull(t.artist, t.albumArtist).map { it.trim() }.filter { it.isNotEmpty() && it != UNKNOWN_ARTIST }.forEach { a ->
+        listOfNotNull(t.artist, t.albumArtist).map { it.trim() }.filter { it.isNotEmpty() && it != Track.UNKNOWN_ARTIST }.forEach { a ->
             out += a
             a.split(featSplit).map { it.replace(castWords, "").trim() }.filter { it.length >= 2 }.forEach { out += it }
         }

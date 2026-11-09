@@ -14,8 +14,9 @@ import kotlin.math.sqrt
  *    80 ms のメディアンで太鼓のような短い音を消す（歌声は伸びる音なので残る）。
  * 2) 歌い出しの強さ：直後 0.3 秒の平均が直前 0.3 秒の平均よりどれだけ上がったか（上がった分だけ）。
  * 3) 全体のずれ：歌詞の各行の時刻（×速さ 0.98〜1.02 ＋ずれ −20〜+20 秒）での歌い出しの強さの合計が最大になる組を探す。
- *    ほかのずれより十分に高いとき（はっきり合う所があるとき）だけ使い、そうでなければ元の時刻のまま。
- * 4) 行ごとの微調整：各行を ±0.6 秒の範囲で歌い出しに寄せる（前後の行と順番が入れ替わらず、ずれ方が急に変わらないように）。
+ *    元の時刻より 4 割以上はっきり合い、ほかのずれより飛び抜けているとき（z > 4）だけ使う。迷うときは元の時刻のまま
+ *    （元の歌詞が合っている曲を、似た節の繰り返しに引きずられてずらしてしまわないように）。
+ * 4) 行ごとの微調整：各行を ±0.4 秒の範囲で、寄せた先がはっきり（1.6 倍以上）歌い出しのときだけ寄せる。
  * 単語ごとの時刻は、その行と同じだけずらす。
  */
 object LyricsAlign {
@@ -121,7 +122,7 @@ object LyricsAlign {
         }
         val base = score(0.0, 1.0)
         val mean = all.average(); val sd = sqrt(all.sumOf { (it - mean) * (it - mean) } / all.size).coerceAtLeast(1e-9)
-        val confident = (best - mean) / sd > 3.0 && best > base * 1.15 + 0.03
+        val confident = (best - mean) / sd > 4.0 && best > base * 1.4 + 0.05 && (abs(bestOff) >= 300 || abs(bestSc - 1.0) > 0.003)
         val off0 = if (confident) bestOff else 0.0; val sc0 = if (confident) bestSc else 1.0
         // 行ごとの微調整（ビタビ）：ずれ δ を ±600 ms、ずれ方の変化に罰、順番は守る
         val steps = (600 / hopMs).toInt()
@@ -151,7 +152,7 @@ object LyricsAlign {
         timed.forEachIndexed { i, l ->
             val d = ds[pick[i]]
             val keep = at(base0[i]); val got = at(base0[i] + d)
-            shift[l] = if (got > keep * 1.3 + 0.05) { if (abs(d) > hopMs) moved++; d } else 0.0
+            shift[l] = if (got > keep * 1.6 + 0.1 && abs(d) <= 400) { if (abs(d) > hopMs) moved++; d } else 0.0
         }
         fun map(t: Long, l: LyricLine?): Long = (t * sc0 + off0 + (l?.let { shift[it] } ?: 0.0)).toLong().coerceAtLeast(0)
         val out = lines.map { l ->

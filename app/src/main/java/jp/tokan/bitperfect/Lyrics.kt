@@ -27,6 +27,7 @@ data class Lyrics(
     val scale: Double = 1.0,           // 速さの補正
     val moved: Int = 0,                // 行ごとに寄せた行の数
     val changed: Boolean = false,      // 補正で時刻が変わったか（タグに保存し直す価値がある）
+    val original: Lyrics? = null,      // 自動補正の前（元に戻す用）
 )
 
 /**
@@ -398,6 +399,11 @@ object LyricsStore {
 
     fun remember(t: Track, l: Lyrics) = synchronized(memo) { memo[t.uri.toString()] = l }
 
+    /** 手で合わせたずれ（ミリ秒。歌詞の時刻に足す）。アプリが動いている間だけ覚える（ずっと残すなら「タグに保存」）。 */
+    private val adjust = HashMap<String, Long>()
+    fun adjustOf(t: Track): Long = synchronized(adjust) { adjust[t.uri.toString()] ?: 0L }
+    fun setAdjust(t: Track, ms: Long) = synchronized(adjust) { if (ms == 0L) adjust.remove(t.uri.toString()) else adjust[t.uri.toString()] = ms }
+
     /**
      * 時刻付きの歌詞を、曲の歌声に合わせる（LyricsAlign）。曲全体をデコードして歌い出しを探す（数秒かかる）。
      * 端末内の曲だけ。合わせた結果は覚えておく。
@@ -423,7 +429,7 @@ object LyricsStore {
             val changed = r.confident || r.moved > 0
             DiagLog.add("lyrics", "aligned ${t.displayTitle}: shift ${r.offsetMs} ms, speed ${"%.3f".format(r.scale)}, confident=${r.confident}, lines moved ${r.moved}")
             l.copy(lines = r.lines, text = if (changed) LyricsAlign.toLrc(r.lines) else l.text, aligned = true,
-                shiftMs = r.offsetMs, scale = r.scale, moved = r.moved, changed = changed)
+                shiftMs = r.offsetMs, scale = r.scale, moved = r.moved, changed = changed, original = if (changed) l.copy(aligned = true) else null)
         }
         remember(t, out)
         out

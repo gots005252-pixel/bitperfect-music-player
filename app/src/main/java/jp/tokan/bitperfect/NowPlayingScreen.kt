@@ -59,6 +59,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -319,6 +321,9 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     var tried by remember(t.uri) { mutableStateOf(lyr != null) }
     var saved by remember(t.uri) { mutableStateOf(false) }
     var aligning by remember(t.uri) { mutableStateOf(false) }
+    // 手で合わせたずれ（歌詞の時刻に足す）。行の長押しで「この行を今に」、ボタンで 0.5 秒ずつ
+    var adj by remember(t.uri) { mutableStateOf(LyricsStore.adjustOf(t)) }
+    fun setAdj(v: Long) { adj = v; LyricsStore.setAdjust(t, v); saved = false }
     LaunchedEffect(t.uri, tried) {
         if (!tried) { loading = true; lyr = LyricsStore.load(ctx, t, online = true); loading = false; tried = true }
         // 時刻付きなら、曲の歌声に合わせる（曲全体を見るので数秒かかる。その間は元の時刻で表示）
@@ -343,12 +348,19 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                         l.changed -> " · " + I18n.f("matched to the vocals ({0})", "%+.1f s".format(l.shiftMs / 1000.0) + if (l.moved > 0) ", " + I18n.f("{0} lines adjusted", l.moved) else "")
                         l.aligned -> " · " + tr("timing already matches")
                         else -> ""
-                    },
+                    } + if (adj != 0L) " · " + I18n.f("manual {0}", "%+.1f s".format(adj / 1000.0)) else "",
                 Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             // ネットの歌詞、または歌声に合わせて時刻を直した歌詞は、タグに保存できる
-            if (l != null && (!l.fromTag || l.changed) && !aligning && !saved && actions.saveLyrics != null && TagEditor.editable(t))
-                TextButton(onClick = { actions.saveLyrics.invoke(t, l.text); saved = true; LyricsStore.remember(t, l.copy(fromTag = true, source = "Tag", changed = false)) }) { Text("Save to tags") }
+            if (l != null && (!l.fromTag || l.changed || adj != 0L) && !aligning && !saved && actions.saveLyrics != null && TagEditor.editable(t))
+                TextButton(onClick = {
+                    // 手で合わせたずれも時刻に入れて保存する（保存後はずれ 0 に戻す）
+                    val lines = if (adj != 0L) l.lines.map { if (it.timeMs < 0) it else it.copy(timeMs = (it.timeMs + adj).coerceAtLeast(0), words = it.words.map { (w, s) -> (w + adj).coerceAtLeast(0) to s }) } else l.lines
+                    val text = if (l.synced && (adj != 0L || l.changed)) LyricsAlign.toLrc(lines) else l.text
+                    actions.saveLyrics.invoke(t, text)
+                    val nl = l.copy(lines = lines, text = text, fromTag = true, source = "Tag", changed = false, original = null)
+                    LyricsStore.remember(t, nl); lyr = nl; setAdj(0); saved = true
+                }) { Text("Save to tags") }
             if (!loading && l == null) TextButton(onClick = { LyricsStore.forget(t); tried = false }) { Text("Retry") }
         }
         if (l == null) {
@@ -359,8 +371,16 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
             }
             return@Column
         }
+        if (l.synced) Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { setAdj(adj - 500) }) { Text("Lyrics earlier") }
+            TextButton(onClick = { setAdj(adj + 500) }) { Text("Lyrics later") }
+            Spacer(Modifier.weight(1f))
+            // 自動補正を外す（元の時刻に戻す）
+            if (l.original != null && !aligning) TextButton(onClick = { l.original?.let { o -> lyr = o; LyricsStore.remember(t, o) }; saved = false }) { Text("Undo auto-correction") }
+            else if (adj != 0L) TextButton(onClick = { setAdj(0) }) { Text("Reset") }
+        }
         val list = rememberLazyListState()
-        val cur = if (l.synced) Lrc.current(l.lines, pos) else -1
+        val cur = if (l.synced) Lrc.current(l.lines, pos - adj) else -1
         LaunchedEffect(cur) { if (cur >= 0) list.animateScrollToItem((cur - 2).coerceAtLeast(0)) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
             itemsIndexed(l.lines) { i, line ->
@@ -369,11 +389,14 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                 val text = line.text.ifEmpty { if (l.synced) "♪" else "" }
                 val style = if (now) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge
                 val col = when { !l.synced -> c.onSurface; now -> c.primary; past -> c.onSurfaceVariant.copy(alpha = 0.6f); else -> c.onSurface.copy(alpha = 0.85f) }
-                val mod = Modifier.fillMaxWidth().then(if (l.synced) Modifier.clickable { vm.seekTo(line.timeMs) } else Modifier).padding(vertical = if (now) 6.dp else 4.dp)
+                // タップ：その行へ移る。長押し：いま歌っているのがこの行だとして、全体の時刻を合わせる
+                val mod = Modifier.fillMaxWidth().then(if (l.synced) Modifier.pointerInput(line, adj) {
+                    detectTapGestures(onTap = { vm.seekTo((line.timeMs + adj).coerceAtLeast(0)) }, onLongPress = { setAdj(pos - line.timeMs) })
+                } else Modifier).padding(vertical = if (now) 6.dp else 4.dp)
                 if (now && line.words.isNotEmpty()) {
                     val ann = androidx.compose.ui.text.buildAnnotatedString {
                         line.words.forEach { (wt, w) ->
-                            pushStyle(androidx.compose.ui.text.SpanStyle(color = if (wt <= pos) c.primary else c.onSurface.copy(alpha = 0.55f)))
+                            pushStyle(androidx.compose.ui.text.SpanStyle(color = if (wt + adj <= pos) c.primary else c.onSurface.copy(alpha = 0.55f)))
                             append(w); pop()
                         }
                     }

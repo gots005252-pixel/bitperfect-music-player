@@ -211,12 +211,18 @@ class PlayerEngine private constructor(private val app: Application) {
                 wholeTrack = prefs.getBoolean("wholeTrack", true),
                 crossfeed = prefs.getBoolean("crossfeed", false),
                 loudComp = prefs.getBoolean("loudComp", false),
-                tone = ToneSettings(
-                    character = prefs.getString("toneCharacter", ToneSettings.OFF)?.takeIf { c -> c in ToneSettings.characters } ?: ToneSettings.OFF,
-                    vocal = prefs.getBoolean("toneVocal", false),
-                    noise = prefs.getBoolean("toneNoise", true),
-                    mono = prefs.getBoolean("toneMono", false),
-                ),
+                tone = run {
+                    // 以前の版の「音色」（cassette / vinyl / tube）は、音源・アンプの欄に移す
+                    val old = prefs.getString("toneCharacter", null)
+                    ToneSettings(
+                        source = prefs.getString("toneSource", null)?.takeIf { it in ToneSettings.sources }
+                            ?: old?.takeIf { it == ToneSettings.CASSETTE || it == ToneSettings.VINYL } ?: ToneSettings.ORIGINAL,
+                        amp = prefs.getString("toneAmp", null)?.takeIf { it in ToneSettings.amps }
+                            ?: if (old == ToneSettings.TUBE) ToneSettings.TUBE else ToneSettings.ORIGINAL,
+                        mono = prefs.getBoolean("toneMono", false),
+                        karaoke = prefs.getBoolean("toneKaraoke", false),
+                    )
+                },
             )
         }
         applyVolume()
@@ -457,14 +463,14 @@ class PlayerEngine private constructor(private val app: Application) {
         enhancer?.loudComp = on
     }
 
-    /** 音色・声の明瞭化（再生画面のボタン。再生中もそのまま切り替わる。保存して次回も使う）。 */
+    /** 音色（音源・アンプ・ステレオ／モノラル・カラオケ。再生画面のボタン。再生中もそのまま切り替わる。保存して次回も使う）。 */
     fun setTone(v: ToneSettings) {
         val old = _state.value.tone
         if (v == old) return
         LocalServer.castTone = v
         _state.update { it.copy(tone = v) }
-        prefs.edit().putString("toneCharacter", v.character).putBoolean("toneVocal", v.vocal).putBoolean("toneNoise", v.noise).putBoolean("toneMono", v.mono)
-            .remove("toneBass").remove("toneTreble").apply()
+        prefs.edit().putString("toneSource", v.source).putString("toneAmp", v.amp).putBoolean("toneMono", v.mono).putBoolean("toneKaraoke", v.karaoke)
+            .remove("toneCharacter").remove("toneVocal").remove("toneNoise").remove("toneBass").remove("toneTreble").apply()
         enhancer?.tone = v
         // アンプへ送っている間：音色を付ける／外すときは送り方（元のファイル ⇔ 音色をかけた WAV）が変わるので、今の位置から送り直す。
         // 音色どうしの切り替えは、送っている WAV にそのまま効く（アンプが先読みした数秒分のあとから）

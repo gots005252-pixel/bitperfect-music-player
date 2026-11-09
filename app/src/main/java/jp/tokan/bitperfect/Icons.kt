@@ -190,6 +190,33 @@ object Icons {
         curveTo(5f, 14.41f, 7.72f, 17.23f, 11f, 17.72f); lineTo(11f, 21f); lineTo(13f, 21f); lineTo(13f, 17.72f)
         curveTo(16.28f, 17.24f, 19f, 14.42f, 19f, 11f); close()
     }
+    // 原音：音符（何も加えない、そのままの音）
+    val Original = icon("original") {
+        circle(8.5f, 17f, 3.2f); rect(11.7f, 4f, 13.4f, 17f)
+        moveTo(13.4f, 4f); curveTo(15.2f, 6.5f, 19f, 7.5f, 18f, 12.5f); curveTo(17.4f, 9.8f, 15.5f, 8.8f, 13.4f, 8.6f); close()
+    }
+    // ラジカセ：取っ手・本体・左右のスピーカー・中央のカセット窓・上の操作ボタン
+    val Boombox = icon("boombox") {
+        rect(6f, 3.5f, 18f, 5f); rect(6f, 5f, 7.5f, 8f); rect(16.5f, 5f, 18f, 8f)
+        rect(1.5f, 8f, 22.5f, 20f)
+        circle(6.3f, 14.3f, 3.3f); circle(6.3f, 14.3f, 1.3f)
+        circle(17.7f, 14.3f, 3.3f); circle(17.7f, 14.3f, 1.3f)
+        rect(10.4f, 12f, 13.6f, 16.5f); rect(9.6f, 9.3f, 14.4f, 10.5f)
+    }
+    // カーオーディオ：車の横から見た形（窓 2 つ・車輪）
+    val Car = icon("car") {
+        moveTo(1.5f, 15f); lineTo(1.5f, 12.3f); lineTo(5f, 11.3f); lineTo(8f, 7f); lineTo(16f, 7f); lineTo(19.2f, 11.3f); lineTo(22.5f, 12.3f); lineTo(22.5f, 15f); close()
+        moveTo(8.8f, 8.6f); lineTo(11.5f, 8.6f); lineTo(11.5f, 11f); lineTo(7.1f, 11f); close()
+        moveTo(12.5f, 8.6f); lineTo(15.2f, 8.6f); lineTo(17f, 11f); lineTo(12.5f, 11f); close()
+        circle(6.5f, 17.4f, 2.3f); circle(6.5f, 17.4f, 0.9f)
+        circle(17.5f, 17.4f, 2.3f); circle(17.5f, 17.4f, 0.9f)
+    }
+    // カラオケ：手持ちのマイクと音符（歌声を消して自分で歌う）
+    val Karaoke = icon("karaoke") {
+        circle(8.5f, 6.5f, 4.2f); rect(5.6f, 6f, 11.4f, 6.9f)
+        moveTo(6.3f, 10.9f); lineTo(10.7f, 10.9f); lineTo(9.6f, 21.5f); lineTo(7.4f, 21.5f); close()
+        circle(17f, 16.5f, 2.4f); rect(19.4f, 5f, 20.8f, 16f); moveTo(20.8f, 5f); curveTo(22.5f, 6.5f, 23f, 8.5f, 22f, 10.5f); curveTo(22f, 8.8f, 21.5f, 8f, 20.8f, 7.6f); close()
+    }
     // ノイズ（ヒス・針音）：細かい点
     val Noise = icon("noise") {
         listOf(3f to 5f, 8f to 3.5f, 14f to 6f, 19f to 3f, 5f to 10f, 11f to 9.5f, 17f to 11f, 2.5f to 15f, 8.5f to 14.5f,

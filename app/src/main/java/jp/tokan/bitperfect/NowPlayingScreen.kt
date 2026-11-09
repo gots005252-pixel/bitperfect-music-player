@@ -118,7 +118,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     // 縦にスクロールさせない：ジャケット画像は、ほかの部品を置いて残った高さに収まる大きさまで縮める。
     // 画面の高さがどうしても足りないとき（横向きなど）だけスクロールにする
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val fits = maxHeight >= 620.dp
+    val fits = maxHeight >= 680.dp
     Column(if (fits) Modifier.fillMaxSize() else Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Down, "Close") }
@@ -296,18 +296,14 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
 }
 
 /**
- * 再生画面の音色ボタン（ピクトグラム）：カセット・レコード・真空管（どれか 1 つ。選んでいるボタンをもう一度押すとオフ）と声の明瞭化。
- * 「音色」の見出しと今の状態を上に出し、ボタンを 1 つの枠にまとめて、音を変えるボタンだと分かるようにする。
- * どれも再生中にそのまま切り替わり、次回も残る。カセット・レコードを選んでいる間だけ、ヒス・針音のボタンが出る。
+ * 再生画面の音色ボタン（ピクトグラム）。4 つの欄から 1 つずつ選ぶ：
+ *  音源（原音・AM・FM・カセット・レコード）、アンプ（原音・ラジカセ・カーオーディオ・真空管）、ステレオ／モノラル、ボーカル（原音・カラオケ）。
+ * 「音色」の見出しと今の状態を上に出し、1 つの枠にまとめて、音を変えるボタンだと分かるようにする。
+ * どれも再生中にそのまま切り替わり、次回も残る。横幅に合わせてボタンの大きさを変え、スクロールさせない。
  */
 @Composable
 private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) {
-    val name = when (t.character) {
-        ToneSettings.CASSETTE -> tr("Cassette"); ToneSettings.VINYL -> tr("Vinyl"); ToneSettings.TUBE -> tr("Tube"); else -> tr("Original sound")
-    }
-    val status = listOfNotNull(name, tr("Vocal clarity").takeIf { t.vocal }, tr("Mono").takeIf { t.mono },
-        tr(if (t.character == ToneSettings.CASSETTE) "Tape hiss" else "Surface noise & crackle").takeIf { t.noise && (t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL) },
-    ).joinToString(" · ")
+    val status = t.parts().map { tr(it) }.ifEmpty { listOf(tr("Original sound")) }.joinToString(" · ")
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -322,50 +318,92 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 InfoButton("Character", CHARACTER_INFO)
             }
-            // ボタンは横幅に収まる大きさにする（横にも縦にもスクロールさせない）
-            val withNoise = t.character == ToneSettings.CASSETTE || t.character == ToneSettings.VINYL
             BoxWithConstraints(Modifier.fillMaxWidth().padding(end = 10.dp)) {
-                val count = if (withNoise) 6 else 5
-                val size = ((maxWidth - 17.dp) / count - 6.dp).coerceIn(36.dp, 52.dp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    listOf(Triple(ToneSettings.CASSETTE, Icons.Cassette, "Cassette"), Triple(ToneSettings.VINYL, Icons.Vinyl, "Vinyl"), Triple(ToneSettings.TUBE, Icons.Tube, "Tube")).forEach { (k, icon, label) ->
-                        ToneButton(icon, label, t.character == k, size) { onChange(t.copy(character = if (t.character == k) ToneSettings.OFF else k)) }
+                val labelW = 56.dp
+                val gap = 6.dp
+                // いちばんボタンの多い「音源」（5 個）が横幅に収まる大きさ
+                val size = ((maxWidth - labelW) / 5 - gap).coerceIn(32.dp, 46.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ToneRow("Sound source", labelW, gap) {
+                        listOf(
+                            Triple(ToneSettings.ORIGINAL, Icons.Original, null), Triple(ToneSettings.AM, Icons.Radio, "AM"),
+                            Triple(ToneSettings.FM, Icons.Radio, "FM"), Triple(ToneSettings.CASSETTE, Icons.Cassette, null),
+                            Triple(ToneSettings.VINYL, Icons.Vinyl, null),
+                        ).forEach { (k, icon, badge) ->
+                            ToneButton(icon, ToneSettings.sourceLabel(k) ?: "Original sound", t.source == k, size, badge) { onChange(t.copy(source = k)) }
+                        }
                     }
-                    Box(Modifier.width(1.dp).height(32.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                    ToneButton(Icons.Mic, "Vocal clarity", t.vocal, size) { onChange(t.copy(vocal = !t.vocal)) }
-                    // ステレオ／モノラル：絵は今の状態（スピーカー 2 台＝ステレオ、1 台＝モノラル）。モノラルのときは塗りつぶし
-                    ToneButton(if (t.mono) Icons.Mono else Icons.Stereo, if (t.mono) "Mono" else "Stereo", t.mono, size) { onChange(t.copy(mono = !t.mono)) }
-                    if (withNoise)
-                        ToneButton(Icons.Noise, if (t.character == ToneSettings.CASSETTE) "Tape hiss" else "Surface noise & crackle", t.noise, size * 0.8f) { onChange(t.copy(noise = !t.noise)) }
+                    ToneRow("Amplifier", labelW, gap) {
+                        listOf(
+                            ToneSettings.ORIGINAL to Icons.Original, ToneSettings.BOOMBOX to Icons.Boombox,
+                            ToneSettings.CAR to Icons.Car, ToneSettings.TUBE to Icons.Tube,
+                        ).forEach { (k, icon) ->
+                            ToneButton(icon, ToneSettings.ampLabel(k) ?: "Original sound", t.amp == k, size) { onChange(t.copy(amp = k)) }
+                        }
+                    }
+                    ToneRow("Stereo / mono", labelW, gap) {
+                        ToneButton(Icons.Stereo, "Stereo", !t.mono, size) { onChange(t.copy(mono = false)) }
+                        ToneButton(Icons.Mono, "Mono", t.mono, size) { onChange(t.copy(mono = true)) }
+                    }
+                    ToneRow("Vocal", labelW, gap) {
+                        ToneButton(Icons.Original, "Original sound", !t.karaoke, size) { onChange(t.copy(karaoke = false)) }
+                        ToneButton(Icons.Karaoke, "Karaoke", t.karaoke, size) { onChange(t.copy(karaoke = true)) }
+                    }
                 }
             }
         }
     }
 }
 
-/** 丸い音色ボタン：選んでいる間は主色で塗りつぶし、それ以外は枠だけ。名前は見出しの状態表示と読み上げで伝える。 */
+/** 音色の 1 つの欄：左に欄の名前、右に選択肢のボタン（左詰め、どの欄も同じ間隔で縦にそろう）。 */
 @Composable
-private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+private fun ToneRow(label: String, labelW: androidx.compose.ui.unit.Dp, gap: androidx.compose.ui.unit.Dp, content: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(labelW), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) { content() }
+    }
+}
+
+/**
+ * 丸い音色ボタン：選んでいる間は主色で塗りつぶし、それ以外は枠だけ。名前は見出しの状態表示と読み上げで伝える。
+ * badge があれば絵の下に短い文字（AM / FM）を添える。
+ */
+@Composable
+private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, size: androidx.compose.ui.unit.Dp, badge: String? = null, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
+    val tint = if (on) c.onPrimary else c.onSurfaceVariant
     Box(
         Modifier.size(size).clip(CircleShape)
             .background(if (on) c.primary else c.surface)
             .then(if (on) Modifier else Modifier.border(1.dp, c.outlineVariant, CircleShape))
-            .clickable(onClickLabel = tr(label), role = androidx.compose.ui.semantics.Role.Switch, onClick = onClick)
+            .clickable(onClickLabel = tr(label), role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
             .semantics { contentDescription = tr(label); stateDescription = tr(if (on) "On" else "Off") },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, Modifier.size(size * 0.54f), tint = if (on) c.onPrimary else c.onSurfaceVariant)
+        if (badge == null) Icon(icon, null, Modifier.size(size * 0.54f), tint = tint)
+        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, null, Modifier.size(size * 0.40f), tint = tint)
+            androidx.compose.material3.Text(badge, color = tint, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.24f).sp, lineHeight = (size.value * 0.26f).sp)
+        }
     }
 }
 
-private const val CHARACTER_INFO = "Each character reproduces measured behaviour of an everyday device, at the clearly audible end of what real units do. Like real tapes, records and amps, every track gets its own unit within those ranges (the same track always gets the same one). Quiet passages stay almost as they are; louder ones take on the character. It also works when sending to an amp (the phone sends WAV with the character applied).\n" +
+private const val CHARACTER_INFO = "Each button follows the signal path of a typical product or broadcast standard of the time, not just an equalizer. Like real tapes, stations and machines, every track gets its own unit within the ranges below (the same track always gets the same one). It also works when sending to an amp.\n" +
     "\n" +
-    "Cassette (portable player, normal Type I tape recorded on another machine, no noise reduction): head azimuth off by 8–14 arc minutes, so treble is −3 dB at about 6.5–8 kHz and wavers as the tape runs; head bump +1.5–3 dB around 70 Hz; tape saturation 3–7% 3rd harmonic at −6 dBFS depending on how hot it was recorded, earlier in the treble because of the 120 µs pre-emphasis; wow and flutter 0.27–0.43% WRMS; tape hiss −58 to −52 dBFS (A-weighted); occasional dropouts (1–6 a minute, 1.5–6 dB).\n" +
-    "Vinyl (entry-level turntable with a moving-magnet cartridge): bass below 150 Hz in mono; channel separation about 18 dB at 1 kHz and 15 dB at 10 kHz; 2nd-harmonic distortion 1.6–4% (lateral) and 4–9.5% (vertical) on loud grooves, higher toward the inner grooves, plus tracing distortion that roughens sibilants and cymbals; inner-groove treble loss and the stylus resonance peak; phono EQ tolerance ±1 dB in the bass; off-centre wow 0.15–0.4% at 0.56 Hz; surface noise −64 to −54 dBFS with crackle and pops depending on the record’s wear.\n" +
-    "Tube (single-ended 300B triode amplifier driving a typical speaker): 2nd harmonic about 3% at −20 dBFS, 7% at −12 dBFS and 12% at −6 dBFS (±15–20% between tubes); output-transformer saturation in the deep bass; power-supply sag compresses sustained loud passages by up to about 1–2 dB; bass +1.5–3 dB around 55 Hz and treble +1.5 dB from the speaker’s impedance curve.\n" +
+    "SOUND SOURCE\n" +
+    "AM radio (Japanese medium-wave broadcast and a portable receiver): heavy broadcast processing (automatic level control and limiting); broadcast audio band 100 Hz–7.5 kHz; negative peaks cut off at −100% modulation; the receiver’s 455 kHz IF filter narrows it to 2.6–4 kHz; envelope-detector distortion; mono; static, crashes and slow fading (the receiver’s AGC brings the sound back, so noise rises when the signal fades). S/N 30–48 dB.\n" +
+    "FM radio (Optimod-FM-style processing): automatic level control and a 2 ms limiter, a high-frequency limiter matched to the 50 µs pre-emphasis (cymbals pull back in loud passages), 15 kHz bandwidth, stereo separation 25–40 dB, stereo hiss (S/N 50–64 dB).\n" +
+    "Cassette (recorded on a radio-cassette with ALC, normal Type I tape, no noise reduction, played on a portable): ALC with the BA3306-type time constants, 0.1 s attack and 22 s recovery (loud parts push the level down for a long time, quiet parts slowly come up together with the hiss); radio-cassette record/playback band 9–12 kHz (Sony CFS-W301: 80 Hz–10 kHz); tape saturation (3% 3rd harmonic at MOL, earlier in the treble because of the 120 µs pre-emphasis); hiss −58 to −52 dBFS (A) and modulation noise; head azimuth off by 6–12 arc minutes, wavering as the tape runs; wow and flutter 0.27–0.43% WRMS; dropouts 1–6 a minute.\n" +
+    "Vinyl (entry-level turntable with a moving-magnet cartridge, a well-played record): bass below 150 Hz in mono; channel separation about 18 dB; 2nd-harmonic distortion 1.6–4% (lateral) and 4–9.5% (vertical), more toward the inner grooves, plus tracing distortion on sibilants; inner-groove treble loss; phono EQ tolerance ±1 dB; off-centre wow 0.15–0.4%; rumble; surface noise −62 to −50 dBFS with crackle and pops depending on wear.\n" +
     "\n" +
-    "Vocal clarity: +5 dB around 3 kHz, where speech is easiest to understand, and −2 dB around 250 Hz, where boominess masks it. Useful for podcasts, radio and busy mixes.\n" +
+    "AMPLIFIER (how it is played back, including the speakers)\n" +
+    "Boombox (Sony CFS-W301 class, 1987: two 10 cm full-range speakers, 80 Hz–10 kHz, 1.7 W per channel at 10% distortion): small-box bass limit 80–100 Hz, cabinet resonance, cone break-up peak +3–5 dB at 2.5–3.5 kHz, narrow stereo (speakers about 30 cm apart), power IC reaching 10% distortion at full volume.\n" +
+    "Car audio (cassette head unit with built-in amp, 16 cm door speakers, sedan, right-hand drive): cabin gain below 60 Hz, door-mounted bass limit, cabin standing wave +3–5 dB at 90–130 Hz, seat and glass cancellation −3–5 dB at 300–500 Hz, windscreen reflection, treble lost off-axis at knee height, the left speaker 1.6–2.4 ms later and 4 dB quieter than the right, both ears hearing both speakers.\n" +
+    "Tube amp (single-ended 300B triode driving a typical speaker): 2nd harmonic about 3% at −20 dBFS, 7% at −12 dBFS and 12% at −6 dBFS (±15–20% between tubes); output-transformer saturation in the deep bass; power-supply sag of 1–2 dB on sustained loud passages; bass +1.5–3 dB around 55 Hz and treble +1.5 dB from the speaker’s impedance.\n" +
+    "\n" +
+    "VOCAL\n" +
+    "Karaoke: removes sound placed in the centre (usually the lead vocal) between about 120 Hz and 9 kHz. Instead of plain L−R, it compares left and right for each frequency every 12 ms and subtracts only the centre component, so bass, drums and instruments panned to the sides remain. Reverb on the vocal and backing vocals spread left and right stay. Recordings that are already mono are left untouched. Adds about 46 ms of delay.\n" +
     "\n" +
     "Mono: plays the same sound from left and right. Instead of a plain (L+R)/2, the sound is split into five bands and each band is brought back to the loudness it had in stereo, so instruments panned to one side and spacious reverb don't get quieter, and recordings made with spaced microphones lose less treble to cancellation. Sound that was exactly opposite in phase between the channels cannot be recovered."
 
@@ -482,14 +520,10 @@ private fun DetailsSheet(s: UiState) {
                 Item("Volume leveling", if (!s.normalize) "Off" else if (s.wholeTrack) "On: adaptive at first, then glides to a fixed per-track gain once the whole track is analyzed (ITU-R BS.1770, −14 LUFS)" else "On: adaptive (follows over a few seconds)")
                 Item("Loudness compensation", if (s.loudComp) "On: boosts bass (below 180 Hz) and a little treble in proportion to the in-app volume reduction, about 70% of the ISO 226 equal-loudness correction" else "Off")
                 Item("Crossfeed", if (s.crossfeed) "On: Bauer method, 700 Hz / 4.5 dB" else "Off")
-                Item("Character", when (s.tone.character) {
-                    ToneSettings.CASSETTE -> "Cassette" + if (s.tone.noise) "" else " (no hiss)"
-                    ToneSettings.VINYL -> "Vinyl" + if (s.tone.noise) "" else " (no crackle)"
-                    ToneSettings.TUBE -> "Tube"
-                    else -> "Off"
-                })
+                Item("Sound source", ToneSettings.sourceLabel(s.tone.source) ?: "Original sound")
+                Item("Amplifier", ToneSettings.ampLabel(s.tone.amp) ?: "Original sound")
                 Item("Channels", if (s.tone.mono) "Mono: left and right mixed equally" else "Stereo")
-                Item("Vocal clarity", if (s.tone.vocal) "On: +5 dB around 3 kHz, −2 dB around 250 Hz" else "Off")
+                Item("Vocal", if (s.tone.karaoke) "Karaoke: centre vocals removed (about 120 Hz–9 kHz)" else "Original sound")
                 Item("Status", s.fxInfo?.ifEmpty { null } ?: "No processing")
                 Item("In-app volume", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")
             }

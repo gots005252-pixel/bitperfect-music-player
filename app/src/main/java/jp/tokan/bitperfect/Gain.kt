@@ -25,7 +25,7 @@ object Gain {
     }
 
     /** buf[0, n) を from→to のゲインで書き換える（n はフレーム境界）。 */
-    fun apply(buf: ByteArray, n: Int, f: PcmFormat, from: Float, to: Float) {
+    fun apply(buf: ByteArray, n: Int, f: PcmFormat, from: Float, to: Float, q: Quantizer16? = null) {
         val bps = f.bytesPerSample
         val count = n / bps
         if (count == 0) return
@@ -33,9 +33,9 @@ object Gain {
         var g = from
         var p = 0
         when (f.encoding) {
-            AudioFormat.ENCODING_PCM_16BIT -> repeat(count) {
+            AudioFormat.ENCODING_PCM_16BIT -> repeat(count) { i ->
                 val s = (buf[p].toInt() and 0xFF) or (buf[p + 1].toInt() shl 8)
-                val v = (s * g + rnd() + rnd()).roundToInt().coerceIn(-32768, 32767)
+                val v = if (q != null) q.sample(i % f.channels, s * g.toDouble()) else (s * g + rnd() + rnd()).roundToInt().coerceIn(-32768, 32767)
                 buf[p] = v.toByte(); buf[p + 1] = (v shr 8).toByte()
                 p += 2; g += step
             }

@@ -91,6 +91,8 @@ class PcmPlayer(private val listener: Listener) {
             val fbuf = if (fx != null) FloatArray(frames * expected.channels) else null
             val obuf = if (fx != null) ByteArray(frames * outFormat.frameBytes) else buf
             var applied = gain
+            val quant = Quantizer16(outFormat.channels, outFormat.sampleRate)
+            val quantIn = Quantizer16(expected.channels, expected.sampleRate)
             var written = 0L // 書き込んだフレーム数（最後まで鳴り終えたかの確認用）
             // 音切れ（アンダーラン）の見張り：数秒ごとに OS の数を見て、増えていたら記録する
             var underruns = runCatching { t.underrunCount }.getOrDefault(0)
@@ -113,11 +115,11 @@ class PcmPlayer(private val listener: Listener) {
                         val count = PcmCodec.toFloat(buf, n, expected, fbuf)
                         if (!identity) fx.process(fbuf, count / expected.channels, target)
                         // 値を変えずに形式だけ広げる（16bit → 24bit など）ときはディザを入れない
-                        n = PcmCodec.fromFloat(fbuf, count, outFormat, obuf, dither = !(identity && PcmCodec.lossless(expected, outFormat)))
+                        n = PcmCodec.fromFloat(fbuf, count, outFormat, obuf, dither = !(identity && PcmCodec.lossless(expected, outFormat)), q = quant)
                     }
                 } else if (target != 1f || applied != 1f) {
                     // 0 dB を保っている間は一切加工しない（ビットパーフェクト）
-                    Gain.apply(buf, n, expected, applied, target)
+                    Gain.apply(buf, n, expected, applied, target, quantIn)
                 }
                 applied = target
                 val took = android.os.SystemClock.elapsedRealtime() - t0

@@ -472,10 +472,13 @@ object PcmCodec {
      * 16bit → float → 16bit / 24bit は元の値に正確に戻る（24bit への拡張は下位に 0 が並ぶだけ）。
      * dither = true のときだけ、16bit へ量子化するときに TPDF ディザを加える（音量・処理で値を変えたとき）。
      */
-    fun fromFloat(x: FloatArray, count: Int, f: PcmFormat, out: ByteArray, dither: Boolean = true): Int {
+    fun fromFloat(x: FloatArray, count: Int, f: PcmFormat, out: ByteArray, dither: Boolean = true, q: Quantizer16? = null): Int {
         var p = 0
         when (f.encoding) {
-            AudioFormat.ENCODING_PCM_16BIT -> for (i in 0 until count) {
+            AudioFormat.ENCODING_PCM_16BIT -> if (dither && q != null) {
+                // ノイズシェーピング付きディザ（無音ではディザを止める）
+                for (i in 0 until count) { val v = q.sample(i % f.channels, x[i] * 32768.0); out[p] = v.toByte(); out[p + 1] = (v shr 8).toByte(); p += 2 }
+            } else for (i in 0 until count) {
                 val v = (x[i] * 32768f + (if (dither) tpdf() else 0f)).roundToInt().coerceIn(-32768, 32767)
                 out[p] = v.toByte(); out[p + 1] = (v shr 8).toByte(); p += 2
             }
@@ -517,4 +520,37 @@ object PcmCodec {
         o[p] = v.toByte(); o[p + 1] = (v shr 8).toByte(); o[p + 2] = (v shr 16).toByte(); o[p + 3] = (v shr 24).toByte()
     }
 
+}
+
+/**
+ * 16bit への量子化（ディザ）。1 本の再生につき 1 つ作り、チャンネルごとに状態を持つ。
+ * 16bit しか受けない DAC で音量を下げる・音色をかけると、値を丸めるために ±1 LSB の TPDF ディザを足す。
+ * 平らなディザは全帯域に −96 dBFS ほどの「サー」を出し、感度の高いイヤホンで DAC の音量を最大にすると聞こえる。
+ *  1) ノイズシェーピング：丸めの誤差を 9 次の誤差帰還で耳の鈍い 15 kHz 以上へ追い出す
+ *     （Lipshitz・Vanderkooy・Wannamaker の E 特性フィルター。100 Hz〜6 kHz で −12〜−25 dB、その分 15 kHz 以上が上がる）。
+ *     44.1 / 48 kHz 用に作られた係数なので、それより高いサンプルレートでは平らな TPDF のまま（帯域が広く、可聴帯の雑音は元から少ない）
+ *  2) 無音ではディザを止める：入力が 50 ms 以上 0.5 LSB 未満（曲間・曲の頭と終わり）のときは、ちょうど 0 を出す
+ */
+class Quantizer16(private val ch: Int, sampleRate: Int) {
+    private val shape = sampleRate <= 50_000
+    private val h = doubleArrayOf(2.412, -3.370, 3.937, -4.174, 3.353, -2.205, 1.281, -0.569, 0.0847)
+    private val e = Array(ch) { DoubleArray(9) }
+    private val pos = IntArray(ch)
+    private val gateLen = (sampleRate * 0.05).toInt()
+    private val quiet = IntArray(ch)
+    private var seed = 0x2F6B3A91
+
+    private fun rnd(): Double { var x = seed; x = x xor (x shl 13); x = x xor (x ushr 17); x = x xor (x shl 5); seed = x; return (x ushr 8) / 16_777_216.0 }
+
+    /** v は LSB 単位（16bit の値）。戻り値は丸めた 16bit の値。 */
+    fun sample(c: Int, v: Double): Int {
+        if (v > -0.5 && v < 0.5) { if (quiet[c] < gateLen) quiet[c]++ } else quiet[c] = 0
+        val hist = e[c]
+        if (quiet[c] >= gateLen) { hist.fill(0.0); return 0 }
+        var u = v
+        if (shape) { var k = pos[c]; for (j in 0 until 9) { u -= h[j] * hist[k]; k = if (k == 8) 0 else k + 1 } }
+        val y = Math.round(u + rnd() - rnd()).toInt().coerceIn(-32768, 32767)
+        if (shape) { pos[c] = if (pos[c] == 0) 8 else pos[c] - 1; hist[pos[c]] = (y - u).coerceIn(-4.0, 4.0) }
+        return y
+    }
 }

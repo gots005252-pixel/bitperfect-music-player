@@ -59,6 +59,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -317,8 +318,11 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     var loading by remember(t.uri) { mutableStateOf(false) }
     var tried by remember(t.uri) { mutableStateOf(lyr != null) }
     var saved by remember(t.uri) { mutableStateOf(false) }
+    var aligning by remember(t.uri) { mutableStateOf(false) }
     LaunchedEffect(t.uri, tried) {
         if (!tried) { loading = true; lyr = LyricsStore.load(ctx, t, online = true); loading = false; tried = true }
+        // 時刻付きなら、曲の歌声に合わせる（曲全体を見るので数秒かかる。その間は元の時刻で表示）
+        lyr?.let { l -> if (l.synced && !l.aligned && !t.isRemote) { aligning = true; lyr = LyricsStore.align(ctx, t, l); aligning = false } }
     }
     val playing = s.playState == PlayState.PLAYING
     var pos by remember { mutableStateOf(s.positionMs) }
@@ -332,11 +336,19 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
         Row(verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.Text(
                 tr(when { loading -> "Looking for lyrics…"; l == null -> "No lyrics found"; l.fromTag -> "Lyrics from the song’s tags"; else -> "Lyrics from LRCLIB" }) +
-                    if (l != null && !l.synced) " · " + tr("not timed") else "",
+                    when {
+                        l == null -> ""
+                        !l.synced -> " · " + tr("not timed")
+                        aligning -> " · " + tr("matching to the vocals…")
+                        l.changed -> " · " + I18n.f("matched to the vocals ({0})", "%+.1f s".format(l.shiftMs / 1000.0) + if (l.moved > 0) ", " + I18n.f("{0} lines adjusted", l.moved) else "")
+                        l.aligned -> " · " + tr("timing already matches")
+                        else -> ""
+                    },
                 Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (l != null && !l.fromTag && !saved && actions.saveLyrics != null && TagEditor.editable(t))
-                TextButton(onClick = { actions.saveLyrics.invoke(t, l.text); saved = true; LyricsStore.remember(t, l.copy(fromTag = true, source = "Tag")) }) { Text("Save to tags") }
+            // ネットの歌詞、または歌声に合わせて時刻を直した歌詞は、タグに保存できる
+            if (l != null && (!l.fromTag || l.changed) && !aligning && !saved && actions.saveLyrics != null && TagEditor.editable(t))
+                TextButton(onClick = { actions.saveLyrics.invoke(t, l.text); saved = true; LyricsStore.remember(t, l.copy(fromTag = true, source = "Tag", changed = false)) }) { Text("Save to tags") }
             if (!loading && l == null) TextButton(onClick = { LyricsStore.forget(t); tried = false }) { Text("Retry") }
         }
         if (l == null) {
@@ -383,6 +395,10 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
 @Composable
 private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) {
     val status = t.parts().map { tr(it) }.ifEmpty { listOf(tr("Original sound")) }.joinToString(" · ")
+    // 畳むと見出しの 1 行だけになり、ジャケット・歌詞を大きく出せる。次回も残す
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
+    var open by remember { mutableStateOf(prefs.getBoolean("toneOpen", true)) }
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -396,8 +412,11 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
                 androidx.compose.material3.Text(status, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 InfoButton("Character", CHARACTER_INFO)
+                IconButton(onClick = { open = !open; prefs.edit().putBoolean("toneOpen", open).apply() }, Modifier.size(40.dp)) {
+                    Icon(Icons.Down, if (open) "Hide" else "Show", Modifier.size(22.dp).then(if (open) Modifier.graphicsLayer { rotationZ = 180f } else Modifier))
+                }
             }
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(end = 10.dp)) {
+            if (open) BoxWithConstraints(Modifier.fillMaxWidth().padding(end = 10.dp)) {
                 val labelW = 56.dp
                 val gap = 6.dp
                 // いちばんボタンの多い「音源」（5 個）が横幅に収まる大きさ

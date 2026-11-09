@@ -20,7 +20,14 @@ data class LyricLine(val timeMs: Long, val text: String, val words: List<Pair<Lo
 /**
  * 歌詞。text は保存する形（時刻付きなら LRC、無ければふつうの文）。fromTag = 曲のタグに入っていたもの。
  */
-data class Lyrics(val text: String, val lines: List<LyricLine>, val synced: Boolean, val fromTag: Boolean, val source: String)
+data class Lyrics(
+    val text: String, val lines: List<LyricLine>, val synced: Boolean, val fromTag: Boolean, val source: String,
+    val aligned: Boolean = false,      // 歌声に合わせる処理を済ませたか
+    val shiftMs: Long = 0,             // 全体のずれの補正量
+    val scale: Double = 1.0,           // 速さの補正
+    val moved: Int = 0,                // 行ごとに寄せた行の数
+    val changed: Boolean = false,      // 補正で時刻が変わったか（タグに保存し直す価値がある）
+)
 
 /**
  * LRC 形式（[mm:ss.xx]歌詞）の読み書き。1 行に時刻が複数あれば同じ歌詞を複数の時刻に置く。
@@ -339,4 +346,35 @@ object LyricsStore {
     }
 
     fun remember(t: Track, l: Lyrics) = synchronized(memo) { memo[t.uri.toString()] = l }
+
+    /**
+     * 時刻付きの歌詞を、曲の歌声に合わせる（LyricsAlign）。曲全体をデコードして歌い出しを探す（数秒かかる）。
+     * 端末内の曲だけ。合わせた結果は覚えておく。
+     */
+    suspend fun align(ctx: Context, t: Track, l: Lyrics): Lyrics = withContext(Dispatchers.Default) {
+        if (!l.synced || l.aligned || t.isRemote) return@withContext l
+        val r = runCatching {
+            PcmSources.open(ctx, t.uri).use { src ->
+                val fmt = src.output
+                val an = LyricsAlign.Analyzer(fmt.sampleRate, fmt.channels)
+                val buf = ByteArray(8192 * fmt.frameBytes)
+                val f = FloatArray(8192 * fmt.channels)
+                while (true) {
+                    val n = src.read(buf)
+                    if (n <= 0) break
+                    val count = PcmCodec.toFloat(buf, n, fmt, f)
+                    an.feed(f, count / fmt.channels)
+                }
+                LyricsAlign.align(l.lines, LyricsAlign.onsets(an.energy, an.hopMs), an.hopMs)
+            }
+        }.onFailure { DiagLog.add("lyrics", "align failed: ${it.message}") }.getOrNull()
+        val out = if (r == null) l.copy(aligned = true) else {
+            val changed = r.confident || r.moved > 0
+            DiagLog.add("lyrics", "aligned ${t.displayTitle}: shift ${r.offsetMs} ms, speed ${"%.3f".format(r.scale)}, confident=${r.confident}, lines moved ${r.moved}")
+            l.copy(lines = r.lines, text = if (changed) LyricsAlign.toLrc(r.lines) else l.text, aligned = true,
+                shiftMs = r.offsetMs, scale = r.scale, moved = r.moved, changed = changed)
+        }
+        remember(t, out)
+        out
+    }
 }

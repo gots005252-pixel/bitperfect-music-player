@@ -48,6 +48,9 @@ data class ToneSettings(
  *
  * 値は実機の仕様・測定値のうち「普及機の、はっきり分かる側」に合わせ、数値モデルで確かめてある（各定数のコメント）。
  * デジタルとの対応：テープの MOL（3 次高調波 3%）＝ −6 dBFS、レコードの +12 dB 溝 ＝ −2 dBFS、真空管アンプの定格出力 ＝ 0 dBFS。
+ *
+ * 個体差（vary）：実物は 1 本ごと・1 枚ごと・1 台ごとに状態が違うので、曲ごとに決まった乱数で値を範囲内でばらつかせる
+ * （同じ曲は毎回同じ「テープ・盤・アンプ」になり、シークしても変わらない）。範囲は各定数のコメント。
  */
 class ToneShaper(private val fs: Int, private val ch: Int) {
     private val monoMix = MonoMixer(fs.toDouble())
@@ -73,14 +76,24 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     // ---------------- カセット（ベルト駆動の普及型ウォークマン＋ノーマル（Type I）テープ、ノイズリダクションなし）
     // 周波数特性：−3 dB が 約 30 Hz と 約 11 kHz、14 kHz で 約 −6 dB。ヘッドバンプ 70 Hz で +2 dB
     private val casHp = Array(ch) { Biquad().apply { highPass(30.0, fsd, 0.707) } }
-    private val casBump = Array(ch) { Biquad().apply { peaking(70.0, fsd, 2.0, 1.0) } }
+    private val casBump = Array(ch) { Biquad() }   // vary：60〜80 Hz、+1.5〜+3 dB
     private val casErase = Array(ch) { Biquad().apply { highShelf(f(6000.0), fsd, -2.0) } }
     private val casLp = Array(ch) { Biquad().apply { lowPass(f(13_500.0), fsd, 0.707) } }
     // 録音の高域強調＝再生の時定数 120 µs（1326 Hz）の逆。高域ほど先に飽和する（10 kHz は 約 15 dB 早い）
     private val casEmph = Array(ch) { Biquad().apply { shelf1(1326.0, f(17_000.0), fsd) } }
     private val casDeemph = Array(ch) { Biquad().apply { shelf1(f(17_000.0), 1326.0, fsd) } }
-    private val casDrive = 1.38                               // 315 Hz・−6 dBFS で 3 次高調波 3%（MOL の定義）
-    private val hissAmp = 6.53e-3 * noiseScale                // ヒス：A 特性で 約 −60 dBFS（MOL 基準 S/N 54 dB(A)）
+    private var casDrive = 1.38      // 315 Hz・−6 dBFS で 3 次高調波 3%（MOL の定義）。vary：録音レベル 0〜+4 dB 高め（家庭での録音・ダビング）
+    private var hissAmp = 6.53e-3 * noiseScale  // 6.53e-3 で A 特性 −60 dBFS。vary：−58〜−52 dBFS(A)（Type I・NR なし S/N 46〜52 dB、ダビングで +3 dB）
+    // アジマス（ヘッドの傾き）のずれ：トラック幅 w の上下で読み取りの時刻が w·tanθ / v ずれ、その幅で平均される（高域が sinc 状に落ちる）。
+    // w = 0.61 mm、v = 47.6 mm/s。vary：θ = 8〜14 分（別の機械で録ったテープでよくある量）→ 30〜52 µs。ほかの損失と合わせ −3 dB が 約 8〜6.5 kHz。
+    // テープの走行で傾きが揺れる（±15%、0.3〜1.5 Hz）ので、高域がゆらゆら変わる
+    private val azLen = Integer.highestOneBit((fs * 0.0002).toInt().coerceAtLeast(8)) * 2
+    private val azRing = Array(ch) { DoubleArray(azLen) }
+    private var azPos = 0; private var azTau = 0.0; private var azHz = 0.8; private var azPh = 0.0
+    // ドロップアウト（磁性体の欠け・テープの浮き）：vary で毎分 1〜6 回、深さ 1.5〜6 dB（高域は全量、低域は半分）、30〜200 ms
+    private var dropRate = 0.0; private var dropRemain = 0; private var dropDepth = 1.0; private var dropG = 1.0
+    private val dropSplit = Array(ch) { Biquad().apply { lowPass(f(2000.0), fsd, 0.707) } }
+    private val dropSmooth = exp(-1.0 / (0.005 * fs))
 
     // ---------------- レコード（普及型プレーヤー＋ MM カートリッジ、聴き込んだ盤）
     private val sideHp = Biquad().apply { highPass(150.0, fsd, 0.707) }        // 150 Hz 以下はモノラル（カッティングの慣例）
@@ -88,52 +101,101 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     private val sideGain = 0.853
     private val vinDcM = Biquad().apply { highPass(8.0, fsd, 0.707) }
     private val vinDcS = Biquad().apply { highPass(8.0, fsd, 0.707) }
-    private val h2Lateral = 0.025   // 2 次ひずみ：横振動（左右同相）は +12 dB の溝で 約 1%
-    private val h2Vertical = 0.076  // 縦振動（左右逆相）は 約 3%（縦方向はひずみやすい）
+    // 2 次ひずみ：外周で横振動（左右同相）は +12 dB の溝で 約 1.6%、縦振動（左右逆相）は 約 4%（縦方向はひずみやすい）。
+    // 内周ほど溝の速さが落ちてひずむ（外周 146 mm と内周 60 mm で速さ 2.4 倍）→ vary：曲の盤上の位置 inner = 1〜2.4 倍
+    private val h2LateralBase = 0.04; private val h2VerticalBase = 0.10
+    private var inner = 1.0
+    // トレーシングひずみ：針先が細かい溝を追い切れず、3 kHz 以上（サ行・シンバル）が濁る。内周ほど強い（2 次 約 1.5%×inner、−12 dBFS の高域）
+    private val traceHp = Array(2) { Biquad().apply { highPass(f(3000.0), fsd, 0.707) } }
+    private val traceK = 0.12
+    // 個体差：フォノイコライザーの RIAA 偏差 ±1 dB（200 Hz 以下）
+    private val vinRiaa = Array(ch) { Biquad() }
     private val vinHp = Array(ch) { Biquad().apply { highPass(20.0, fsd, 0.707) } }              // サブソニック
-    private val vinInner = Array(ch) { Biquad().apply { highShelf(f(10_000.0), fsd, -2.0) } }   // 内周の高域損失
+    private val vinInner = Array(ch) { Biquad() }   // 内周の高域損失：10 kHz 以上 −1.5 dB × inner
     private val vinTip = Array(ch) { Biquad().apply { peaking(f(16_000.0), fsd, 2.5, 1.5) } }   // 針先の質量による高域の山
     private val surfaceA = exp(-2 * PI * 2500.0 / fs)
-    private val surfaceAmp = 3.26e-3 * noiseScale                                                 // 盤面ノイズ 約 −62 dBFS
+    private var surfaceAmp = 3.26e-3 * noiseScale   // 3.26e-3 で盤面ノイズ −62 dBFS。vary：盤の傷み具合で −64〜−54 dBFS
+    private var crackRate = 6.0; private var crackLo = -50.0; private var popRate = 0.3; private var popDb = -24.0
     private val surfaceLp = DoubleArray(ch)
     private val crackle = Array(ch) { Biquad().apply { bandPass(f(2500.0), fsd, 1.0) } }
     private var clickEnv = 0.0; private var clickAmp = 0.0; private var clickPan = 0.5
     private val clickDecay = exp(-1.0 / (0.00025 * fs))
 
     // ---------------- 真空管（シングル三極管アンプ、出力インピーダンス 約 2.5 Ω で一般的なスピーカーを鳴らしたとき）
-    private val tubeK = 1.25; private val tubeB = 0.27        // 2 次高調波：−12 dBFS で 約 5%、−6 dBFS で 約 9%
-    private val tubeTb = tanh(tubeK * tubeB)
+    // 2 次高調波（ドライブ段＋出力段）：−20 dBFS で 約 3%、−12 で 約 7%、−6 で 約 13%、0 dBFS で 約 19%（3 次 4%）。
+    // Stereophile の SE300B 測定で定格付近 H2 約 20% に合わせ、レベルに比例して下がる形。vary：真空管の個体差で ±15〜20%
+    private val tubeK = 1.15; private var tubeB = 0.48
+    private var tubeTb = tanh(tubeK * tubeB)
+    // 電源の電圧降下（整流管とチョーク）：大きな音が続くと最大 約 1 dB 音が詰まる（20 ms で効き 300 ms で戻る）。vary ±30%
+    private var sagK = 0.345; private var sagEnv = 0.0
+    private val sagAtt = exp(-1.0 / (0.020 * fs)); private val sagRel = exp(-1.0 / (0.300 * fs))
+    // 出力トランスの鉄心の飽和：低音（70 Hz 以下）ほどひずむ。30 Hz・−6 dBFS で 3 次 約 2.5〜5%。vary 1.3〜1.8
+    private val tubeLow = Array(ch) { Biquad().apply { lowPass(70.0, fsd, 0.707) } }
+    private var coreK = 1.5
     private val tubeHp = Array(ch) { Biquad().apply { highPass(25.0, fsd, 0.707) } }            // 出力トランスの低域
-    private val tubeBump = Array(ch) { Biquad().apply { peaking(55.0, fsd, 2.2, 1.4) } }       // スピーカーの共振で持ち上がる低域
+    private val tubeBump = Array(ch) { Biquad() }   // スピーカーの共振で持ち上がる低域：55 Hz +2.2 dB。vary：+1.5〜+3 dB
     private val tubeHs = Array(ch) { Biquad().apply { highShelf(f(6000.0), fsd, 1.7) } }       // ボイスコイルのインピーダンス上昇
     private val tubeLp = Array(ch) { Biquad().apply { lowPass(f(20_000.0), fsd, 0.6) } }        // 出力トランスの高域
     private val tubeDc = Array(ch) { Biquad().apply { highPass(8.0, fsd, 0.707) } }
 
     private var seed = 0x13579BDF
     private val frame = DoubleArray(ch)
+    private var casWfV = 1.0; private var vinEccV = 1.0
+
+    /** 曲ごとの個体差を決める（key が同じなら同じ値）。 */
+    fun vary(key: Long) {
+        var h = key * -0x61c8864680b583ebL + 0x2545F4914F6CDD1DL
+        fun u(): Double { h = h xor (h ushr 33); h *= -0x4b47d5a1b5f5a6e3L; h = h xor (h ushr 29); return (h ushr 11) / 9.007199254740992E15 }
+        fun r(a: Double, b: Double) = a + (b - a) * u()
+        // カセット
+        casBump.forEach { it.peaking(r(60.0, 80.0), fsd, r(1.5, 3.0), 1.0) }
+        casDrive = 1.38 * 10.0.pow(r(0.0, 4.0) / 20)
+        hissAmp = 6.53e-3 * noiseScale * 10.0.pow((60 + r(-58.0, -52.0)) / 20)
+        val theta = r(8.0, 14.0) / 60 * PI / 180
+        azTau = 0.61e-3 * tan(theta) / 47.6e-3 * fs
+        dropRate = r(1.0, 6.0) / 60
+        val casWf = r(1.4, 2.2) // 0.2% × → 0.28〜0.44% WRMS（普及型ポータブル・カーステレオの仕様 0.3〜0.5%）
+        // レコード
+        inner = r(1.0, 2.4)
+        vinInner.forEach { it.highShelf(f(10_000.0), fsd, -1.5 * inner) }
+        val riaa = r(-1.0, 1.0); vinRiaa.forEach { it.lowShelf(200.0, fsd, riaa) }
+        val wear = u()  // 0＝きれいな盤 〜 1＝傷んだ盤
+        surfaceAmp = 3.26e-3 * noiseScale * 10.0.pow((62 + (-64 + 10 * wear)) / 20)
+        crackRate = 3 + 17 * wear; crackLo = -52 + 6 * wear; popRate = 0.1 + 0.7 * wear; popDb = r(-30.0, -18.0)
+        val vinEcc = r(0.5, 1.33) // 偏心 ±0.15〜0.4%（中心穴のずれ）
+        // 真空管
+        tubeB = 0.48 * r(0.85, 1.2); tubeTb = tanh(tubeK * tubeB)
+        sagK = 0.345 * r(0.7, 1.3)
+        coreK = r(1.3, 1.8)
+        tubeBump.forEach { it.peaking(55.0, fsd, r(1.5, 3.0), 1.4) }
+        casWfV = casWf; vinEccV = vinEcc
+        applyWobble()
+    }
+    private fun applyWobble() {
+        when (cur?.character) {
+            // 基準：ワウ ±0.35%（0.7 Hz）、フラッター ±0.30%（6.5 Hz）→ 0.2% WRMS。これを個体差で 1.4〜2.2 倍
+            ToneSettings.CASSETTE -> { hz1 = 0.7; dev1 = 0.0035 * casWfV; hz2 = 6.5; dev2 = 0.0030 * casWfV }
+            // 偏心 ±0.3%（33⅓ 回転＝0.556 Hz）× 0.5〜1.33、ベルトのフラッター ±0.08%（9 Hz）
+            ToneSettings.VINYL -> { hz1 = 0.556; dev1 = 0.003 * vinEccV; hz2 = 9.0; dev2 = 0.0008 }
+            else -> { dev1 = 0.0; dev2 = 0.0 }
+        }
+        rate1 = hz1
+    }
 
     /** 設定を当てる（音色が変わったときは内部状態を消して切り替える）。 */
     fun configure(t: ToneSettings) {
         if (t == cur) return
         val changed = t.character != cur?.character
         cur = t
-        when (t.character) {
-            // ワウ ±0.35%（0.7 Hz、キャプスタン・ピンチローラー）、フラッター ±0.30%（6.5 Hz）
-            // → 聴感補正した実効値 約 0.2% WRMS（ベルト駆動のウォークマンの実測 0.15〜0.23%）
-            ToneSettings.CASSETTE -> { hz1 = 0.7; dev1 = 0.0035; hz2 = 6.5; dev2 = 0.0030 }
-            // 偏心 ±0.3%（33⅓ 回転＝0.556 Hz）、ベルトのフラッター ±0.08%（9 Hz）→ 普及機の仕様「0.25% 未満（JIS 加重）」の範囲
-            ToneSettings.VINYL -> { hz1 = 0.556; dev1 = 0.003; hz2 = 9.0; dev2 = 0.0008 }
-            else -> { dev1 = 0.0; dev2 = 0.0 }
-        }
-        rate1 = hz1
-        if (changed) reset()
+        if (changed) { applyWobble(); reset() }
     }
 
     fun reset() {
         listOf(presence, mud, casHp, casBump, casErase, casLp, casEmph, casDeemph, vinHp, vinInner, vinTip, crackle,
-            tubeHp, tubeBump, tubeHs, tubeLp, tubeDc).forEach { a -> a.forEach(Biquad::reset) }
+            tubeHp, tubeBump, tubeHs, tubeLp, tubeDc, dropSplit, vinRiaa, traceHp, tubeLow).forEach { a -> a.forEach(Biquad::reset) }
         sideHp.reset(); sideHs.reset(); vinDcM.reset(); vinDcS.reset()
         ring.forEach { it.fill(0.0) }; surfaceLp.fill(0.0); clickEnv = 0.0; monoMix.reset()
+        azRing.forEach { it.fill(0.0) }; dropRemain = 0; dropG = 1.0; sagEnv = 0.0
     }
 
     /** 1 フレーム（全チャンネル）をその場で処理する。 */
@@ -175,15 +237,36 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     }
 
     private fun cassette(x: DoubleArray, noise: Boolean) {
+        // アジマスの揺れ：ゆっくりした乱れ（0.3〜1.5 Hz 程度）で ±15%
+        azHz = (azHz + rnd() * 2e-4).coerceIn(0.3, 1.5)
+        azPh += 2 * PI * azHz / fs; if (azPh > 2 * PI) azPh -= 2 * PI
+        val azWander = sin(azPh)
+        val len = (azTau * (1 + 0.15 * azWander)).coerceIn(1.0, azLen - 2.0)
+        val n = len.toInt(); val frac = len - n
+        // ドロップアウト
+        if (dropRemain > 0) dropRemain-- else if ((rnd() + 1) * 0.5 < dropRate / fs) {
+            dropRemain = (fs * (0.03 + 0.17 * (rnd() + 1) * 0.5)).toInt(); dropDepth = 10.0.pow(-(1.5 + 4.5 * (rnd() + 1) * 0.5) / 20)
+        }
+        val dTarget = if (dropRemain > 0) dropDepth else 1.0
+        dropG = dTarget + (dropG - dTarget) * dropSmooth
+        val dLow = sqrt(dropG)
         for (c in 0 until ch) {
-            var y = casBump[c].process(casHp[c].process(x[c]))
+            // アジマス：直近 len サンプル分の平均（端数は直線で）
+            val r = azRing[c]; r[azPos] = x[c]
+            var acc = 0.0
+            for (k in 0 until n) acc += r[(azPos - k) and (azLen - 1)]
+            acc += frac * r[(azPos - n) and (azLen - 1)]
+            var y = casBump[c].process(casHp[c].process(acc / len))
             // 磁気飽和：録音の高域強調 → 飽和 →（テープ上でヒスが乗る）→ 再生の 120 µs 補正
             y = casEmph[c].process(y)
             y = tanh(casDrive * y) / casDrive
             if (noise) y += rnd() * hissAmp
             y = casDeemph[c].process(y)
-            x[c] = casLp[c].process(casErase[c].process(y))
+            y = casLp[c].process(casErase[c].process(y))
+            if (dropG < 0.9999) { val lo = dropSplit[c].process(y); y = lo * dLow + (y - lo) * dropG } else dropSplit[c].process(y)
+            x[c] = y
         }
+        azPos = (azPos + 1) and (azLen - 1)
     }
 
     private fun vinyl(x: DoubleArray, noise: Boolean) {
@@ -191,23 +274,25 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
             // 左右を和（横振動）と差（縦振動）に分け、縦の方を強くひずませる。差は 150 Hz 以下を消し（モノラル）、分離を狭める
             var m = (x[0] + x[1]) * 0.5
             var s = (x[0] - x[1]) * 0.5
-            m = vinDcM.process(m + h2Lateral * m * m)
-            s = vinDcS.process(s + h2Vertical * s * s)
+            val hf = traceHp[0].process(m)
+            m = vinDcM.process(m + h2LateralBase * inner * m * m + traceK * inner * hf * hf)
+            s = vinDcS.process(s + h2VerticalBase * inner * s * s)
             s = sideHs.process(sideHp.process(s)) * sideGain
             x[0] = m + s; x[1] = m - s
         } else if (ch == 1) {
-            x[0] = vinDcM.process(x[0] + h2Lateral * x[0] * x[0])
+            val hf = traceHp[0].process(x[0])
+            x[0] = vinDcM.process(x[0] + h2LateralBase * inner * x[0] * x[0] + traceK * inner * hf * hf)
         }
-        // 針音：平均で毎秒 6 回の小さな音（−50〜−30 dBFS）と、まれな大きめの音（毎秒 0.3 回、−24 dBFS）。左右どちらかに寄る
+        // 針音：小さな音（毎秒 3〜20 回、−52〜−28 dBFS）と、まれな大きめの音（毎秒 0.1〜0.8 回、−34〜−14 dBFS）。盤の傷み具合で増える。左右どちらかに寄る
         if (noise) {
             val u = (rnd() + 1) * 0.5
-            if (u < 6.0 / fs) { clickAmp = 10.0.pow((-50 + 20 * (rnd() + 1) * 0.5) / 20) * (if (rnd() > 0) 1 else -1); clickEnv = 1.0; clickPan = (rnd() + 1) * 0.5 }
-            else if (u > 1 - 0.3 / fs) { clickAmp = 10.0.pow(-24 / 20.0) * (if (rnd() > 0) 1 else -1); clickEnv = 1.0; clickPan = (rnd() + 1) * 0.5 }
+            if (u < crackRate / fs) { clickAmp = 10.0.pow((crackLo + 18 * (rnd() + 1) * 0.5) / 20) * (if (rnd() > 0) 1 else -1); clickEnv = 1.0; clickPan = (rnd() + 1) * 0.5 }
+            else if (u > 1 - popRate / fs) { clickAmp = 10.0.pow((popDb + 4 * rnd()) / 20) * (if (rnd() > 0) 1 else -1); clickEnv = 1.0; clickPan = (rnd() + 1) * 0.5 }
         }
         val click = clickAmp * clickEnv
         clickEnv *= clickDecay
         for (c in 0 until ch) {
-            var y = vinTip[c].process(vinInner[c].process(vinHp[c].process(x[c])))
+            var y = vinTip[c].process(vinInner[c].process(vinRiaa[c].process(vinHp[c].process(x[c]))))
             if (noise) {
                 surfaceLp[c] = rnd() * surfaceAmp * (1 - surfaceA) + surfaceA * surfaceLp[c]
                 val w = if (ch >= 2 && c < 2) (if (c == 0) 1 - clickPan else clickPan) * 2 else 1.0
@@ -218,14 +303,24 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     }
 
     private fun tube(x: DoubleArray) {
+        var pk = 0.0
+        for (c in 0 until ch) { val a = if (x[c] < 0) -x[c] else x[c]; if (a > pk) pk = a }
+        val p2 = pk * pk * 0.5 // 正弦波の平均パワー相当
+        sagEnv = p2 + (sagEnv - p2) * (if (p2 > sagEnv) sagAtt else sagRel)
+        val sag = 1 / (1 + sagK * sqrt(sagEnv))
         for (c in 0 until ch) {
             // 非対称の飽和（小さな音では傾き 1、2 次高調波が主）
-            var y = x[c]
+            var y = x[c] * sag
+            // 出力トランスの低域の飽和（対称＝3 次）
+            val lo = tubeLow[c].process(y)
+            y += tanh(coreK * lo) / coreK - lo
             y = (tanh(tubeK * (y + tubeB)) - tubeTb) / (tubeK * (1 - tubeTb * tubeTb))
             y = tubeDc[c].process(y)
             x[c] = tubeLp[c].process(tubeHs[c].process(tubeBump[c].process(tubeHp[c].process(y))))
         }
     }
+
+    init { vary(0L) }
 
     // ---------------- アンプへ送るとき（LocalServer）用：float の塊をその場で処理し、0 dBFS を超えないように抑える
     private var limEnv = 1.0
@@ -247,6 +342,9 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         }
     }
 }
+
+/** 音色の個体差を決める曲ごとの鍵（スマホで再生してもアンプへ送っても同じ値になる）。 */
+fun toneKey(uri: android.net.Uri): Long = uri.toString().fold(1125899906842597L) { h, c -> 31 * h + c.code }
 
 /** 1 次のシェルフ（零点 zeroHz・極 poleHz、直流で 0 dB）。テープの 120 µs のような時定数の補正に使う。 */
 fun Biquad.shelf1(zeroHz: Double, poleHz: Double, fs: Double) {

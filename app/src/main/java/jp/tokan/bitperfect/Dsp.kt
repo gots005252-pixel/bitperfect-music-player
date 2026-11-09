@@ -108,6 +108,8 @@ class Enhancer(
     /** 音色・イコライザー（再生中もそのまま切り替わる）。 */
     @Volatile var tone = ToneSettings()
     private val shaper = ToneShaper(fs, ch)
+    /** 音色の個体差を曲ごとに決める（同じ曲なら同じ値）。 */
+    fun toneVary(key: Long) = shaper.vary(key)
 
     /** 曲全体で測った補正量に固定する（以後、音量は連続追従しない。帯域だけ追従）。 */
     @Volatile private var fixedGainDb: Double? = null

@@ -627,6 +627,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 fx.crossfeed = st.crossfeed
                 fx.loudComp = st.loudComp
                 fx.tone = st.tone
+                fx.toneVary(toneKey(track.uri))
                 // ポッドキャストは曲全体の解析をしない（もう一度まるごと通信することになるため）。連続可変で整える
                 val whole = st.normalize && st.wholeTrack && !track.podcast && !track.live
                 val cached = if (whole) Loudness.cached(ctx, track.uri, dur) else null

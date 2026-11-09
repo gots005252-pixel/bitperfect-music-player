@@ -283,7 +283,7 @@ object LocalServer {
             val f = src.output
             // 音色をかけるときは 24bit で送る（加工した値を 16bit に丸めない）
             val bits = if (f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT && !e.tone) 16 else 24
-            val shaper = if (e.tone) ToneShaper(f.sampleRate, f.channels) else null
+            val shaper = if (e.tone) ToneShaper(f.sampleRate, f.channels).apply { vary(toneKey(e.uri)) } else null
             val frameOut = bits / 8 * f.channels
             val frames = (e.durationMs - e.startMs).coerceAtLeast(1000) * f.sampleRate / 1000
             val dataLen = (frames * frameOut).coerceAtMost(0xFFFFFFFFL - 36)

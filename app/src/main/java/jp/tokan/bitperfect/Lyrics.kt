@@ -433,17 +433,6 @@ object LyricsStore {
 
     fun remember(t: Track, l: Lyrics) = synchronized(memo) { memo[t.uri.toString()] = l }
 
-    /** 歌声を聞き取って合わせる（LyricsAsr）。時刻の無い歌詞もここで時刻付きになる。 */
-    suspend fun alignByListening(ctx: Context, t: Track, l: Lyrics, progress: (Float) -> Unit): Pair<Lyrics?, String> {
-        val base = l.original ?: l
-        val r = LyricsAsr.align(ctx, t, base, progress)
-        val lines = r.lines ?: return null to r.message
-        val out = base.copy(lines = lines, text = LyricsAlign.toLrc(lines), synced = true, aligned = true, changed = true,
-            shiftMs = 0, moved = 0, original = base, byListening = r.matched)
-        remember(t, out)
-        return out to r.message
-    }
-
     /** 手で合わせたずれ（ミリ秒。歌詞の時刻に足す）。アプリが動いている間だけ覚える（ずっと残すなら「タグに保存」）。 */
     private val adjust = HashMap<String, Long>()
     fun adjustOf(t: Track): Long = synchronized(adjust) { adjust[t.uri.toString()] ?: 0L }

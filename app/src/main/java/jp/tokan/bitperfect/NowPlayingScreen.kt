@@ -120,6 +120,12 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     var showLyrics by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val t = s.current
     val lyricsOk = t != null && !t.live && !t.podcast
+    // 歌詞を出している間は画面を消さない（離れると元に戻す）
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(showLyrics && lyricsOk) {
+        view.keepScreenOn = showLyrics && lyricsOk
+        onDispose { view.keepScreenOn = false }
+    }
 
     // 縦にスクロールさせない：ジャケット画像は、ほかの部品を置いて残った高さに収まる大きさまで縮める。
     // 画面の高さがどうしても足りないとき（横向きなど）だけスクロールにする
@@ -151,21 +157,26 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             AlbumArt(t?.albumId ?: 0, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true), 20.dp, bitmap = art)
         } else AlbumArt(t?.albumId ?: 0, Modifier.padding(horizontal = 28.dp, vertical = 8.dp).fillMaxWidth().aspectRatio(1f), 20.dp, bitmap = art)
 
-        Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)) {
-            Text(t?.displayTitle ?: "Nothing playing", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // 曲名・アーティスト・アルバムは 1 行ずつ（長ければ「…」）。歌詞の場所を広く取るため
+        Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 6.dp)) {
+            Text(t?.displayTitle ?: "Nothing playing", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (t != null) {
                 // ネットラジオ：いま流れている曲名（放送局が送ってくる場合）
-                if (t.live) Radio.nowTitle.value?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                Text(t.displayArtist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onArtist(t.groupArtist) })
+                if (t.live) Radio.nowTitle.value?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                Text(t.displayArtist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onArtist(t.groupArtist) })
+                t.album?.takeIf { it.isNotBlank() && !t.live && !t.podcast }?.let { al ->
+                    Text(al, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(enabled = !t.isRemote) { onAlbum(t) })
+                }
             }
         }
         SeekBar(s, vm::seekTo)
 
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 0.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             ToggleIcon(Icons.Shuffle, "Shuffle", s.shuffle, vm::toggleShuffle)
             IconButton(onClick = vm::previous, enabled = t != null, modifier = Modifier.size(56.dp)) { Icon(Icons.Prev, "Previous", Modifier.size(36.dp)) }
-            FilledIconButton(onClick = vm::togglePlay, enabled = t != null, modifier = Modifier.size(76.dp)) {
-                Icon(if (s.playState == PlayState.PLAYING) Icons.Pause else Icons.Play, "Play/Pause", Modifier.size(40.dp))
+            FilledIconButton(onClick = vm::togglePlay, enabled = t != null, modifier = Modifier.size(56.dp)) {
+                Icon(if (s.playState == PlayState.PLAYING) Icons.Pause else Icons.Play, "Play/Pause", Modifier.size(32.dp))
             }
             IconButton(onClick = vm::next, enabled = s.index < s.queue.lastIndex || s.repeat == Repeat.ALL, modifier = Modifier.size(56.dp)) { Icon(Icons.Next, "Next", Modifier.size(36.dp)) }
             ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "Repeat", s.repeat != Repeat.OFF, vm::cycleRepeat)
@@ -308,12 +319,11 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
 }
 
 /**
- * 歌詞（再生画面のジャケットの場所）。曲のタグにあればそれを、無ければ LRCLIB で探す。見つからないときや違うときは、
- * 利用者が歌詞の文を渡せる：コピーした文の貼り付け、Genius で探す（ブラウザで開き、歌詞をコピーして戻る）、歌詞カードの写真。
- * 端末内の曲なら、歌詞は曲の歌声に合わせる（時刻の無い歌詞もここで時刻付きになる。LyricsStore.align）。
- * 時刻付きなら、歌っている行を大きく・主色で示し、自動で送る。単語ごとの時刻（拡張 LRC）があれば単語ごとに色が変わる。
- * 行をタップするとその時刻へ移る。行の長押しは「いまこの行」：その行を固定してほかの行を合わせ直す（端末内の曲）。
- * 音から決めきれなかった行（信頼度が低い行）は薄く出す。位置は 250 ms ごとに届くので、その間を時計で補う。
+ * 歌詞（再生画面のジャケットの場所）。版 144〜：操作ボタンは置かず、歌詞だけを広く出す。時刻合わせは自動
+ * （LyricsStore.align：時刻付きの歌詞はそのまま、時刻の無い歌詞は歌声から推定）。右上の小さな「⋮」に、
+ * 歌詞の入手（貼り付け・Genius・写真）とタグへの保存・自動補正を外す、だけをまとめる。
+ * 行をタップするとその時刻へ移る。行の長押しは「いまこの行」として固定し、ほかの行も合わせ直す（隠れた補助）。
+ * 横にはみ出す行は文字を小さくして収める。位置は 250 ms ごとに届くので、その間を時計で補う（出力の遅れも差し引く）。
  */
 @Composable
 private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackActions, modifier: Modifier) {
@@ -326,15 +336,14 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     var saved by remember(t.uri) { mutableStateOf(false) }
     var aligning by remember(t.uri) { mutableStateOf(false) }
     var note by remember(t.uri) { mutableStateOf<String?>(null) }
-    // 手で合わせたずれ（歌詞の時刻に足す）。ボタンで 0.5 秒ずつ。ネットの曲では行の長押しもこれ
+    // 手で合わせたずれ（ネットの曲で行を長押ししたときだけ使う）
     var adj by remember(t.uri) { mutableStateOf(LyricsStore.adjustOf(t)) }
     fun setAdj(v: Long) { adj = v; LyricsStore.setAdjust(t, v); saved = false }
     LaunchedEffect(t.uri, tried) {
         if (!tried) { loading = true; lyr = LyricsStore.load(ctx, t, online = true); loading = false; tried = true }
-        // 曲の歌声に合わせる（曲全体を見るので数秒かかる。その間は元の時刻で表示）
         lyr?.let { l -> if (!l.aligned && !t.isRemote) { aligning = true; lyr = LyricsStore.align(ctx, t, l); aligning = false } }
     }
-    // 利用者が渡した歌詞の文を使う
+    LaunchedEffect(note) { if (note != null) { kotlinx.coroutines.delay(6000); note = null } }
     fun useText(text: String?, source: String) {
         if (text.isNullOrBlank()) { note = tr(if (source == "Pasted") "Copy the lyrics first, then tap Paste" else "No text was found in the photo"); return }
         scope.launch {
@@ -355,39 +364,9 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
             useText(text, "Photo")
         }
     }
-    // 「音から自動で合わせる（試験的）」：時刻付きの歌詞を音だけで合わせ直す（元に戻せる）
-    fun autoMatch() {
-        val cur = lyr ?: return
-        scope.launch {
-            aligning = true
-            val nl = LyricsStore.autoAlign(ctx, t, cur)
-            aligning = false
-            lyr = nl; saved = false; setAdj(0)
-            note = tr(if (nl.changed && nl !== cur) "Timing changed — if it got worse, use Undo auto-correction" else "The vocals gave no clear better timing; kept as it was")
-        }
-    }
-    val sources: @Composable (Boolean) -> Unit = { inMenu ->
-        val paste = { useText(LyricsInput.clipboard(ctx), "Pasted") }
-        val genius = { scope.launch { LyricsInput.openGenius(ctx, t) }; note = tr("Copy the lyrics on the page, come back here and tap Paste"); Unit }
-        val fromPhoto = { photo.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-        if (inMenu) {
-            var open by remember { mutableStateOf(false) }
-            Box {
-                IconButton(onClick = { open = true }, Modifier.size(36.dp)) { Icon(Icons.More, "Lyrics sources", Modifier.size(20.dp), tint = c.onSurfaceVariant) }
-                DropdownMenu(open, onDismissRequest = { open = false }) {
-                    DropdownMenuItem(text = { Text("Paste lyrics") }, onClick = { open = false; paste() })
-                    DropdownMenuItem(text = { Text("Search on Genius") }, onClick = { open = false; genius() })
-                    DropdownMenuItem(text = { Text("Read lyrics from a photo") }, onClick = { open = false; fromPhoto() })
-                    if (lyr?.synced == true && lyr?.estimated == false && !t.isRemote)
-                        DropdownMenuItem(text = { Text("Match to the vocals automatically (experimental)") }, onClick = { open = false; autoMatch() })
-                }
-            }
-        } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            TextButton(onClick = paste) { Text("Paste lyrics") }
-            TextButton(onClick = genius) { Text("Search on Genius") }
-            TextButton(onClick = fromPhoto) { Text("Read lyrics from a photo") }
-        }
-    }
+    val paste = { useText(LyricsInput.clipboard(ctx), "Pasted") }
+    val genius = { scope.launch { LyricsInput.openGenius(ctx, t) }; note = tr("Copy the lyrics on the page, come back here and tap Paste"); Unit }
+    val fromPhoto = { photo.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
     val playing = s.playState == PlayState.PLAYING
     var pos by remember { mutableStateOf(s.positionMs) }
     LaunchedEffect(s.positionMs, playing) {
@@ -397,122 +376,47 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
         while (playing) { kotlinx.coroutines.delay(40); pos = base + (android.os.SystemClock.elapsedRealtime() - t0) }
     }
     val l = lyr
-    Column(modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            androidx.compose.material3.Text(
-                tr(when {
-                    loading -> "Looking for lyrics…"; l == null -> "No lyrics found"; l.fromTag -> "Lyrics from the song’s tags"
-                    l.source == "Pasted" -> "Pasted lyrics"; l.source == "Photo" -> "Lyrics from a photo"; else -> "Lyrics from LRCLIB"
-                }) +
-                    when {
-                        l == null -> ""
-                        aligning -> " · " + tr("matching to the vocals…")
-                        !l.synced -> " · " + tr("not timed")
-                        l.byListening > 0 -> " · " + I18n.f("matched by listening ({0} words)", l.byListening)
-                        l.pinned > 0 -> " · " + I18n.f("{0} lines pinned", l.pinned)
-                        l.estimated -> " · " + tr("timing estimated from the vocals")
-                        l.changed -> " · " + I18n.f("matched to the vocals ({0})", "%+.1f s".format(l.shiftMs / 1000.0) + if (l.moved > 0) ", " + I18n.f("{0} lines adjusted", l.moved) else "")
-                        else -> ""
-                    } + if (adj != 0L) " · " + I18n.f("manual {0}", "%+.1f s".format(adj / 1000.0)) else "",
-                Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            // ネットの歌詞、または歌声に合わせて時刻を直した歌詞は、タグに保存できる
-            if (l != null && (!l.fromTag || l.changed || adj != 0L) && !aligning && !saved && actions.saveLyrics != null && TagEditor.editable(t))
-                TextButton(onClick = {
-                    // 手で合わせたずれも時刻に入れて保存する（保存後はずれ 0 に戻す）
-                    val lines = if (adj != 0L) l.lines.map { if (it.timeMs < 0) it else it.copy(timeMs = (it.timeMs + adj).coerceAtLeast(0), words = it.words.map { (w, s) -> (w + adj).coerceAtLeast(0) to s }) } else l.lines
-                    val text = if (l.synced && (adj != 0L || l.changed)) LyricsAlign.toLrc(lines) else l.text
-                    LyricsStore.logSaved(t, lines)
-                    actions.saveLyrics.invoke(t, text)
-                    val nl = l.copy(lines = lines, text = text, fromTag = true, source = "Tag", changed = false, original = null)
-                    LyricsStore.remember(t, nl); lyr = nl; setAdj(0); saved = true
-                }) { Text("Save to tags") }
-            if (!loading && l == null) TextButton(onClick = { LyricsStore.forget(t); tried = false }) { Text("Retry") }
-            if (!loading && l != null) sources(true)
-        }
-        note?.let { androidx.compose.material3.Text(it, style = MaterialTheme.typography.labelSmall, color = c.primary) }
+    Box(modifier.padding(horizontal = 20.dp)) {
         if (l == null) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (loading || aligning) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp))
                 else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Lyrics are read from the song’s tags (FLAC LYRICS, MP3 USLT/SYLT, M4A ©lyr) or looked up on LRCLIB.",
-                        style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(8.dp))
-                    sources(false)
+                    Text("No lyrics found", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(onClick = paste) { Text("Paste lyrics") }
+                    TextButton(onClick = genius) { Text("Search on Genius") }
+                    TextButton(onClick = fromPhoto) { Text("Read lyrics from a photo") }
+                    TextButton(onClick = { LyricsStore.forget(t); tried = false }) { Text("Retry") }
+                    note?.let { androidx.compose.material3.Text(it, style = MaterialTheme.typography.labelSmall, color = c.primary, textAlign = TextAlign.Center) }
                 }
             }
-            return@Column
+            return@Box
         }
-        if (l.synced) Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { setAdj(adj - 500) }) { Text("Lyrics earlier") }
-            TextButton(onClick = { setAdj(adj + 500) }) { Text("Lyrics later") }
-            Spacer(Modifier.weight(1f))
-            // 自動補正を外す（元の時刻に戻す）
-            if (l.original != null && !aligning) TextButton(onClick = { l.original?.let { o -> lyr = o; LyricsStore.remember(t, o) }; saved = false }) { Text("Undo auto-correction") }
-            else if (adj != 0L) TextButton(onClick = { setAdj(0) }) { Text("Reset") }
-        }
-        // 歌声を聞き取って合わせる（端末内の音声認識。曲の長さほどかかる）
-        if (LyricsAsr.supported() && !t.isRemote) {
-            var listening by remember(t.uri) { mutableStateOf<Float?>(null) }
-            var listenMsg by remember(t.uri) { mutableStateOf<String?>(null) }
-            var askMic by remember { mutableStateOf(false) }
-            fun runListen() {
-                scope.launch {
-                    listening = 0f; listenMsg = null
-                    val (nl, msg) = LyricsStore.alignByListening(ctx, t, l) { p -> listening = p }
-                    listening = null
-                    if (nl != null) { lyr = nl; saved = false; setAdj(0) } else listenMsg = tr(msg)
-                }
-            }
-            val mic = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
-                if (ok) runListen() else listenMsg = tr("Microphone permission was not granted")
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = listening == null, onClick = {
-                    if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) runListen() else askMic = true
-                }) { Text("Match by listening to the vocals") }
-                androidx.compose.material3.Text(
-                    listening?.let { I18n.f("listening… {0}%", (it * 100).toInt()) } ?: listenMsg ?: "",
-                    Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (askMic) androidx.compose.material3.AlertDialog(
-                onDismissRequest = { askMic = false },
-                confirmButton = { TextButton(onClick = { askMic = false; mic.launch(android.Manifest.permission.RECORD_AUDIO) }) { Text("Continue") } },
-                dismissButton = { TextButton(onClick = { askMic = false }) { Text("Cancel") } },
-                title = { Text("Microphone permission") },
-                text = { Text("Android’s speech recognition asks for the microphone permission. The microphone is not used: the app passes the vocals taken out of the song to the phone’s own (offline) speech recognition.") },
-            )
-        }
-        if (l.synced && !t.isRemote) androidx.compose.material3.Text(tr(if (l.estimated) "Timing was estimated from the vocals and is rough. Long-press the line being sung to pin it; the other lines follow." else "If the timing is off, long-press the line being sung (once near the start, once near the end); the other lines follow."),
-            style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
         val list = rememberLazyListState()
         val shown = remember(l) { if (l.synced) Lrc.display(l.lines) else l.lines }
         val cur = if (l.synced) Lrc.current(shown, pos - adj) else -1
         LaunchedEffect(cur) { if (cur >= 0) list.animateScrollToItem((cur - 2).coerceAtLeast(0)) }
-        // 長押し：その行を「いま」に固定して合わせ直す。曲の特徴が無ければ（ネットの曲）全体をずらす
         fun pinLine(line: LyricLine) {
             val at = pos
             if (t.isRemote) { setAdj(at - line.timeMs); return }
             scope.launch {
                 aligning = true
                 val i = l.lines.indexOf(line)
-                val base = if (adj != 0L) l.copy(lines = l.lines.map { if (it.timeMs < 0) it else it.copy(timeMs = (it.timeMs + adj).coerceAtLeast(0), words = it.words.map { (w, x) -> (w + adj).coerceAtLeast(0) to x }) }) else l
-                val nl = if (i >= 0) LyricsStore.pin(ctx, t, base, base.lines[i], at) else null
+                val nl = if (i >= 0) LyricsStore.pin(ctx, t, l, l.lines[i], at) else null
                 aligning = false
                 if (nl != null) { lyr = nl; saved = false; setAdj(0) } else setAdj(at - line.timeMs)
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
+        LazyColumn(Modifier.fillMaxSize(), state = list) {
+            item { Spacer(Modifier.height(8.dp)) }
             itemsIndexed(shown) { i, line ->
                 val now = i == cur
                 val past = l.synced && i < cur
                 val text = when (line.text) {
                     Lrc.INTRO -> "♪ " + tr("Intro"); Lrc.INTERLUDE -> "♪ " + tr("Interlude"); Lrc.OUTRO -> "♪"
-                    else -> (if (line.pinned) "📌 " else "") + line.text
+                    else -> line.text
                 }
-                val style = if (now) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge
-                // 音から決めきれなかった行は薄く
+                val style = if (now) MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.bodyLarge
                 val unsure = l.synced && l.estimated && line.conf < 0.5f && !line.pinned
                 val col = when {
                     !l.synced -> c.onSurface; now -> c.primary
@@ -529,12 +433,54 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                             append(w); pop()
                         }
                     }
-                    androidx.compose.material3.Text(ann, mod, style = style, fontWeight = FontWeight.Bold)
-                } else androidx.compose.material3.Text(text, mod, style = style, color = col, fontWeight = if (now) FontWeight.Bold else FontWeight.Normal)
+                    FitLine(ann, mod, style, c.primary)
+                } else FitLine(androidx.compose.ui.text.AnnotatedString(text), mod, style, col)
             }
             item { Spacer(Modifier.height(120.dp)) }
         }
+        // 右上：小さな「⋮」と、合わせている間の印
+        Row(Modifier.align(Alignment.TopEnd), verticalAlignment = Alignment.CenterVertically) {
+            if (aligning || loading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+            var open by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { open = true }, Modifier.size(32.dp)) { Icon(Icons.More, "Lyrics", Modifier.size(18.dp), tint = c.onSurfaceVariant.copy(alpha = 0.7f)) }
+                DropdownMenu(open, onDismissRequest = { open = false }) {
+                    DropdownMenuItem(text = { Text("Paste lyrics") }, onClick = { open = false; paste() })
+                    DropdownMenuItem(text = { Text("Search on Genius") }, onClick = { open = false; genius() })
+                    DropdownMenuItem(text = { Text("Read lyrics from a photo") }, onClick = { open = false; fromPhoto() })
+                    if ((!l.fromTag || l.changed || adj != 0L) && !aligning && !saved && actions.saveLyrics != null && TagEditor.editable(t))
+                        DropdownMenuItem(text = { Text("Save to tags") }, onClick = {
+                            open = false
+                            val lines = if (adj != 0L) l.lines.map { if (it.timeMs < 0) it else it.copy(timeMs = (it.timeMs + adj).coerceAtLeast(0), words = it.words.map { (w, x) -> (w + adj).coerceAtLeast(0) to x }) } else l.lines
+                            val text = if (l.synced && (adj != 0L || l.changed)) LyricsAlign.toLrc(lines) else l.text
+                            LyricsStore.logSaved(t, lines)
+                            actions.saveLyrics.invoke(t, text)
+                            val nl = l.copy(lines = lines, text = text, fromTag = true, source = "Tag", changed = false, original = null)
+                            LyricsStore.remember(t, nl); lyr = nl; setAdj(0); saved = true
+                        })
+                    if ((l.original != null || adj != 0L) && !aligning)
+                        DropdownMenuItem(text = { Text("Undo auto-correction") }, onClick = {
+                            open = false; l.original?.let { o -> lyr = o; LyricsStore.remember(t, o) }; setAdj(0); saved = false
+                        })
+                }
+            }
+        }
+        note?.let { androidx.compose.material3.Text(it, Modifier.align(Alignment.BottomCenter).background(c.surface.copy(alpha = 0.9f)).padding(6.dp),
+            style = MaterialTheme.typography.labelSmall, color = c.primary) }
     }
+}
+
+/**
+ * 歌詞の 1 行。横にはみ出す（1 語が長い）・3 行を超えるときは、収まるまで文字を小さくする（元の 55% まで）。
+ */
+@Composable
+private fun FitLine(text: androidx.compose.ui.text.AnnotatedString, modifier: Modifier, style: androidx.compose.ui.text.TextStyle, color: Color) {
+    var scale by remember(text, style) { mutableStateOf(1f) }
+    androidx.compose.material3.Text(
+        text, modifier, color = color, style = style.copy(fontSize = if (style.fontSize.isSpecified) style.fontSize * scale else style.fontSize, lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * scale else style.lineHeight),
+        softWrap = true,
+        onTextLayout = { r -> if ((r.didOverflowWidth || r.lineCount > 3) && scale > 0.56f) scale *= 0.9f },
+    )
 }
 
 /**
@@ -552,19 +498,31 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
     val prefs = remember { ctx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
     var open by remember { mutableStateOf(prefs.getBoolean("toneOpen", true)) }
     Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
         shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
     ) {
-        Column(Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Tune, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(6.dp))
-                Text("Character", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-                androidx.compose.material3.Text(status, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                InfoButton("Character", CHARACTER_INFO)
-                IconButton(onClick = { open = !open; prefs.edit().putBoolean("toneOpen", open).apply() }, Modifier.size(40.dp)) {
+        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = if (open) 8.dp else 2.dp)) {
+            // 見出しは絵だけ：音色の印と、いま選んでいる音色のピクトグラム（原音の欄は出さない）。文字は読み上げ用
+            val cur = buildList {
+                when (t.source) { ToneSettings.AM -> add(Icons.Radio to "AM"); ToneSettings.FM -> add(Icons.Radio to "FM"); ToneSettings.CASSETTE -> add(Icons.Cassette to null); ToneSettings.VINYL -> add(Icons.Vinyl to null) }
+                when (t.amp) { ToneSettings.BOOMBOX -> add(Icons.Boombox to null); ToneSettings.CAR -> add(Icons.Car to null); ToneSettings.TUBE -> add(Icons.Tube to null) }
+                when (t.speaker) { ToneSettings.MONO -> add(Icons.Mono to null); ToneSettings.EARPHONES -> add(Icons.Earphones to null); ToneSettings.HEADPHONES -> add(Icons.Headphones to null) }
+                if (t.karaoke) add(Icons.Karaoke to null)
+            }
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { open = !open; prefs.edit().putBoolean("toneOpen", open).apply() }
+                .semantics { contentDescription = tr("Character") + ": " + status }, verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Tune, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(10.dp))
+                if (cur.isEmpty()) Icon(Icons.Original, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                cur.forEach { (ic, badge) ->
+                    Box(Modifier.padding(end = 8.dp).size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+                        if (badge == null) Icon(ic, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                        else androidx.compose.material3.Text(badge, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (open) InfoButton("Character", CHARACTER_INFO)
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                     Icon(Icons.Down, if (open) "Hide" else "Show", Modifier.size(22.dp).then(if (open) Modifier.graphicsLayer { rotationZ = 180f } else Modifier))
                 }
             }

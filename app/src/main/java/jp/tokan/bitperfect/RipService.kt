@@ -130,7 +130,7 @@ class RipService : Service() {
         val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_note)
+            .setSmallIcon(R.drawable.ic_stat_tuneingam)
             .setContentTitle(title).setContentText(text)
             .setProgress(1000, (progress * 1000).toInt().coerceIn(0, 1000), false)
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)

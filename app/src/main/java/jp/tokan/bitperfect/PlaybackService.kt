@@ -205,7 +205,7 @@ class PlaybackService : Service() {
             releaseWake()
             // startForegroundService で起動された直後は、止める場合でも一度 startForeground が必要
             if (!foreground) startFg(
-                Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_note).setContentTitle(getString(R.string.app_name)).build(),
+                Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat_tuneingam).setContentTitle(getString(R.string.app_name)).build(),
             )
             stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
@@ -235,7 +235,7 @@ class PlaybackService : Service() {
                 .build()
         )
         val n = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_note)
+            .setSmallIcon(R.drawable.ic_stat_tuneingam)
             .setContentTitle(t.displayTitle)
             .setContentText(t.subtitle)
             .setLargeIcon(k.art)

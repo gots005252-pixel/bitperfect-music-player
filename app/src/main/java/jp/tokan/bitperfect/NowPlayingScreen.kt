@@ -241,6 +241,7 @@ private fun TrackInfo(t: Track?, big: Boolean, onArtist: (String) -> Unit, onAlb
  * 欄：音源・アンプ・スピーカー・ボーカル（音色）／補正（音の処理）／出力。選んでいる（オン）間は主色で塗る。
  * 長押しで説明。横幅に合わせて 5 列の格子で大きさを決める（いちばん多い欄が 5 個）。
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
     val t = s.tone

@@ -13,7 +13,7 @@ android {
         // Android 8.0 以上で動く。DAC 直結（BIT_PERFECT）は Android 14 以上でのみ有効（実行時に分岐）
         minSdk = 26
         targetSdk = 37
-        versionCode = 141
+        versionCode = 142
         versionName = "1.1"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") } // 古い 32bit 機・Chromebook にも入るように
         // ライブラリ（Google Play 開発者サービスなど）に含まれる、アプリが対応していない言語の文字を入れない（容量削減）
@@ -25,6 +25,8 @@ android {
         val admobUnit = System.getenv("ADMOB_OPEN_AD_UNIT")?.takeIf { it.isNotBlank() } ?: "ca-app-pub-3940256099942544/9257395921"
         manifestPlaceholders["admobAppId"] = admobApp
         buildConfigField("String", "ADMOB_OPEN_AD_UNIT", "\"$admobUnit\"")
+        // Genius の API の鍵（曲のページを探すだけ。歌詞の本文は取らない）。GitHub のリポジトリの秘密 GENIUS_ACCESS_TOKEN に入れる
+        buildConfigField("String", "GENIUS_TOKEN", "\"${System.getenv("GENIUS_ACCESS_TOKEN")?.trim().orEmpty()}\"")
         buildConfigField("boolean", "ADMOB_TEST", (admobApp.startsWith("ca-app-pub-3940256099942544")).toString())
     }
 

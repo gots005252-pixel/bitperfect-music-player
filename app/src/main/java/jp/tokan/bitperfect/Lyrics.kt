@@ -14,8 +14,9 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import kotlin.math.abs
 
-/** 歌詞の 1 行。timeMs は歌い始めの時刻（時刻の無い歌詞は -1）。words は単語ごとの時刻（拡張 LRC の <mm:ss.xx>、無ければ空）。 */
-data class LyricLine(val timeMs: Long, val text: String, val words: List<Pair<Long, String>> = emptyList())
+/** 歌詞の 1 行。timeMs は歌い始めの時刻（時刻の無い歌詞は -1）。words は単語ごとの時刻（拡張 LRC の <mm:ss.xx>、無ければ空）。conf は音から合わせた時刻の確からしさ（0〜1、合わせていなければ 1）。
+ * pinned = 利用者が「いまこの行」と示して固定した行（合わせ直しても動かさない）。 */
+data class LyricLine(val timeMs: Long, val text: String, val words: List<Pair<Long, String>> = emptyList(), val conf: Float = 1f, val pinned: Boolean = false)
 
 /**
  * 歌詞。text は保存する形（時刻付きなら LRC、無ければふつうの文）。fromTag = 曲のタグに入っていたもの。
@@ -29,7 +30,10 @@ data class Lyrics(
     val changed: Boolean = false,      // 補正で時刻が変わったか（タグに保存し直す価値がある）
     val original: Lyrics? = null,      // 自動補正の前（元に戻す用）
     val byListening: Int = 0,          // 歌声の聞き取りで合わせたとき、一致した言葉の数
-)
+    val estimated: Boolean = false,    // 時刻の無い歌詞に、曲の音から時刻を付けた（LyricsSync）
+) {
+    val pinned: Int get() = lines.count { it.pinned }
+}
 
 /**
  * LRC 形式（[mm:ss.xx]歌詞）の読み書き。1 行に時刻が複数あれば同じ歌詞を複数の時刻に置く。
@@ -445,49 +449,139 @@ object LyricsStore {
     fun adjustOf(t: Track): Long = synchronized(adjust) { adjust[t.uri.toString()] ?: 0L }
     fun setAdjust(t: Track, ms: Long) = synchronized(adjust) { if (ms == 0L) adjust.remove(t.uri.toString()) else adjust[t.uri.toString()] = ms }
 
-    /**
-     * 時刻付きの歌詞を、曲の歌声に合わせる（LyricsAlign）。曲全体をデコードして歌い出しを探す（数秒かかる）。
-     * 端末内の曲だけ。合わせた結果は覚えておく。
-     */
-    suspend fun align(ctx: Context, t: Track, l: Lyrics): Lyrics = withContext(Dispatchers.Default) {
-        if (!l.synced || l.aligned || t.isRemote) return@withContext l
-        val rr = runCatching {
+    /** 曲の特徴（歌い出し・歌声のある所）。端末には保存せず、直近の数曲ぶんをメモリにだけ持つ（行の固定で合わせ直す用）。 */
+    private val feats = object : LinkedHashMap<String, LyricsSync.Features>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsSync.Features>?) = size > 3
+    }
+
+    private fun features(ctx: Context, t: Track): LyricsSync.Features? {
+        synchronized(feats) { feats[t.uri.toString()]?.let { return it } }
+        if (t.isRemote) return null
+        val t0 = System.currentTimeMillis()
+        val f = runCatching {
             PcmSources.open(ctx, t.uri).use { src ->
                 val fmt = src.output
                 val an = LyricsAlign.Analyzer(fmt.sampleRate, fmt.channels)
                 val buf = ByteArray(8192 * fmt.frameBytes)
-                val f = FloatArray(8192 * fmt.channels)
+                val x = FloatArray(8192 * fmt.channels)
                 while (true) {
                     val n = src.read(buf)
                     if (n <= 0) break
-                    val count = PcmCodec.toFloat(buf, n, fmt, f)
-                    an.feed(f, count / fmt.channels)
+                    val count = PcmCodec.toFloat(buf, n, fmt, x)
+                    an.feed(x, count / fmt.channels)
                 }
-                val o = LyricsAlign.onsets(an.energy, an.hopMs)
-                val mine = LyricsAlign.align(l.lines, o, an.hopMs)
-                // ネットの歌詞なら、同じ曲の別の登録（別の版の時刻）も合わせてみて、歌声に一番合うものを使う
-                var bestR = mine; var bestL = l
-                if (!l.fromTag) for (txt in LyricsFetch.candidates(t)) {
-                    if (txt == l.text) continue
-                    val cl = Lrc.parse(txt, fromTag = false, source = l.source) ?: continue
-                    if (!cl.synced) continue
-                    val cr = LyricsAlign.align(cl.lines, o, an.hopMs) ?: continue
-                    DiagLog.add("lyrics", "candidate fit ${"%.3f".format(cr.score)} vs ${"%.3f".format(bestR?.score ?: 0.0)}")
-                    if (cr.score > (bestR?.score ?: 0.0) * 1.1 + 0.02) { bestR = cr; bestL = cl }
-                }
-                bestL to bestR
+                LyricsSync.features(an.energy, an.hopMs, (an.energy.size * an.hopMs).toLong())
             }
-        }.onFailure { DiagLog.add("lyrics", "align failed: ${it.message}") }.getOrNull()
-        val base = rr?.first ?: l
-        val r = rr?.second
-        val out = if (r == null) base.copy(aligned = true) else {
-            val changed = r.confident || r.moved > 0
-            DiagLog.add("lyrics", "aligned ${t.displayTitle}: shift ${r.offsetMs} ms, speed ${"%.3f".format(r.scale)}, confident=${r.confident}, lines moved ${r.moved}")
-            val switched = base !== l
-            base.copy(lines = r.lines, text = if (changed || switched) LyricsAlign.toLrc(r.lines) else l.text, aligned = true,
-                shiftMs = r.offsetMs, scale = r.scale, moved = r.moved, changed = changed || switched, original = if (changed || switched) l.copy(aligned = true) else null)
-        }
+        }.onFailure { DiagLog.add("lyrics", "analysis failed: ${it.message}") }.getOrNull() ?: return null
+        DiagLog.add("lyrics", "analysed in ${System.currentTimeMillis() - t0} ms")
+        synchronized(feats) { feats[t.uri.toString()] = f }
+        return f
+    }
+
+    /** 最初に自動で合わせた時刻（評価用。利用者が固定点で直して保存したときに、自動の結果とのずれを記録に出す）。 */
+    private val autoTimes = HashMap<String, List<LyricLine>>()
+
+    private fun stats(lines: List<LyricLine>): String {
+        val sung = lines.filter { it.timeMs >= 0 && it.text.isNotBlank() && !it.text.startsWith('\u0000') }
+        if (sung.isEmpty()) return "no lines"
+        val c = sung.map { it.conf }.sorted()
+        return "${sung.size} lines, confidence median ${"%.2f".format(c[c.size / 2])}, low (<0.5) ${c.count { it < 0.5f }}"
+    }
+
+    /**
+     * 歌詞を、曲の歌声に合わせる。端末内の曲だけ（曲全体をデコードするので数秒かかる）。
+     *  - 時刻付きの歌詞：これまでの合わせ方（LyricsAlign：全体のずれ・速さ・区間ずれ）と、音から作る合わせ方（LyricsSync：
+     *    元の時刻はヒント）の両方を試し、同じ物差し（LyricsSync.cost）で一番良いものを使う。元の時刻より
+     *    はっきり良いとき（1 行あたり 0.05 以上）だけ変える。ネットの歌詞なら別の登録（別の版）も同じように比べる。
+     *  - 時刻の無い歌詞（貼り付け・写真・LRCLIB の時刻なし）：LyricsSync で時刻を付ける（estimated）。
+     */
+    suspend fun align(ctx: Context, t: Track, l: Lyrics): Lyrics = withContext(Dispatchers.Default) {
+        if (l.aligned || t.isRemote) return@withContext l
+        val f = features(ctx, t) ?: return@withContext l.copy(aligned = true).also { remember(t, it) }
+        val out = if (!l.synced) estimate(t, l, f) else alignTimed(t, l, f)
+        synchronized(autoTimes) { autoTimes[t.uri.toString()] = out.lines }
         remember(t, out)
         out
+    }
+
+    private fun estimate(t: Track, l: Lyrics, f: LyricsSync.Features): Lyrics {
+        val s = LyricsSync.solve(l.lines, f, hint = false)
+        if (s == null) { DiagLog.add("lyrics", "estimate failed (too few lines)"); return l.copy(aligned = true) }
+        val lines = LyricsSync.apply(l.lines, s)
+        DiagLog.add("lyrics", "estimated timing for ${t.displayTitle}: ${stats(lines)}, ${"%.0f".format(s.rateMsPerUnit)} ms per syllable")
+        return l.copy(lines = lines, text = LyricsAlign.toLrc(lines), synced = true, aligned = true, changed = true, estimated = true, original = l)
+    }
+
+    private fun alignTimed(t: Track, l: Lyrics, f: LyricsSync.Features): Lyrics {
+        class Pick(val src: Lyrics, val lines: List<LyricLine>, val cost: Double, val how: String, val r: LyricsAlign.Result?)
+        val sungCount = l.lines.count { it.text.isNotBlank() && it.timeMs >= 0 }.coerceAtLeast(1)
+        fun timesOf(ls: List<LyricLine>) = LongArray(ls.size) { if (ls[it].text.isNotBlank() && !ls[it].text.startsWith('\u0000')) ls[it].timeMs else -1 }
+        fun tryOne(src: Lyrics, tag: String): List<Pick> {
+            val out = ArrayList<Pick>()
+            out += Pick(src, src.lines, LyricsSync.cost(src.lines, timesOf(src.lines), f), "$tag original", null)
+            LyricsAlign.align(src.lines, f.onset, f.hopMs)?.let { r -> out += Pick(src, r.lines, LyricsSync.cost(r.lines, timesOf(r.lines), f), "$tag shift", r) }
+            LyricsSync.solve(src.lines, f, hint = true)?.let { s ->
+                val ls = LyricsSync.apply(src.lines, s)
+                out += Pick(src, ls, LyricsSync.cost(ls, timesOf(ls), f), "$tag sync", null)
+            }
+            return out
+        }
+        val picks = ArrayList(tryOne(l, "this"))
+        if (!l.fromTag) for (txt in LyricsFetch.candidates(t)) {
+            if (txt == l.text) continue
+            val cl = Lrc.parse(txt, fromTag = false, source = l.source)?.takeIf { it.synced } ?: continue
+            picks += tryOne(cl, "other")
+        }
+        picks.forEach { DiagLog.add("lyrics", "fit ${it.how}: ${"%.2f".format(it.cost / sungCount)} per line") }
+        val orig = picks.first()
+        val best = picks.minByOrNull { it.cost } ?: orig
+        val better = best !== orig && best.cost < orig.cost - 0.05 * sungCount
+        if (!better) {
+            DiagLog.add("lyrics", "aligned ${t.displayTitle}: original timing kept")
+            return l.copy(aligned = true)
+        }
+        val switched = best.src !== l
+        val r = best.r
+        val moved = best.lines.zip(best.src.lines).count { (a, b) -> a.timeMs >= 0 && b.timeMs >= 0 && abs(a.timeMs - b.timeMs) >= 200 }
+        val shift = best.lines.zip(best.src.lines).filter { (a, b) -> a.timeMs >= 0 && b.timeMs >= 0 }.map { (a, b) -> a.timeMs - b.timeMs }.sorted().let { if (it.isEmpty()) 0L else it[it.size / 2] }
+        DiagLog.add("lyrics", "aligned ${t.displayTitle}: ${best.how}${if (switched) " (other LRCLIB entry)" else ""}, median shift $shift ms, lines moved $moved, ${stats(best.lines)}")
+        return best.src.copy(lines = best.lines, text = LyricsAlign.toLrc(best.lines), aligned = true, changed = true,
+            shiftMs = shift, scale = r?.scale ?: 1.0, moved = moved, original = l.copy(aligned = true))
+    }
+
+    /**
+     * 「いまこの行を歌っている」：その行を時刻 ms に固定し、ほかの行を合わせ直す（前の固定もそのまま残る）。
+     * 曲の特徴が無い（ネットの曲・解析できない）ときは null（呼び出し側で全体をずらす）。
+     */
+    suspend fun pin(ctx: Context, t: Track, l: Lyrics, line: LyricLine, ms: Long): Lyrics? = withContext(Dispatchers.Default) {
+        val i = l.lines.indexOf(line).takeIf { it >= 0 } ?: return@withContext null
+        val f = features(ctx, t) ?: return@withContext null
+        val lines = l.lines.toMutableList().also { it[i] = it[i].copy(timeMs = ms.coerceAtLeast(0), pinned = true) }
+        // 時刻の順番が固定と食い違う行（前の行が固定より後ろ）は、ヒントとしては固定の手前・後ろへ寄せておく
+        val hints = lines.mapIndexed { k, x -> if (x.timeMs < 0 || x.pinned) x else if (k < i && x.timeMs >= ms) x.copy(timeMs = (ms - 200L * (i - k)).coerceAtLeast(0)) else if (k > i && x.timeMs <= ms) x.copy(timeMs = ms + 200L * (k - i)) else x }
+        val s = LyricsSync.solve(hints, f, hint = true) ?: return@withContext null
+        val out = LyricsSync.apply(hints, s)
+        DiagLog.add("lyrics", "pinned line ${i + 1} at ${ms} ms (${out.count { it.pinned }} pinned): ${stats(out)}")
+        val nl = l.copy(lines = out, text = LyricsAlign.toLrc(out), synced = true, aligned = true, changed = true, original = l.original ?: l)
+        remember(t, nl)
+        nl
+    }
+
+    /** 利用者が渡した歌詞の文（貼り付け・写真の文字認識）を使う。時刻が無ければ、端末内の曲なら音から時刻を付ける。 */
+    suspend fun useText(ctx: Context, t: Track, text: String, source: String): Lyrics? {
+        val l = Lrc.parse(LyricsInput.clean(text), fromTag = false, source = source) ?: return null
+        DiagLog.add("lyrics", "lyrics from $source: ${l.lines.size} lines, ${if (l.synced) "timed" else "not timed"}")
+        remember(t, l)
+        return align(ctx, t, l)
+    }
+
+    /** 「タグに保存」のとき：固定点で直した歌詞なら、最初の自動の結果とのずれを記録に出す（合わせ方の評価用）。 */
+    fun logSaved(t: Track, saved: List<LyricLine>) {
+        val auto = synchronized(autoTimes) { autoTimes[t.uri.toString()] } ?: return
+        val pins = saved.count { it.pinned }
+        val pairs = saved.filter { it.timeMs >= 0 && it.text.isNotBlank() }.mapNotNull { s -> auto.firstOrNull { it.text == s.text && abs(it.timeMs - s.timeMs) < 30_000 }?.let { abs(it.timeMs - s.timeMs) } }
+        if (pairs.isEmpty()) return
+        val e = pairs.sorted()
+        DiagLog.add("lyrics", "eval on save: $pins pinned, auto vs saved median ${e[e.size / 2]} ms, within 300 ms ${100 * e.count { it <= 300 } / e.size}%, over 1 s ${e.count { it > 1000 }}")
     }
 }

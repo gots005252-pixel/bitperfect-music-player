@@ -308,27 +308,72 @@ fun SoundSettings(s: UiState, vm: PlayerEngine) {
 }
 
 /**
- * 歌詞（再生画面のジャケットの場所）。曲のタグにあればそれを、無ければ LRCLIB で探す。
- * 時刻付き（LRC）なら、歌っている行を大きく・主色で示し、自動で送る。単語ごとの時刻（拡張 LRC）があれば単語ごとに色が変わる。
- * 行をタップするとその時刻へ移る。ネットで見つけた歌詞は「タグに保存」で曲のファイルに書き込める。
- * 位置は 250 ms ごとに届くので、再生中はその間を時計で補って滑らかに切り替える。
+ * 歌詞（再生画面のジャケットの場所）。曲のタグにあればそれを、無ければ LRCLIB で探す。見つからないときや違うときは、
+ * 利用者が歌詞の文を渡せる：コピーした文の貼り付け、Genius で探す（ブラウザで開き、歌詞をコピーして戻る）、歌詞カードの写真。
+ * 端末内の曲なら、歌詞は曲の歌声に合わせる（時刻の無い歌詞もここで時刻付きになる。LyricsStore.align）。
+ * 時刻付きなら、歌っている行を大きく・主色で示し、自動で送る。単語ごとの時刻（拡張 LRC）があれば単語ごとに色が変わる。
+ * 行をタップするとその時刻へ移る。行の長押しは「いまこの行」：その行を固定してほかの行を合わせ直す（端末内の曲）。
+ * 音から決めきれなかった行（信頼度が低い行）は薄く出す。位置は 250 ms ごとに届くので、その間を時計で補う。
  */
 @Composable
 private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackActions, modifier: Modifier) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val c = MaterialTheme.colorScheme
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var lyr by remember(t.uri) { mutableStateOf(LyricsStore.cached(t)) }
     var loading by remember(t.uri) { mutableStateOf(false) }
     var tried by remember(t.uri) { mutableStateOf(lyr != null) }
     var saved by remember(t.uri) { mutableStateOf(false) }
     var aligning by remember(t.uri) { mutableStateOf(false) }
-    // 手で合わせたずれ（歌詞の時刻に足す）。行の長押しで「この行を今に」、ボタンで 0.5 秒ずつ
+    var note by remember(t.uri) { mutableStateOf<String?>(null) }
+    // 手で合わせたずれ（歌詞の時刻に足す）。ボタンで 0.5 秒ずつ。ネットの曲では行の長押しもこれ
     var adj by remember(t.uri) { mutableStateOf(LyricsStore.adjustOf(t)) }
     fun setAdj(v: Long) { adj = v; LyricsStore.setAdjust(t, v); saved = false }
     LaunchedEffect(t.uri, tried) {
         if (!tried) { loading = true; lyr = LyricsStore.load(ctx, t, online = true); loading = false; tried = true }
-        // 時刻付きなら、曲の歌声に合わせる（曲全体を見るので数秒かかる。その間は元の時刻で表示）
-        lyr?.let { l -> if (l.synced && !l.aligned && !t.isRemote) { aligning = true; lyr = LyricsStore.align(ctx, t, l); aligning = false } }
+        // 曲の歌声に合わせる（曲全体を見るので数秒かかる。その間は元の時刻で表示）
+        lyr?.let { l -> if (!l.aligned && !t.isRemote) { aligning = true; lyr = LyricsStore.align(ctx, t, l); aligning = false } }
+    }
+    // 利用者が渡した歌詞の文を使う
+    fun useText(text: String?, source: String) {
+        if (text.isNullOrBlank()) { note = tr(if (source == "Pasted") "Copy the lyrics first, then tap Paste" else "No text was found in the photo"); return }
+        scope.launch {
+            aligning = !t.isRemote; note = null
+            val nl = LyricsStore.useText(ctx, t, text, source)
+            aligning = false
+            if (nl == null) note = tr("The text could not be used as lyrics") else { lyr = nl; saved = false; setAdj(0); tried = true }
+        }
+    }
+    val photo = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            note = tr("Reading the photo…")
+            val text = runCatching {
+                val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { LyricsInput.decode(ctx, uri) } ?: return@runCatching null
+                TextScan.read(ctx, bmp).joinToString("\n") { it.text }
+            }.getOrNull()
+            note = null
+            useText(text, "Photo")
+        }
+    }
+    val sources: @Composable (Boolean) -> Unit = { inMenu ->
+        val paste = { useText(LyricsInput.clipboard(ctx), "Pasted") }
+        val genius = { scope.launch { LyricsInput.openGenius(ctx, t) }; note = tr("Copy the lyrics on the page, come back here and tap Paste"); Unit }
+        val fromPhoto = { photo.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+        if (inMenu) {
+            var open by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { open = true }, Modifier.size(36.dp)) { Icon(Icons.More, "Lyrics sources", Modifier.size(20.dp), tint = c.onSurfaceVariant) }
+                DropdownMenu(open, onDismissRequest = { open = false }) {
+                    DropdownMenuItem(text = { Text("Paste lyrics") }, onClick = { open = false; paste() })
+                    DropdownMenuItem(text = { Text("Search on Genius") }, onClick = { open = false; genius() })
+                    DropdownMenuItem(text = { Text("Read lyrics from a photo") }, onClick = { open = false; fromPhoto() })
+                }
+            }
+        } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            TextButton(onClick = paste) { Text("Paste lyrics") }
+            TextButton(onClick = genius) { Text("Search on Genius") }
+            TextButton(onClick = fromPhoto) { Text("Read lyrics from a photo") }
+        }
     }
     val playing = s.playState == PlayState.PLAYING
     var pos by remember { mutableStateOf(s.positionMs) }
@@ -341,12 +386,17 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     Column(modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.Text(
-                tr(when { loading -> "Looking for lyrics…"; l == null -> "No lyrics found"; l.fromTag -> "Lyrics from the song’s tags"; else -> "Lyrics from LRCLIB" }) +
+                tr(when {
+                    loading -> "Looking for lyrics…"; l == null -> "No lyrics found"; l.fromTag -> "Lyrics from the song’s tags"
+                    l.source == "Pasted" -> "Pasted lyrics"; l.source == "Photo" -> "Lyrics from a photo"; else -> "Lyrics from LRCLIB"
+                }) +
                     when {
                         l == null -> ""
-                        !l.synced -> " · " + tr("not timed")
                         aligning -> " · " + tr("matching to the vocals…")
+                        !l.synced -> " · " + tr("not timed")
                         l.byListening > 0 -> " · " + I18n.f("matched by listening ({0} words)", l.byListening)
+                        l.pinned > 0 -> " · " + I18n.f("{0} lines pinned", l.pinned)
+                        l.estimated -> " · " + tr("timing estimated from the vocals")
                         l.changed -> " · " + I18n.f("matched to the vocals ({0})", "%+.1f s".format(l.shiftMs / 1000.0) + if (l.moved > 0) ", " + I18n.f("{0} lines adjusted", l.moved) else "")
                         l.aligned -> " · " + tr("timing already matches")
                         else -> ""
@@ -359,17 +409,24 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                     // 手で合わせたずれも時刻に入れて保存する（保存後はずれ 0 に戻す）
                     val lines = if (adj != 0L) l.lines.map { if (it.timeMs < 0) it else it.copy(timeMs = (it.timeMs + adj).coerceAtLeast(0), words = it.words.map { (w, s) -> (w + adj).coerceAtLeast(0) to s }) } else l.lines
                     val text = if (l.synced && (adj != 0L || l.changed)) LyricsAlign.toLrc(lines) else l.text
+                    LyricsStore.logSaved(t, lines)
                     actions.saveLyrics.invoke(t, text)
                     val nl = l.copy(lines = lines, text = text, fromTag = true, source = "Tag", changed = false, original = null)
                     LyricsStore.remember(t, nl); lyr = nl; setAdj(0); saved = true
                 }) { Text("Save to tags") }
             if (!loading && l == null) TextButton(onClick = { LyricsStore.forget(t); tried = false }) { Text("Retry") }
+            if (!loading && l != null) sources(true)
         }
+        note?.let { androidx.compose.material3.Text(it, style = MaterialTheme.typography.labelSmall, color = c.primary) }
         if (l == null) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (loading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp))
-                else Text("Lyrics are read from the song’s tags (FLAC LYRICS, MP3 USLT/SYLT, M4A ©lyr) or looked up on LRCLIB.",
-                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, textAlign = TextAlign.Center)
+                if (loading || aligning) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp))
+                else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Lyrics are read from the song’s tags (FLAC LYRICS, MP3 USLT/SYLT, M4A ©lyr) or looked up on LRCLIB.",
+                        style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(8.dp))
+                    sources(false)
+                }
             }
             return@Column
         }
@@ -383,7 +440,6 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
         }
         // 歌声を聞き取って合わせる（端末内の音声認識。曲の長さほどかかる）
         if (LyricsAsr.supported() && !t.isRemote) {
-            val scope = androidx.compose.runtime.rememberCoroutineScope()
             var listening by remember(t.uri) { mutableStateOf<Float?>(null) }
             var listenMsg by remember(t.uri) { mutableStateOf<String?>(null) }
             var askMic by remember { mutableStateOf(false) }
@@ -415,23 +471,43 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                 text = { Text("Android’s speech recognition asks for the microphone permission. The microphone is not used: the app passes the vocals taken out of the song to the phone’s own (offline) speech recognition.") },
             )
         }
+        if (l.synced && !t.isRemote) androidx.compose.material3.Text(tr("Long-press the line being sung to pin it; the other lines follow."),
+            style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
         val list = rememberLazyListState()
         val shown = remember(l) { if (l.synced) Lrc.display(l.lines) else l.lines }
         val cur = if (l.synced) Lrc.current(shown, pos - adj) else -1
         LaunchedEffect(cur) { if (cur >= 0) list.animateScrollToItem((cur - 2).coerceAtLeast(0)) }
+        // 長押し：その行を「いま」に固定して合わせ直す。曲の特徴が無ければ（ネットの曲）全体をずらす
+        fun pinLine(line: LyricLine) {
+            val at = pos
+            if (t.isRemote) { setAdj(at - line.timeMs); return }
+            scope.launch {
+                aligning = true
+                val i = l.lines.indexOf(line)
+                val base = if (adj != 0L) l.copy(lines = l.lines.map { if (it.timeMs < 0) it else it.copy(timeMs = (it.timeMs + adj).coerceAtLeast(0), words = it.words.map { (w, x) -> (w + adj).coerceAtLeast(0) to x }) }) else l
+                val nl = if (i >= 0) LyricsStore.pin(ctx, t, base, base.lines[i], at) else null
+                aligning = false
+                if (nl != null) { lyr = nl; saved = false; setAdj(0) } else setAdj(at - line.timeMs)
+            }
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
             itemsIndexed(shown) { i, line ->
                 val now = i == cur
                 val past = l.synced && i < cur
                 val text = when (line.text) {
                     Lrc.INTRO -> "♪ " + tr("Intro"); Lrc.INTERLUDE -> "♪ " + tr("Interlude"); Lrc.OUTRO -> "♪"
-                    else -> line.text
+                    else -> (if (line.pinned) "📌 " else "") + line.text
                 }
                 val style = if (now) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge
-                val col = when { !l.synced -> c.onSurface; now -> c.primary; past -> c.onSurfaceVariant.copy(alpha = 0.6f); else -> c.onSurface.copy(alpha = 0.85f) }
-                // タップ：その行へ移る。長押し：いま歌っているのがこの行だとして、全体の時刻を合わせる
-                val mod = Modifier.fillMaxWidth().then(if (l.synced) Modifier.pointerInput(line, adj) {
-                    detectTapGestures(onTap = { vm.seekTo((line.timeMs + adj).coerceAtLeast(0)) }, onLongPress = { if (!line.text.startsWith('\u0000')) setAdj(pos - line.timeMs) })
+                // 音から決めきれなかった行は薄く
+                val unsure = l.synced && line.conf < 0.5f && !line.pinned
+                val col = when {
+                    !l.synced -> c.onSurface; now -> c.primary
+                    past -> c.onSurfaceVariant.copy(alpha = if (unsure) 0.4f else 0.6f)
+                    else -> c.onSurface.copy(alpha = if (unsure) 0.5f else 0.85f)
+                }
+                val mod = Modifier.fillMaxWidth().then(if (l.synced) Modifier.pointerInput(line, adj, l) {
+                    detectTapGestures(onTap = { vm.seekTo((line.timeMs + adj).coerceAtLeast(0)) }, onLongPress = { if (!line.text.startsWith('\u0000') && !aligning) pinLine(line) })
                 } else Modifier).padding(vertical = if (now) 6.dp else 4.dp)
                 if (now && line.words.isNotEmpty()) {
                     val ann = androidx.compose.ui.text.buildAnnotatedString {

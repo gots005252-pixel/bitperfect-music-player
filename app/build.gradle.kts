@@ -13,7 +13,7 @@ android {
         // Android 8.0 以上で動く。DAC 直結（BIT_PERFECT）は Android 14 以上でのみ有効（実行時に分岐）
         minSdk = 26
         targetSdk = 37
-        versionCode = 150
+        versionCode = 151
         versionName = "1.1"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") } // 古い 32bit 機・Chromebook にも入るように
         // ライブラリ（Google Play 開発者サービスなど）に含まれる、アプリが対応していない言語の文字を入れない（容量削減）
@@ -27,6 +27,8 @@ android {
         buildConfigField("String", "ADMOB_OPEN_AD_UNIT", "\"$admobUnit\"")
         // Genius の API の鍵（曲のページを探すだけ。歌詞の本文は取らない）。GitHub のリポジトリの秘密 GENIUS_ACCESS_TOKEN に入れる
         buildConfigField("String", "GENIUS_TOKEN", "\"${System.getenv("GENIUS_ACCESS_TOKEN")?.trim().orEmpty()}\"")
+        // 歌詞の訳（DeepL API）の鍵。GitHub のリポジトリの秘密 DEEPL_AUTH_KEY に入れる（無ければ訳を出さない）
+        buildConfigField("String", "DEEPL_KEY", "\"${System.getenv("DEEPL_AUTH_KEY")?.trim().orEmpty()}\"")
         buildConfigField("boolean", "ADMOB_TEST", (admobApp.startsWith("ca-app-pub-3940256099942544")).toString())
     }
 
@@ -65,8 +67,6 @@ android {
     }
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json")
-        // 歌詞の訳の部品（libtranslate_jni.so、1 つ 12〜17 MB）を APK の中で圧縮する（インストール時に展開。APK が約 26 MB 小さくなる）
-        jniLibs.useLegacyPackaging = true
     }
     // 新しい OS の API を古い OS で呼んでいないかをビルド時に検査（漏れがあればビルド失敗）
     lint {
@@ -94,7 +94,4 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-japanese:16.0.1")
     // ジャケットのバーコード（JAN・UPC）を読む画面（Google Play 開発者サービスが用意。カメラの許可は不要）
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
-    // 歌詞の訳：言語の判定（Play 開発者サービス提供・非同梱）と端末内の翻訳（翻訳データは初回に言語ごとにダウンロード）
-    implementation("com.google.android.gms:play-services-mlkit-language-id:17.0.0")
-    implementation("com.google.mlkit:translate:17.0.3")
 }

@@ -247,4 +247,9 @@ object Icons {
     val Save = icon("save") { rect(11f, 3f, 13f, 11f); moveTo(7f, 11f); lineTo(17f, 11f); lineTo(12f, 16.5f); close(); rect(4f, 18.5f, 20f, 20.5f); rect(4f, 15f, 6f, 18.5f); rect(18f, 15f, 20f, 18.5f) }
     // 元に戻す
     val Undo = icon("undo") { moveTo(6.50f, 13.50f); lineTo(6.66f, 12.05f); lineTo(7.14f, 10.68f); lineTo(7.92f, 9.45f); lineTo(8.95f, 8.42f); lineTo(10.18f, 7.64f); lineTo(11.55f, 7.16f); lineTo(13.00f, 7.00f); lineTo(14.45f, 7.16f); lineTo(15.82f, 7.64f); lineTo(17.05f, 8.42f); lineTo(18.08f, 9.45f); lineTo(18.86f, 10.68f); lineTo(19.34f, 12.05f); lineTo(19.50f, 13.50f); lineTo(17.50f, 13.50f); lineTo(17.39f, 12.50f); lineTo(17.05f, 11.55f); lineTo(16.52f, 10.69f); lineTo(15.81f, 9.98f); lineTo(14.95f, 9.45f); lineTo(14.00f, 9.11f); lineTo(13.00f, 9.00f); lineTo(12.00f, 9.11f); lineTo(11.05f, 9.45f); lineTo(10.19f, 9.98f); lineTo(9.48f, 10.69f); lineTo(8.95f, 11.55f); lineTo(8.61f, 12.50f); lineTo(8.50f, 13.50f); close(); moveTo(4.5f, 13.5f); lineTo(10.5f, 13.5f); lineTo(7.5f, 18f); close() }
+
+    // クロスフィード：左右の耳（縦棒）と、左右を行き来する線
+    val Crossfeed = icon("crossfeed") { rect(2.5f, 7f, 5.5f, 17f); rect(18.5f, 7f, 21.5f, 17f); moveTo(7f, 8.2f); lineTo(8.2f, 7f); lineTo(17f, 15.8f); lineTo(15.8f, 17f); close(); moveTo(7f, 15.8f); lineTo(10.6f, 12.2f); lineTo(11.8f, 13.4f); lineTo(8.2f, 17f); close(); moveTo(12.2f, 10.6f); lineTo(15.8f, 7f); lineTo(17f, 8.2f); lineTo(13.4f, 11.8f); close() }
+    // 音量を連続でそろえる：そろった棒と、上に波
+    val LevelWave = icon("levelwave") { rect(4f, 11f, 7f, 20f); rect(10.5f, 11f, 13.5f, 20f); rect(17f, 11f, 20f, 20f); moveTo(3f, 7f); lineTo(7.5f, 4f); lineTo(12f, 7f); lineTo(16.5f, 4f); lineTo(21f, 7f); lineTo(21f, 9.2f); lineTo(16.5f, 6.2f); lineTo(12f, 9.2f); lineTo(7.5f, 6.2f); lineTo(3f, 9.2f); close() }
 }

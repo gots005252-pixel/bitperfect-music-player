@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -174,9 +175,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                         Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
                     )
                     // 音色はアンプへ送るときも使える（スマホで音色をかけた WAV で送る）
-                    CharacterButtons(s.tone, vm::setTone)
-                    SoundPicts(s, vm)
-                    OutputRow(s, onOutput = { showOutput = true })
+                    SoundPage(s, vm, onOutput = { showOutput = true })
                 }
                 // ③ 歌詞
                 else -> if (lyricsOk && t != null) LyricsPanel(t, s, vm, actions, Modifier.fillMaxSize())
@@ -235,6 +234,122 @@ private fun TrackInfo(t: Track?, big: Boolean, onArtist: (String) -> Unit, onAlb
                 modifier = Modifier.clickable(enabled = !t.isRemote) { onAlbum(t) })
         }
     }
+}
+
+/**
+ * ②の面のボタン群（版 147〜）。どのボタンも同じ大きさの丸に、下に短い名前を 1 行。左端に欄の名前をそろえて置く。
+ * 欄：音源・アンプ・スピーカー・ボーカル（音色）／補正（音の処理）／出力。選んでいる（オン）間は主色で塗る。
+ * 長押しで説明。横幅に合わせて 5 列の格子で大きさを決める（いちばん多い欄が 5 個）。
+ */
+@Composable
+private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
+    val t = s.tone
+    val c = MaterialTheme.colorScheme
+    var info by remember { mutableStateOf<Pair<String, String>?>(null) }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        val labelW = 60.dp
+        val cell = (maxWidth - labelW) / 5
+        val btn = (cell - 14.dp).coerceIn(36.dp, 50.dp)
+        @Composable fun Cell(ic: androidx.compose.ui.graphics.vector.ImageVector, caption: String, on: Boolean, badge: String? = null, help: Pair<String, String>? = null, onClick: () -> Unit) {
+            Column(Modifier.width(cell), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(btn).clip(CircleShape).background(if (on) c.primary else c.surfaceVariant)
+                    .combinedClickable(onClickLabel = tr(caption), onClick = onClick, onLongClick = { if (help != null) info = help })
+                    .semantics { contentDescription = tr(caption); stateDescription = tr(if (on) "On" else "Off") }, contentAlignment = Alignment.Center) {
+                    val tint = if (on) c.onPrimary else c.onSurfaceVariant
+                    if (badge == null) Icon(ic, null, Modifier.size(btn * 0.52f), tint = tint)
+                    else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(ic, null, Modifier.size(btn * 0.38f), tint = tint)
+                        androidx.compose.material3.Text(badge, color = tint, fontWeight = FontWeight.Bold, fontSize = (btn.value * 0.22f).sp, lineHeight = (btn.value * 0.24f).sp)
+                    }
+                }
+                FitCaption(tr(caption), if (on) c.primary else c.onSurfaceVariant)
+            }
+        }
+        @Composable fun GridRow(label: String, content: @Composable () -> Unit) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.width(labelW), style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, maxLines = 2)
+                content()
+            }
+        }
+        val tone = "Character" to tr(CHARACTER_INFO)
+        Surface(shape = RoundedCornerShape(20.dp), color = c.surfaceVariant.copy(alpha = 0.35f)) {
+            Column(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
+                GridRow("Sound source") {
+                    Cell(Icons.Original, "Original", t.source == ToneSettings.ORIGINAL, help = tone) { vm.setTone(t.copy(source = ToneSettings.ORIGINAL)) }
+                    Cell(Icons.Radio, "AM radio", t.source == ToneSettings.AM, "AM", tone) { vm.setTone(t.copy(source = ToneSettings.AM)) }
+                    Cell(Icons.Radio, "FM radio", t.source == ToneSettings.FM, "FM", tone) { vm.setTone(t.copy(source = ToneSettings.FM)) }
+                    Cell(Icons.Cassette, "Cassette", t.source == ToneSettings.CASSETTE, help = tone) { vm.setTone(t.copy(source = ToneSettings.CASSETTE)) }
+                    Cell(Icons.Vinyl, "Vinyl", t.source == ToneSettings.VINYL, help = tone) { vm.setTone(t.copy(source = ToneSettings.VINYL)) }
+                }
+                GridRow("Amplifier") {
+                    Cell(Icons.Original, "Original", t.amp == ToneSettings.ORIGINAL, help = tone) { vm.setTone(t.copy(amp = ToneSettings.ORIGINAL)) }
+                    Cell(Icons.Boombox, "Boombox", t.amp == ToneSettings.BOOMBOX, help = tone) { vm.setTone(t.copy(amp = ToneSettings.BOOMBOX)) }
+                    Cell(Icons.Car, "Car audio", t.amp == ToneSettings.CAR, help = tone) { vm.setTone(t.copy(amp = ToneSettings.CAR)) }
+                    Cell(Icons.Tube, "Tube amp", t.amp == ToneSettings.TUBE, help = tone) { vm.setTone(t.copy(amp = ToneSettings.TUBE)) }
+                }
+                GridRow("Speaker") {
+                    Cell(Icons.Stereo, "Stereo", t.speaker == ToneSettings.STEREO, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.STEREO)) }
+                    Cell(Icons.Mono, "Mono", t.speaker == ToneSettings.MONO, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.MONO)) }
+                    Cell(Icons.Earphones, "Earphones", t.speaker == ToneSettings.EARPHONES, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.EARPHONES)) }
+                    Cell(Icons.Headphones, "Headphones", t.speaker == ToneSettings.HEADPHONES, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.HEADPHONES)) }
+                }
+                GridRow("Vocal") {
+                    Cell(Icons.Original, "Original", !t.karaoke, help = tone) { vm.setTone(t.copy(karaoke = false)) }
+                    Cell(Icons.Karaoke, "Karaoke", t.karaoke, help = tone) { vm.setTone(t.copy(karaoke = true)) }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = c.outlineVariant.copy(alpha = 0.5f))
+                // 補正：音量をそろえる（曲ごと／連続。どちらか 1 つかオフ）・帯域・クロスフィード・ラウドネス
+                GridRow("Correction") {
+                    val per = s.normalize && s.wholeTrack; val ada = s.normalize && !s.wholeTrack
+                    Cell(Icons.Level, "Level per track", per, help = "Volume leveling" to tr("Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).")) {
+                        if (per) vm.setNormalize(false) else { vm.setWholeTrack(true); vm.setNormalize(true) }
+                    }
+                    Cell(Icons.LevelWave, "Level continuously", ada, help = "Volume leveling" to tr("Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).")) {
+                        if (ada) vm.setNormalize(false) else { vm.setWholeTrack(false); vm.setNormalize(true) }
+                    }
+                    Cell(Icons.Band, "Band optimization", s.bandOpt, help = "Band optimization" to tr("Analyzes each track and removes the empty sub-bass and ultrasonic ranges with 4th-order filters, so the amplifier and headphones spend nothing on bands that carry no music.")) { vm.setBandOpt(!s.bandOpt) }
+                    Cell(Icons.Crossfeed, "Crossfeed", s.crossfeed, help = "Crossfeed" to tr("For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.")) { vm.setCrossfeed(!s.crossfeed) }
+                    Cell(Icons.Loud, "Loudness compensation", s.loudComp, help = "Loudness compensation" to tr("Our ears lose bass at low volume. When on, lowering the in-app volume raises bass (below 180 Hz) and a little treble to about 70% of the ISO 226 equal-loudness correction. When off, the volume changes without changing the tonal balance.")) { vm.setLoudComp(!s.loudComp) }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = c.outlineVariant.copy(alpha = 0.5f))
+                // 出力：再生先（このスマホ／アンプ）・つながっている機器（USB DAC 直結なら主色）・経路の状態（読むだけ）
+                GridRow("Output") {
+                    val bitPerfect = s.dacFormats.isNotEmpty()
+                    Cell(if (s.castName != null) Icons.Speaker else Icons.Phone, s.castName ?: "This phone", s.castName != null, onClick = onOutput)
+                    Cell(Icons.Headphones, s.usbName ?: "Phone speaker", bitPerfect) {
+                        info = (s.usbName ?: tr("No device connected")) to ((s.usbDevice ?: tr("Connect a USB DAC, wired headphones or a Bluetooth device.")) +
+                            if (bitPerfect) "\n\n" + tr("Bit-perfect formats:") + "\n" + s.dacFormats.joinToString("\n") { "• $it" }
+                            else "\n\n" + tr("This device plays through the system mixer (Bluetooth always does)."))
+                    }
+                    val dot = when { s.routeOk == true -> Color(0xFF34C759); s.routeOk == false -> Color(0xFFFFB020); else -> c.outline }
+                    val playing = s.current != null && s.route.isNotEmpty() && s.routeOk != null
+                    val routeText = if (playing) routeLabel(s.route) + (s.bitExact?.let { "\n" + tr(if (it) "Unprocessed" else "Processed") } ?: "") else routeLabel(s.usbName ?: "No output device")
+                    Row(Modifier.width(cell * 3).padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+                        Spacer(Modifier.width(6.dp))
+                        androidx.compose.material3.Text(routeText, style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+    info?.let { (title, body) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { info = null },
+            confirmButton = { TextButton(onClick = { info = null }) { Text("OK") } },
+            title = { Text(title) },
+            text = { androidx.compose.material3.Text(body, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
+        )
+    }
+}
+
+/** ボタンの下の名前：1 行。入らなければ収まるまで文字を小さくする。 */
+@Composable
+private fun FitCaption(text: String, color: Color) {
+    var size by remember(text) { mutableStateOf(11f) }
+    androidx.compose.material3.Text(text, Modifier.padding(top = 3.dp), color = color, fontSize = size.sp, lineHeight = (size + 2).sp,
+        maxLines = 1, softWrap = false, textAlign = TextAlign.Center,
+        onTextLayout = { r -> if (r.didOverflowWidth && size > 7.5f) size -= 0.5f })
 }
 
 /**

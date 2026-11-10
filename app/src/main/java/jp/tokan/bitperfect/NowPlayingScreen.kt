@@ -34,6 +34,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -117,30 +118,37 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     var showQueue by remember { mutableStateOf(false) }
     var showSound by remember { mutableStateOf(false) }
     var showOutput by remember { mutableStateOf(false) }
-    var showLyrics by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val t = s.current
     val lyricsOk = t != null && !t.live && !t.podcast
-    // 歌詞を出している間は画面を消さない（離れると元に戻す）
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // 再生画面は 3 面：① ジャケットと曲の情報 ② 音色・音量・出力先 ③ 歌詞。横のフリックか、上のピクトグラムで移る。
+    // シークと再生の操作は 3 面に共通で下に置く。最後に開いていた面を覚えておく
+    val prefs = remember { ctx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
+    val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = prefs.getInt("npPage", 0).coerceIn(0, 2)) { 3 }
+    LaunchedEffect(pager.currentPage) { prefs.edit().putInt("npPage", pager.currentPage).apply() }
+    // 歌詞の面を出している間は画面を消さない
     val view = androidx.compose.ui.platform.LocalView.current
-    androidx.compose.runtime.DisposableEffect(showLyrics && lyricsOk) {
-        view.keepScreenOn = showLyrics && lyricsOk
+    val lyricsShown = pager.currentPage == 2 && lyricsOk
+    androidx.compose.runtime.DisposableEffect(lyricsShown) {
+        view.keepScreenOn = lyricsShown
         onDispose { view.keepScreenOn = false }
     }
 
-    // 縦にスクロールさせない：ジャケット画像は、ほかの部品を置いて残った高さに収まる大きさまで縮める。
-    // 画面の高さがどうしても足りないとき（横向きなど）だけスクロールにする
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-    val fits = maxHeight >= 680.dp
-    Column(if (fits) Modifier.fillMaxSize() else Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Down, "Close") }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { showOutput = true }) {
-                Icon(Icons.Speaker, "Output", tint = if (s.castName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            // 面の切り替え（いまの面は主色の丸）
+            listOf(Icons.Album to "Cover and track", Icons.Tune to "Sound and output", Icons.Lyrics to "Lyrics").forEachIndexed { i, (ic, label) ->
+                val on = pager.currentPage == i
+                IconButton(onClick = { scope.launch { pager.animateScrollToPage(i) } }, Modifier.size(44.dp)) {
+                    Box(Modifier.size(36.dp).clip(CircleShape).background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent), contentAlignment = Alignment.Center) {
+                        Icon(ic, label, Modifier.size(22.dp), tint = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
-            if (lyricsOk) IconButton(onClick = { showLyrics = !showLyrics }) {
-                Icon(Icons.Lyrics, "Lyrics", tint = if (showLyrics) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-            }
+            Spacer(Modifier.weight(1f))
             IconButton(onClick = { showQueue = true }) { Icon(Icons.Queue, "Queue") }
             // 右上の 3 つ（検索・メニュー・設定）。メニューにはこの画面の項目を先に並べる
             TopActions(listOfNotNull(
@@ -150,29 +158,46 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                 "Playback details" to { showDetails = true },
             ))
         }
-        // 歌詞を開いている間は、ジャケットの場所に歌詞を出す
-        if (showLyrics && lyricsOk && t != null) {
-            LyricsPanel(t, s, vm, actions, if (fits) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth().height(360.dp))
-        } else if (fits) Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-            AlbumArt(t?.albumId ?: 0, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true), 20.dp, bitmap = art)
-        } else AlbumArt(t?.albumId ?: 0, Modifier.padding(horizontal = 28.dp, vertical = 8.dp).fillMaxWidth().aspectRatio(1f), 20.dp, bitmap = art)
-
-        // 曲名・アーティスト・アルバムは 1 行ずつ（長ければ「…」）。歌詞の場所を広く取るため
-        Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 6.dp)) {
-            Text(t?.displayTitle ?: "Nothing playing", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (t != null) {
-                // ネットラジオ：いま流れている曲名（放送局が送ってくる場合）
-                if (t.live) Radio.nowTitle.value?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                Text(t.displayArtist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onArtist(t.groupArtist) })
-                t.album?.takeIf { it.isNotBlank() && !t.live && !t.podcast }?.let { al ->
-                    Text(al, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(enabled = !t.isRemote) { onAlbum(t) })
+        androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
+            when (page) {
+                // ① ジャケットと曲の情報
+                0 -> Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        AlbumArt(t?.albumId ?: 0, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true), 20.dp, bitmap = art)
+                    }
+                    TrackInfo(t, big = true, onArtist = onArtist, onAlbum = onAlbum)
+                }
+                // ② 音量・音色・出力先
+                1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) {
+                    if (s.castName == null) VolumeRow(s.volumeDb, vm::setVolumeDb)
+                    else if (s.amp != null) AmpVolumeRow(s.castName, s.amp, vm::ampSetVolume, vm::ampToggleMute)
+                    else Text(
+                        I18n.f("Playing on {0}. Use the amp’s volume control.", s.castName ?: ""),
+                        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                    )
+                    // 音色はアンプへ送るときも使える（スマホで音色をかけた WAV で送る）
+                    CharacterButtons(s.tone, vm::setTone)
+                    OutputRow(s, onOutput = { showOutput = true }, onSound = { showSound = true }, onDetails = { showDetails = true })
+                }
+                // ③ 歌詞
+                else -> if (lyricsOk && t != null) LyricsPanel(t, s, vm, actions, Modifier.fillMaxSize())
+                else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Lyrics, "No lyrics for this", Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                }
+            }
+        }
+        // ①以外の面では、曲名とアーティストを 1 行ずつ小さく出す
+        if (pager.currentPage != 0) TrackInfo(t, big = false, onArtist = onArtist, onAlbum = onAlbum)
+        s.banner?.let { msg ->
+            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Row(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(msg, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    IconButton(onClick = vm::dismissBanner) { Icon(Icons.Close, "Dismiss") }
                 }
             }
         }
         SeekBar(s, vm::seekTo)
-
-        Row(Modifier.fillMaxWidth().padding(vertical = 0.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             ToggleIcon(Icons.Shuffle, "Shuffle", s.shuffle, vm::toggleShuffle)
             IconButton(onClick = vm::previous, enabled = t != null, modifier = Modifier.size(56.dp)) { Icon(Icons.Prev, "Previous", Modifier.size(36.dp)) }
             FilledIconButton(onClick = vm::togglePlay, enabled = t != null, modifier = Modifier.size(56.dp)) {
@@ -181,27 +206,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             IconButton(onClick = vm::next, enabled = s.index < s.queue.lastIndex || s.repeat == Repeat.ALL, modifier = Modifier.size(56.dp)) { Icon(Icons.Next, "Next", Modifier.size(36.dp)) }
             ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "Repeat", s.repeat != Repeat.OFF, vm::cycleRepeat)
         }
-
-        if (s.castName == null) VolumeRow(s.volumeDb, vm::setVolumeDb)
-        else if (s.amp != null) AmpVolumeRow(s.castName, s.amp, vm::ampSetVolume, vm::ampToggleMute)
-        else Text(
-            I18n.f("Playing on {0}. Use the amp’s volume control.", s.castName ?: ""),
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
-        )
-        // 音色はアンプへ送るときも使える（スマホで音色をかけた WAV で送る）
-        CharacterButtons(s.tone, vm::setTone)
-        StatusRow(s, onRoute = { showDetails = true }, onSound = { showSound = true })
-
-        s.banner?.let { msg ->
-            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(msg, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    TextButton(onClick = vm::dismissBanner) { Text("Dismiss") }
-                }
-            }
-        }
-        Spacer(Modifier.height(if (fits) 8.dp else 24.dp))
-    }
+        Spacer(Modifier.height(12.dp))
     }
 
     if (showDetails) ModalBottomSheet(onDismissRequest = { showDetails = false }) { DetailsSheet(s) }
@@ -214,6 +219,57 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     }
     if (showQueue) ModalBottomSheet(onDismissRequest = { showQueue = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         QueueSheet(s, vm)
+    }
+}
+
+/** 曲名・アーティスト・アルバムを 1 行ずつ。big = ①の面（大きめ）、それ以外は曲名とアーティストだけ小さく。 */
+@Composable
+private fun TrackInfo(t: Track?, big: Boolean, onArtist: (String) -> Unit, onAlbum: (Track) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = if (big) 8.dp else 2.dp)) {
+        Text(t?.displayTitle ?: "Nothing playing", style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (t == null) return@Column
+        // ネットラジオ：いま流れている曲名（放送局が送ってくる場合）
+        if (t.live) Radio.nowTitle.value?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        Text(t.displayArtist, style = if (big) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onArtist(t.groupArtist) })
+        if (big) t.album?.takeIf { it.isNotBlank() && !t.live && !t.podcast }?.let { al ->
+            Text(al, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clickable(enabled = !t.isRemote) { onAlbum(t) })
+        }
+    }
+}
+
+/**
+ * ②の面の出力の行：経路の状態（色付きの点と短い説明。読むだけ）と、ピクトグラムのボタン 3 つ
+ * （出力先の選択・サウンド設定〈有効な処理の数を小さく添える〉・再生の詳細）。
+ */
+@Composable
+private fun OutputRow(s: UiState, onOutput: () -> Unit, onSound: () -> Unit, onDetails: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val dot = when { s.routeOk == true -> Color(0xFF34C759); s.routeOk == false -> Color(0xFFFFB020); else -> c.outline }
+    val playing = s.current != null && s.route.isNotEmpty() && s.routeOk != null
+    val routeText = if (playing) routeLabel(s.route) + (s.bitExact?.let { " · " + tr(if (it) "Unprocessed" else "Processed") } ?: "") else routeLabel(s.usbName ?: "No output device")
+    val active = listOf(s.bandOpt, s.normalize, s.crossfeed, s.loudComp).count { it }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            @Composable fun Pict(ic: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, badge: String?, onClick: () -> Unit) {
+                Box(Modifier.size(52.dp).clip(CircleShape).background(if (on) c.primary else c.surfaceVariant).clickable(onClickLabel = tr(label), onClick = onClick)
+                    .semantics { contentDescription = tr(label) }, contentAlignment = Alignment.Center) {
+                    Icon(ic, null, Modifier.size(26.dp), tint = if (on) c.onPrimary else c.onSurfaceVariant)
+                    if (badge != null) androidx.compose.material3.Text(badge, Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 6.dp),
+                        style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = if (on) c.onPrimary else c.primary)
+                }
+            }
+            Pict(if (s.castName != null) Icons.Speaker else Icons.Phone, "Output", s.castName != null, null, onOutput)
+            Pict(Icons.Tune, "Sound", active > 0, if (active > 0) active.toString() else null, onSound)
+            Pict(Icons.Info2, "Playback details", false, null, onDetails)
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(8.dp))
+            androidx.compose.material3.Text(routeText, style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -381,12 +437,16 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (loading || aligning) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp))
                 else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("No lyrics found", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
-                    Spacer(Modifier.height(4.dp))
-                    TextButton(onClick = paste) { Text("Paste lyrics") }
-                    TextButton(onClick = genius) { Text("Search on Genius") }
-                    TextButton(onClick = fromPhoto) { Text("Read lyrics from a photo") }
-                    TextButton(onClick = { LyricsStore.forget(t); tried = false }) { Text("Retry") }
+                    Icon(Icons.Lyrics, "No lyrics found", Modifier.size(40.dp), tint = c.onSurfaceVariant.copy(alpha = 0.4f))
+                    Spacer(Modifier.height(12.dp))
+                    // 歌詞の入手：貼り付け・Genius で探す・写真から・探し直す（ピクトグラム。長押しで名前）
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        listOf(Triple(Icons.Paste, "Paste lyrics", paste), Triple(Icons.Globe, "Search on Genius", genius),
+                            Triple(Icons.Photo, "Read lyrics from a photo", fromPhoto), Triple(Icons.Search, "Retry") { LyricsStore.forget(t); tried = false }).forEach { (ic, label, act) ->
+                            FilledTonalIconButton(onClick = act, Modifier.size(52.dp)) { Icon(ic, label, Modifier.size(24.dp)) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                     note?.let { androidx.compose.material3.Text(it, style = MaterialTheme.typography.labelSmall, color = c.primary, textAlign = TextAlign.Center) }
                 }
             }
@@ -445,11 +505,11 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
             Box {
                 IconButton(onClick = { open = true }, Modifier.size(32.dp)) { Icon(Icons.More, "Lyrics", Modifier.size(18.dp), tint = c.onSurfaceVariant.copy(alpha = 0.7f)) }
                 DropdownMenu(open, onDismissRequest = { open = false }) {
-                    DropdownMenuItem(text = { Text("Paste lyrics") }, onClick = { open = false; paste() })
-                    DropdownMenuItem(text = { Text("Search on Genius") }, onClick = { open = false; genius() })
-                    DropdownMenuItem(text = { Text("Read lyrics from a photo") }, onClick = { open = false; fromPhoto() })
+                    DropdownMenuItem(text = { Text("Paste lyrics") }, leadingIcon = { Icon(Icons.Paste, null) }, onClick = { open = false; paste() })
+                    DropdownMenuItem(text = { Text("Search on Genius") }, leadingIcon = { Icon(Icons.Globe, null) }, onClick = { open = false; genius() })
+                    DropdownMenuItem(text = { Text("Read lyrics from a photo") }, leadingIcon = { Icon(Icons.Photo, null) }, onClick = { open = false; fromPhoto() })
                     if ((!l.fromTag || l.changed || adj != 0L) && !aligning && !saved && actions.saveLyrics != null && TagEditor.editable(t))
-                        DropdownMenuItem(text = { Text("Save to tags") }, onClick = {
+                        DropdownMenuItem(text = { Text("Save to tags") }, leadingIcon = { Icon(Icons.Save, null) }, onClick = {
                             open = false
                             val lines = if (adj != 0L) l.lines.map { if (it.timeMs < 0) it else it.copy(timeMs = (it.timeMs + adj).coerceAtLeast(0), words = it.words.map { (w, x) -> (w + adj).coerceAtLeast(0) to x }) } else l.lines
                             val text = if (l.synced && (adj != 0L || l.changed)) LyricsAlign.toLrc(lines) else l.text
@@ -459,7 +519,7 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                             LyricsStore.remember(t, nl); lyr = nl; setAdj(0); saved = true
                         })
                     if ((l.original != null || adj != 0L) && !aligning)
-                        DropdownMenuItem(text = { Text("Undo auto-correction") }, onClick = {
+                        DropdownMenuItem(text = { Text("Undo auto-correction") }, leadingIcon = { Icon(Icons.Undo, null) }, onClick = {
                             open = false; l.original?.let { o -> lyr = o; LyricsStore.remember(t, o) }; setAdj(0); saved = false
                         })
                 }

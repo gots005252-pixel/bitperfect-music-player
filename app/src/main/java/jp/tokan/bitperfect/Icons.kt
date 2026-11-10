@@ -238,4 +238,13 @@ object Icons {
     }
     val Queue = icon("queue") { rect(3f, 6f, 15f, 8f); rect(3f, 10f, 15f, 12f); rect(3f, 14f, 11f, 16f); moveTo(17f, 10f); lineTo(17f, 18f); lineTo(22f, 14f); close() }
     val PlaylistAdd = icon("pladd") { rect(3f, 6f, 15f, 8f); rect(3f, 10f, 15f, 12f); rect(3f, 14f, 11f, 16f); rect(17f, 10f, 19f, 20f); rect(14f, 14f, 22f, 16f) }
+
+    // 貼り付け（クリップボード）
+    val Paste = icon("paste") { rect(5f, 4f, 19f, 22f); rect(7f, 6.5f, 17f, 20f); rect(9f, 2f, 15f, 5.5f); rect(9f, 10f, 15f, 11.5f); rect(9f, 14f, 15f, 15.5f) }
+    // 写真
+    val Photo = icon("photo") { rect(3f, 5f, 21f, 19f); rect(5f, 7f, 19f, 17f); moveTo(6f, 16f); lineTo(10f, 10.5f); lineTo(13f, 14f); lineTo(15f, 12f); lineTo(18f, 16f); close(); rect(15f, 8f, 17f, 10f) }
+    // タグに保存（下向きの矢印と受け皿）
+    val Save = icon("save") { rect(11f, 3f, 13f, 11f); moveTo(7f, 11f); lineTo(17f, 11f); lineTo(12f, 16.5f); close(); rect(4f, 18.5f, 20f, 20.5f); rect(4f, 15f, 6f, 18.5f); rect(18f, 15f, 20f, 18.5f) }
+    // 元に戻す
+    val Undo = icon("undo") { moveTo(6.50f, 13.50f); lineTo(6.66f, 12.05f); lineTo(7.14f, 10.68f); lineTo(7.92f, 9.45f); lineTo(8.95f, 8.42f); lineTo(10.18f, 7.64f); lineTo(11.55f, 7.16f); lineTo(13.00f, 7.00f); lineTo(14.45f, 7.16f); lineTo(15.82f, 7.64f); lineTo(17.05f, 8.42f); lineTo(18.08f, 9.45f); lineTo(18.86f, 10.68f); lineTo(19.34f, 12.05f); lineTo(19.50f, 13.50f); lineTo(17.50f, 13.50f); lineTo(17.39f, 12.50f); lineTo(17.05f, 11.55f); lineTo(16.52f, 10.69f); lineTo(15.81f, 9.98f); lineTo(14.95f, 9.45f); lineTo(14.00f, 9.11f); lineTo(13.00f, 9.00f); lineTo(12.00f, 9.11f); lineTo(11.05f, 9.45f); lineTo(10.19f, 9.98f); lineTo(9.48f, 10.69f); lineTo(8.95f, 11.55f); lineTo(8.61f, 12.50f); lineTo(8.50f, 13.50f); close(); moveTo(4.5f, 13.5f); lineTo(10.5f, 13.5f); lineTo(7.5f, 18f); close() }
 }

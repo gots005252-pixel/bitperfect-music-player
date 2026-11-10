@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -275,15 +276,15 @@ private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
         val tone = "Character" to tr(CHARACTER_INFO)
         Surface(shape = RoundedCornerShape(20.dp), color = c.surfaceVariant.copy(alpha = 0.35f)) {
             Column(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
-                GridRow("Sound source") {
-                    Cell(Icons.Original, "Original", t.source == ToneSettings.ORIGINAL, help = tone) { vm.setTone(t.copy(source = ToneSettings.ORIGINAL)) }
+                GridRow("Source") {
+                    Cell(Icons.Original, "Off", t.source == ToneSettings.ORIGINAL, help = tone) { vm.setTone(t.copy(source = ToneSettings.ORIGINAL)) }
                     Cell(Icons.Radio, "AM", t.source == ToneSettings.AM, "AM", tone) { vm.setTone(t.copy(source = ToneSettings.AM)) }
                     Cell(Icons.Radio, "FM", t.source == ToneSettings.FM, "FM", tone) { vm.setTone(t.copy(source = ToneSettings.FM)) }
                     Cell(Icons.Cassette, "Cassette", t.source == ToneSettings.CASSETTE, help = tone) { vm.setTone(t.copy(source = ToneSettings.CASSETTE)) }
                     Cell(Icons.Vinyl, "Vinyl", t.source == ToneSettings.VINYL, help = tone) { vm.setTone(t.copy(source = ToneSettings.VINYL)) }
                 }
-                GridRow("Amplifier") {
-                    Cell(Icons.Original, "Original", t.amp == ToneSettings.ORIGINAL, help = tone) { vm.setTone(t.copy(amp = ToneSettings.ORIGINAL)) }
+                GridRow("Amp") {
+                    Cell(Icons.Original, "Off", t.amp == ToneSettings.ORIGINAL, help = tone) { vm.setTone(t.copy(amp = ToneSettings.ORIGINAL)) }
                     Cell(Icons.Boombox, "Boombox", t.amp == ToneSettings.BOOMBOX, help = tone) { vm.setTone(t.copy(amp = ToneSettings.BOOMBOX)) }
                     Cell(Icons.Car, "Car", t.amp == ToneSettings.CAR, help = tone) { vm.setTone(t.copy(amp = ToneSettings.CAR)) }
                     Cell(Icons.Tube, "Tube", t.amp == ToneSettings.TUBE, help = tone) { vm.setTone(t.copy(amp = ToneSettings.TUBE)) }
@@ -291,33 +292,33 @@ private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
                 GridRow("Speaker") {
                     Cell(Icons.Stereo, "Stereo", t.speaker == ToneSettings.STEREO, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.STEREO)) }
                     Cell(Icons.Mono, "Mono", t.speaker == ToneSettings.MONO, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.MONO)) }
-                    Cell(Icons.Earphones, "Earphones", t.speaker == ToneSettings.EARPHONES, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.EARPHONES)) }
-                    Cell(Icons.Headphones, "Headphones", t.speaker == ToneSettings.HEADPHONES, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.HEADPHONES)) }
+                    Cell(Icons.Earphones, "Earbuds", t.speaker == ToneSettings.EARPHONES, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.EARPHONES)) }
+                    Cell(Icons.Headphones, "Phones", t.speaker == ToneSettings.HEADPHONES, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.HEADPHONES)) }
                 }
                 GridRow("Vocal") {
-                    Cell(Icons.Original, "Original", !t.karaoke, help = tone) { vm.setTone(t.copy(karaoke = false)) }
+                    Cell(Icons.Original, "Off", !t.karaoke, help = tone) { vm.setTone(t.copy(karaoke = false)) }
                     Cell(Icons.Karaoke, "Karaoke", t.karaoke, help = tone) { vm.setTone(t.copy(karaoke = true)) }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp), color = c.outlineVariant.copy(alpha = 0.5f))
                 // 補正：音量をそろえる（曲ごと／連続。どちらか 1 つかオフ）・帯域・クロスフィード・ラウドネス
-                GridRow("Correction") {
+                GridRow("Process") {
                     val per = s.normalize && s.wholeTrack; val ada = s.normalize && !s.wholeTrack
-                    Cell(Icons.Level, "Level per track", per, help = "Volume leveling" to tr("Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).")) {
+                    Cell(Icons.Level, "Track", per, help = "Volume leveling" to tr("Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).")) {
                         if (per) vm.setNormalize(false) else { vm.setWholeTrack(true); vm.setNormalize(true) }
                     }
-                    Cell(Icons.LevelWave, "Level continuously", ada, help = "Volume leveling" to tr("Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).")) {
+                    Cell(Icons.LevelWave, "Auto", ada, help = "Volume leveling" to tr("Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).")) {
                         if (ada) vm.setNormalize(false) else { vm.setWholeTrack(false); vm.setNormalize(true) }
                     }
-                    Cell(Icons.Band, "Band optimization", s.bandOpt, help = "Band optimization" to tr("Analyzes each track and removes the empty sub-bass and ultrasonic ranges with 4th-order filters, so the amplifier and headphones spend nothing on bands that carry no music.")) { vm.setBandOpt(!s.bandOpt) }
-                    Cell(Icons.Crossfeed, "Crossfeed", s.crossfeed, help = "Crossfeed" to tr("For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.")) { vm.setCrossfeed(!s.crossfeed) }
-                    Cell(Icons.Loud, "Loudness compensation", s.loudComp, help = "Loudness compensation" to tr("Our ears lose bass at low volume. When on, lowering the in-app volume raises bass (below 180 Hz) and a little treble to about 70% of the ISO 226 equal-loudness correction. When off, the volume changes without changing the tonal balance.")) { vm.setLoudComp(!s.loudComp) }
+                    Cell(Icons.Band, "Band", s.bandOpt, help = "Band optimization" to tr("Analyzes each track and removes the empty sub-bass and ultrasonic ranges with 4th-order filters, so the amplifier and headphones spend nothing on bands that carry no music.")) { vm.setBandOpt(!s.bandOpt) }
+                    Cell(Icons.Crossfeed, "X-feed", s.crossfeed, help = "Crossfeed" to tr("For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.")) { vm.setCrossfeed(!s.crossfeed) }
+                    Cell(Icons.Loud, "Loud", s.loudComp, help = "Loudness compensation" to tr("Our ears lose bass at low volume. When on, lowering the in-app volume raises bass (below 180 Hz) and a little treble to about 70% of the ISO 226 equal-loudness correction. When off, the volume changes without changing the tonal balance.")) { vm.setLoudComp(!s.loudComp) }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp), color = c.outlineVariant.copy(alpha = 0.5f))
                 // 出力：再生先（このスマホ／アンプ）・つながっている機器（USB DAC 直結なら主色）・経路の状態（読むだけ）
                 GridRow("Output") {
                     val bitPerfect = s.dacFormats.isNotEmpty()
-                    Cell(if (s.castName != null) Icons.Speaker else Icons.Phone, s.castName ?: "This phone", s.castName != null, onClick = onOutput)
-                    Cell(Icons.Headphones, s.usbName ?: "Phone speaker", bitPerfect) {
+                    Cell(if (s.castName != null) Icons.Speaker else Icons.Phone, s.castName ?: "Phone", s.castName != null, onClick = onOutput)
+                    Cell(Icons.Headphones, s.usbName ?: "Built-in", bitPerfect) {
                         info = (s.usbName ?: tr("No device connected")) to ((s.usbDevice ?: tr("Connect a USB DAC, wired headphones or a Bluetooth device.")) +
                             if (bitPerfect) "\n\n" + tr("Bit-perfect formats:") + "\n" + s.dacFormats.joinToString("\n") { "• $it" }
                             else "\n\n" + tr("This device plays through the system mixer (Bluetooth always does)."))
@@ -348,9 +349,9 @@ private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
 @Composable
 private fun FitCaption(text: String, color: Color) {
     var size by remember(text) { mutableStateOf(11f) }
-    androidx.compose.material3.Text(text, Modifier.padding(top = 3.dp), color = color, fontSize = size.sp, lineHeight = (size + 2).sp,
-        maxLines = 1, softWrap = false, textAlign = TextAlign.Center,
-        onTextLayout = { r -> if (r.didOverflowWidth && size > 7.5f) size -= 0.5f })
+    androidx.compose.material3.Text(text, Modifier.fillMaxWidth().padding(top = 3.dp).clipToBounds(), color = color, fontSize = size.sp, lineHeight = (size + 2).sp,
+        maxLines = 1, softWrap = false, textAlign = TextAlign.Center, overflow = TextOverflow.Clip,
+        onTextLayout = { r -> if (r.didOverflowWidth && size > 7f) size -= 0.5f })
 }
 
 /**
@@ -390,9 +391,9 @@ private fun SoundPicts(s: UiState, vm: PlayerEngine) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             Pict(Icons.Level, "Volume leveling", s.normalize, tr("Leveling"), info = tr("Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).")) { vm.setNormalize(!s.normalize) }
-            Pict(Icons.Band, "Band optimization", s.bandOpt, tr("Band"), info = tr("Analyzes each track and removes the empty sub-bass and ultrasonic ranges with 4th-order filters, so the amplifier and headphones spend nothing on bands that carry no music.")) { vm.setBandOpt(!s.bandOpt) }
-            Pict(Icons.Headphones, "Crossfeed", s.crossfeed, tr("Crossfeed"), info = tr("For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.")) { vm.setCrossfeed(!s.crossfeed) }
-            Pict(Icons.Loud, "Loudness compensation", s.loudComp, tr("Loudness"), info = tr("Our ears lose bass at low volume. When on, lowering the in-app volume raises bass (below 180 Hz) and a little treble to about 70% of the ISO 226 equal-loudness correction. When off, the volume changes without changing the tonal balance.")) { vm.setLoudComp(!s.loudComp) }
+            Pict(Icons.Band, "Band", s.bandOpt, tr("Band"), info = tr("Analyzes each track and removes the empty sub-bass and ultrasonic ranges with 4th-order filters, so the amplifier and headphones spend nothing on bands that carry no music.")) { vm.setBandOpt(!s.bandOpt) }
+            Pict(Icons.Headphones, "X-feed", s.crossfeed, tr("Crossfeed"), info = tr("For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.")) { vm.setCrossfeed(!s.crossfeed) }
+            Pict(Icons.Loud, "Loud", s.loudComp, tr("Loudness"), info = tr("Our ears lose bass at low volume. When on, lowering the in-app volume raises bass (below 180 Hz) and a little treble to about 70% of the ISO 226 equal-loudness correction. When off, the volume changes without changing the tonal balance.")) { vm.setLoudComp(!s.loudComp) }
         }
         if (s.normalize) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Pict(Icons.Note, "Per track", s.wholeTrack, size = 36.dp) { vm.setWholeTrack(true) }
@@ -594,6 +595,13 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
         while (playing) { kotlinx.coroutines.delay(40); pos = base + (android.os.SystemClock.elapsedRealtime() - t0) }
     }
     val l = lyr
+    // 表示言語と違う言葉の行には訳を付ける（⋮ で切り替え、次回も残す）
+    val uiPrefs = remember { ctx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
+    var showTrans by remember { mutableStateOf(uiPrefs.getBoolean("lyricsTrans", true)) }
+    var trans by remember(l?.text) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(l?.text, showTrans) {
+        if (showTrans && l != null) trans = LyricsTranslate.translate(t.uri.toString() + "#" + l.text.hashCode(), l.lines.map { it.text })
+    }
     Box(modifier.padding(horizontal = 20.dp)) {
         if (l == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -657,6 +665,12 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                     }
                     FitLine(ann, mod, style, c.primary)
                 } else FitLine(androidx.compose.ui.text.AnnotatedString(text), mod, style, col)
+                // 訳（表示言語と違う言葉の行だけ）
+                if (showTrans) trans[line.text.trim()]?.let { tx ->
+                    androidx.compose.material3.Text(tx, Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        style = if (now) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                        color = (if (now) c.primary else c.onSurfaceVariant).copy(alpha = if (past) 0.5f else 0.8f))
+                }
             }
             item { Spacer(Modifier.height(120.dp)) }
         }
@@ -670,6 +684,8 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                     DropdownMenuItem(text = { Text("Paste lyrics") }, leadingIcon = { Icon(Icons.Paste, null) }, onClick = { open = false; paste() })
                     DropdownMenuItem(text = { Text("Search on Genius") }, leadingIcon = { Icon(Icons.Globe, null) }, onClick = { open = false; genius() })
                     DropdownMenuItem(text = { Text("Read lyrics from a photo") }, leadingIcon = { Icon(Icons.Photo, null) }, onClick = { open = false; fromPhoto() })
+                    DropdownMenuItem(text = { Text(if (showTrans) "Hide translation" else "Show translation") }, leadingIcon = { Icon(Icons.Globe, null) },
+                        onClick = { open = false; showTrans = !showTrans; uiPrefs.edit().putBoolean("lyricsTrans", showTrans).apply() })
                     if ((!l.fromTag || l.changed || adj != 0L) && !aligning && !saved && actions.saveLyrics != null && TagEditor.editable(t))
                         DropdownMenuItem(text = { Text("Save to tags") }, leadingIcon = { Icon(Icons.Save, null) }, onClick = {
                             open = false

@@ -66,7 +66,7 @@ object PlaylistLog {
 
     fun share(ctx: Context, kind: String) {
         val i = Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, "Tokan Player playlist log: " + SmartLists.title(kind))
+            .putExtra(Intent.EXTRA_SUBJECT, "Tuneingam playlist log: " + SmartLists.title(kind))
             .putExtra(Intent.EXTRA_TEXT, read(ctx, kind).takeLast(200_000))
         runCatching { ctx.startActivity(Intent.createChooser(i, tr("Send log")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }

@@ -66,7 +66,7 @@ jobs:
       - uses: actions/upload-artifact@v5
         if: success()
         with:
-          name: BitPerfectPlayer-apk
+          name: Tuneingam-apk
           path: app/build/outputs/apk/release/app-release.apk
       - name: Publish APK to Releases (per build, never overwritten)
         if: success() && github.ref == 'refs/heads/main'
@@ -74,7 +74,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           N=${{ github.run_number }}
-          F=BitPerfectPlayer-b$N.apk
+          F=Tuneingam-b$N.apk
           cp app/build/outputs/apk/release/app-release.apk "$F"
           SUM=$(sha256sum "$F" | cut -c1-16)
           gh release delete latest --yes --cleanup-tag || true

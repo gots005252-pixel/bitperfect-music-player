@@ -101,7 +101,7 @@ fun BurnScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, initialPlaylis
                         "Most USB DVD writers (the kind sold for PCs) can make audio CDs.",
                         "Use a USB-C OTG adapter. If the drive doesn't spin, give it more power (Y cable or powered hub).",
                     ), "Search again") { Burner.start(ctx) }
-                    BurnState.Phase.NEED_PERMISSION -> Guide(Icons.Disc, "Allow access to the drive", listOf("Tap “OK” in the dialog to let Tokan Player use the USB drive."), "Search again") { Burner.start(ctx) }
+                    BurnState.Phase.NEED_PERMISSION -> Guide(Icons.Disc, "Allow access to the drive", listOf("Tap “OK” in the dialog to let Tuneingam use the USB drive."), "Search again") { Burner.start(ctx) }
                     BurnState.Phase.NOT_CD_DRIVE -> Guide(Icons.Warn, "This USB device isn't a CD drive", listOf("Connect a USB CD/DVD drive, then search again."), "Search again") { Burner.start(ctx) }
                     BurnState.Phase.NO_DISC -> Guide(Icons.Disc, "Insert a blank CD-R", listOf("CD-R works in almost every CD player. CD-RW can be erased and reused, but some older players can't read it."), "Check the disc") { Burner.start(ctx) }
                     else -> DiscRow(s)

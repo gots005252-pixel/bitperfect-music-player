@@ -16,7 +16,7 @@ import javax.crypto.spec.SecretKeySpec
  *  - セグメントは MPEG-TS（AAC / MP3 を取り出す）または ID3 付きの生 AAC / MP3。AES-128 の暗号化にも対応
  *  - fMP4（CMAF）のセグメントは未対応（IOException）
  */
-class HlsStream(url: String, private val ua: String = "TokanPlayer") : InputStream() {
+class HlsStream(url: String, private val ua: String = "Tuneingam") : InputStream() {
     private var mediaUrl: String
     private var lastSeq = -1L
     private var targetMs = 6000L

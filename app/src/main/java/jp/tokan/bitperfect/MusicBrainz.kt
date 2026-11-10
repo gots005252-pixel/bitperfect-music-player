@@ -25,7 +25,7 @@ data class DiscInfo(
  * 送るのはディスクの目次から計算した ID だけ。
  */
 object MusicBrainz {
-    private const val UA = "TokanPlayer/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
+    private const val UA = "Tuneingam/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
 
     /** 音楽トラックだけの目次（CD-EXTRA のデータトラックは除き、終わりをその手前にする）。 */
     private fun audioPart(toc: CdToc): Triple<List<CdTrack>, Int, Int> {

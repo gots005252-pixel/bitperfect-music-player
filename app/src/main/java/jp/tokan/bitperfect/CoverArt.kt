@@ -72,7 +72,7 @@ object CoverArt {
         val tracks: Int = 0, val year: Int = 0,
     )
 
-    private const val UA = "TokanPlayer/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
+    private const val UA = "Tuneingam/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
     /** content:// の画像（フォルダ内のジャケット）を読むため。 */
     @Volatile var app: android.content.Context? = null
     /** 端末内のアルバム（似た名前のアルバムの画像を流用するため）。 */

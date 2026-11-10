@@ -151,7 +151,7 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
                 "Use a USB-C OTG adapter (or a drive with a USB-C cable).",
                 "If the disc doesn't spin, give the drive more power: a drive with its own power supply, a Y cable, or a powered USB hub.",
             ), "Search again") { Ripper.start(ctx) } }
-            RipState.Phase.NEED_PERMISSION -> withSettings { Guide(Icons.Disc, "Allow access to the drive", listOf("Tap “OK” in the dialog to let Tokan Player use the USB drive."), "Search again") { Ripper.start(ctx) } }
+            RipState.Phase.NEED_PERMISSION -> withSettings { Guide(Icons.Disc, "Allow access to the drive", listOf("Tap “OK” in the dialog to let Tuneingam use the USB drive."), "Search again") { Ripper.start(ctx) } }
             RipState.Phase.NOT_CD_DRIVE -> withSettings { Guide(Icons.Warn, "This USB device isn't a CD drive", listOf("Connect a USB CD/DVD drive, then search again."), "Search again") { Ripper.start(ctx) } }
             RipState.Phase.NO_DISC -> withSettings { Guide(Icons.Disc, "Insert a music CD", listOf("The disc is read automatically once it's in the drive."), "Read disc") { Ripper.start(ctx) } }
             RipState.Phase.ERROR -> withSettings { Guide(Icons.Warn, "Couldn't read the disc", listOfNotNull(s.message, tr("Check the cable and the drive's power, then try again.")), "Try again") { Ripper.start(ctx) } }

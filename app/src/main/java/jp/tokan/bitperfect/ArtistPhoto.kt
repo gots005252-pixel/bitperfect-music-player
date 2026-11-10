@@ -179,7 +179,7 @@ object ArtistPhotos {
         Lan.require(url)
         return (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000; readTimeout = 15000; instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "TokanPlayer/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )")
+            setRequestProperty("User-Agent", "Tuneingam/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )")
         }
     }
 

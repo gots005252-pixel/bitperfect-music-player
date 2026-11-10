@@ -86,7 +86,7 @@ object LocalServer {
             Lan.require(url)
             val c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
                 connectTimeout = 8000; readTimeout = 20000; instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "TokanPlayer/1.0 (Android; podcast)")
+                setRequestProperty("User-Agent", "Tuneingam/1.0 (Android; podcast)")
                 if (range != null) setRequestProperty("Range", range)
             }
             when (c.responseCode) {

@@ -39,7 +39,7 @@ class PodcastFeed(val show: PodcastShow, val episodes: List<Episode>, val serial
  * 登録番組と再生位置は端末内（アプリ専用領域）に保存する。
  */
 object Podcasts {
-    private const val UA = "TokanPlayer/1.0 (Android; podcast)"
+    private const val UA = "Tuneingam/1.0 (Android; podcast)"
     private const val DONE = -1L
 
     /** 登録番組（画面がそのまま監視できる状態）。 */

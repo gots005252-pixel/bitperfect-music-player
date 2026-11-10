@@ -132,7 +132,7 @@ class M4aWriter(private val file: File, private val sampleRate: Int, private val
             m.write(box("ilst") { l ->
                 fun text(name: String, v: String) { if (v.isNotBlank()) l.write(item(name, 1, v.toByteArray(Charsets.UTF_8))) }
                 text("©nam", t.title); text("©ART", t.artist); text("©alb", t.album); text("aART", t.albumArtist)
-                text("©day", t.year); text("©too", "Tokan Player")
+                text("©day", t.year); text("©too", "Tuneingam")
                 l.write(item("trkn", 0, ByteArray(8).also { b -> b[3] = (t.track).toByte(); b[2] = (t.track shr 8).toByte(); b[5] = t.trackTotal.toByte(); b[4] = (t.trackTotal shr 8).toByte() }))
                 if (t.disc > 0) l.write(item("disk", 0, ByteArray(6).also { b -> b[3] = t.disc.toByte(); b[5] = t.discTotal.toByte() }))
                 t.cover?.let { l.write(item("covr", 13, it)) }
@@ -171,7 +171,7 @@ object Id3 {
         text("TIT2", t.title); text("TPE1", t.artist); text("TALB", t.album); text("TPE2", t.albumArtist)
         text("TRCK", if (t.trackTotal > 0) "${t.track}/${t.trackTotal}" else "${t.track}")
         if (t.disc > 0) text("TPOS", if (t.discTotal > 0) "${t.disc}/${t.discTotal}" else "${t.disc}")
-        text("TYER", t.year); text("TSSE", "Tokan Player")
+        text("TYER", t.year); text("TSSE", "Tuneingam")
         t.cover?.let { frame("APIC", byteArrayOf(0) + "image/jpeg".toByteArray() + byteArrayOf(0, 3, 0) + it) }
         val body = frames.toByteArray()
         val n = body.size
@@ -209,7 +209,7 @@ class WavWriter(private val file: File, private val sampleRate: Int = 44100, pri
                 val b = v.toByteArray(Charsets.UTF_8) + 0.toByte()
                 info.write(id.toByteArray()); info.write(le(b.size)); info.write(b); if (b.size % 2 == 1) info.write(0)
             }
-            sub("INAM", t.title); sub("IART", t.artist); sub("IPRD", t.album); sub("ICRD", t.year); sub("ITRK", t.track.toString()); sub("ISFT", "Tokan Player")
+            sub("INAM", t.title); sub("IART", t.artist); sub("IPRD", t.album); sub("ICRD", t.year); sub("ITRK", t.track.toString()); sub("ISFT", "Tuneingam")
             val list = "INFO".toByteArray() + info.toByteArray()
             raf.writeBytes("LIST"); le32(list.size); raf.write(list)
             val id3 = Id3.tag(t)

@@ -42,7 +42,7 @@ data class Station(
  * 再生できるのは MP3 / AAC の配信（Icecast / SHOUTcast と HLS）。fMP4 の HLS・DRM 付きの局は再生時にエラー表示。
  */
 object Radio {
-    private const val UA = "TokanPlayer/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)"
+    private const val UA = "Tuneingam/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)"
     private val fallbackServers = listOf("de1.api.radio-browser.info", "fi1.api.radio-browser.info", "de2.api.radio-browser.info")
     @Volatile private var server: String? = null
 
@@ -173,7 +173,7 @@ object Radio {
  * ライブ配信（ネットラジオ）のデコーダー。MP3 / AAC のフレームを自前で切り出して MediaCodec に渡す。
  * 長さは不定（durationMs = 0）。通信が途切れたら数回つなぎ直し、それでも駄目なら IOException。
  */
-private const val LIVE_UA = "TokanPlayer/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)"
+private const val LIVE_UA = "Tuneingam/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)"
 
 class LiveSource(private val url: String) : PcmSource {
     private var conn: java.io.Closeable

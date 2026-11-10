@@ -436,7 +436,7 @@ object MusicBrainzNames {
         Lan.require(url)
         val c = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
             connectTimeout = 8000; readTimeout = 15000
-            setRequestProperty("User-Agent", "TokanPlayer/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )")
+            setRequestProperty("User-Agent", "Tuneingam/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )")
             setRequestProperty("Accept", "application/json")
         }
         val json = try { if (c.responseCode == 200) org.json.JSONObject(c.inputStream.bufferedReader().readText()) else return emptyList() } finally { c.disconnect() }

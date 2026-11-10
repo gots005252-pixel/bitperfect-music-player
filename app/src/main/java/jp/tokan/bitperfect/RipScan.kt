@@ -476,7 +476,7 @@ fun NamesGuide(l: ScanLaunchers, query: String, onClose: () -> Unit) {
             }
             Step("Scan the barcode", "Point the camera at the barcode on the back of the case.") { ScanJob.scanBarcode(ctx) }
             Step("Find on Amazon", "Open the CD's page in the app — the track list is read automatically.") { ScanJob.openAmazon(query) }
-            Step("Share from the Amazon app", "On the CD's page in the Amazon app: Share → Tokan Player. Or copy the track list and come back here.", null)
+            Step("Share from the Amazon app", "On the CD's page in the Amazon app: Share → Tuneingam. Or copy the track list and come back here.", null)
             Step("Take a photo", "Photograph the track list on the back cover or the lyric booklet.") { l.takePhoto() }
         }
     }

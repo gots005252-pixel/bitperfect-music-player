@@ -16,7 +16,7 @@ import java.net.URLEncoder
 object ThemeSongs {
     data class Entry(val type: String, val song: String, val performer: String, val work: String)
 
-    private const val UA = "TokanPlayer/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
+    private const val UA = "Tuneingam/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
 
     /** 作品の種類（ja / en の名前から）：anime / drama / film。それ以外（ゲームなど）は null。 */
     private fun classify(typeLabel: String): String? {

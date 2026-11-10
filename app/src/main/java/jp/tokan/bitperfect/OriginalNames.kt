@@ -68,7 +68,7 @@ object OriginalNames {
                 Lan.require(u)
                 val c = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
                     connectTimeout = 10000; readTimeout = 20000
-                    setRequestProperty("User-Agent", "TokanPlayer/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)")
+                    setRequestProperty("User-Agent", "Tuneingam/1.1 (https://github.com/gots005252-pixel/bitperfect-music-player)")
                     setRequestProperty("Accept", "application/json")
                 }
                 try {

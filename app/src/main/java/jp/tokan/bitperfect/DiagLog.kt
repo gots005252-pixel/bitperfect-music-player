@@ -55,7 +55,7 @@ object DiagLog {
             prev?.uncaughtException(t, e)
         }
         val ver = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).let { "${it.versionName} (${if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong()})" } }.getOrDefault("?")
-        add("app", "start · Tokan Player $ver · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        add("app", "start · Tuneingam $ver · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
     }
 
     fun add(tag: String, msg: String) {
@@ -79,7 +79,7 @@ object DiagLog {
     fun share(ctx: Context) {
         val text = read().takeLast(200_000)
         val i = Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, "Tokan Player log")
+            .putExtra(Intent.EXTRA_SUBJECT, "Tuneingam log")
             .putExtra(Intent.EXTRA_TEXT, text)
         runCatching { ctx.startActivity(Intent.createChooser(i, tr("Send log")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }

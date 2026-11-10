@@ -423,7 +423,7 @@ object SmartLists {
 
     private fun feed(url: String): List<String> {
         Lan.require(url)
-        val c = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 15000; setRequestProperty("User-Agent", "TokanPlayer/1.1") }
+        val c = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 15000; setRequestProperty("User-Agent", "Tuneingam/1.1") }
         val xml = try { if (c.responseCode == 200) c.inputStream.bufferedReader().readText() else return emptyList() } finally { c.disconnect() }
         return Regex("<item>.*?<title>(?:<!\\[CDATA\\[)?(.*?)(?:]]>)?</title>(?:.*?<description>(?:<!\\[CDATA\\[)?(.*?)(?:]]>)?</description>)?", RegexOption.DOT_MATCHES_ALL)
             .findAll(xml).map { (it.groupValues[1] + " " + it.groupValues[2]).replace(Regex("<[^>]+>"), " ").replace("&amp;", "&").trim() }.toList()

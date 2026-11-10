@@ -84,7 +84,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
             SettingRow(Icons.Globe, "Language", I18n.languages.firstOrNull { it.first == I18n.mode }?.second ?: tr("System default"), onClick = { sheet = "language" }) { Chevron() }
         }
         item { SettingRow(Icons.Note, "Playback log", tr("For finding the cause of Bluetooth dropouts and stops"), onClick = { sheet = "log" }) { Chevron() } }
-        item { SettingRow(Icons.Info2, "Tokan Player", "$version · ${s.deviceInfo}", active = false) }
+        item { SettingRow(Icons.Info2, "Tuneingam", "$version · ${s.deviceInfo}", active = false) }
     }
 
     when (sheet) {

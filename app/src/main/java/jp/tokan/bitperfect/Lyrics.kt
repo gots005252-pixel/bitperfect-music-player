@@ -309,7 +309,7 @@ object LyricsTags {
  * 曲名・アーティスト・アルバム・長さで探し、長さが ±3 秒以内のものだけを使う（別の版の時刻ずれを避ける）。
  */
 object LyricsFetch {
-    private const val UA = "TokanPlayer/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
+    private const val UA = "Tuneingam/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     private fun get(url: String): String? {

@@ -1,6 +1,7 @@
 package jp.tokan.bitperfect
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -65,23 +66,30 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
             var prov by remember { mutableStateOf(LyricsTranslate.provider(ctx)) }
             var edit by remember { mutableStateOf<String?>(null) }
             SettingRow(Icons.Globe, "Translation service", prov + if (prov == "MyMemory") " · " + tr("free, up to 5,000 characters a day") else "", onClick = { edit = "deepl" }) { Chevron() }
-            edit?.let { which ->
-                var deepl by remember { mutableStateOf(LyricsTranslate.deeplKey(ctx)) }
-                var gemini by remember { mutableStateOf(LyricsTranslate.geminiKey(ctx)) }
+            edit?.let { _ ->
+                val names = listOf("deepl", "claude", "openaiUrl", "openai", "openaiModel", "gemini")
+                val v = remember { androidx.compose.runtime.mutableStateMapOf<String, String>().apply { names.forEach { put(it, LyricsTranslate.get(ctx, it)) } } }
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { edit = null },
-                    confirmButton = { androidx.compose.material3.TextButton(onClick = { LyricsTranslate.setKeys(ctx, deepl, gemini); prov = LyricsTranslate.provider(ctx); edit = null }) { Text("Save") } },
+                    confirmButton = { androidx.compose.material3.TextButton(onClick = { LyricsTranslate.set(ctx, v.toMap()); prov = LyricsTranslate.provider(ctx); edit = null }) { Text("Save") } },
                     dismissButton = { androidx.compose.material3.TextButton(onClick = { edit = null }) { Text("Cancel") } },
                     title = { Text("Translation service") },
                     text = {
-                        Column {
-                            Text("Lines in another language get a translation in the app’s language. Only the lyric lines are sent. With no key, the free MyMemory service is used.",
+                        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                            Text("Lines in another language get a translation in the app’s language. Only the lyric lines are sent. Services with a key are tried from the top; with no key, the free MyMemory service is used.",
                                 style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
-                            androidx.compose.material3.OutlinedTextField(deepl, { deepl = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
-                                label = { Text("DeepL API key (free: 500,000 characters a month)") })
-                            androidx.compose.material3.OutlinedTextField(gemini, { gemini = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
-                                label = { Text("Gemini API key") })
-                            Text("Gemini’s free tier may use what is sent to improve Google’s products.", Modifier.padding(top = 6.dp),
+                            @Composable fun Field(key: String, label: String, hint: String? = null) =
+                                androidx.compose.material3.OutlinedTextField(v[key].orEmpty(), { v[key] = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
+                                    label = { Text(label) }, placeholder = hint?.let { h -> { androidx.compose.material3.Text(h) } })
+                            Field("deepl", "DeepL API key (free: 500,000 characters a month)")
+                            Field("claude", "Claude API key (Anthropic)")
+                            Text("OpenAI-compatible service (OpenAI, OpenRouter, Groq, DeepSeek, Mistral…)", Modifier.padding(top = 12.dp),
+                                style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+                            Field("openaiUrl", "Address", LyricsTranslate.OPENAI_URL)
+                            Field("openai", "API key")
+                            Field("openaiModel", "Model name", "gpt-…")
+                            Field("gemini", "Gemini API key")
+                            Text("Generative AI services charge or count usage against your own key. Gemini’s free tier may use what is sent to improve Google’s products.", Modifier.padding(top = 6.dp),
                                 style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
                         }
                     },

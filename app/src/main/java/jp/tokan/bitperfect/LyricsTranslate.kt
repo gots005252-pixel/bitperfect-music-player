@@ -15,20 +15,39 @@ import java.net.URLEncoder
  *
  * 使う順番（鍵は利用者が設定で入れる。アプリには埋め込まない＝全利用者で無料枠を分け合わない・鍵を抜かれない）：
  *  1. DeepL API（無料版は月 50 万文字。行ごとに元の言語を判定して返すので、表示言語と同じ行は除ける）
- *  2. Gemini API（生成 AI。無料枠では送った文が Google の改善に使われることがある）
+ *  2. 生成 AI（版 152〜）：Claude（Anthropic）→ OpenAI 互換の窓口（OpenAI・OpenRouter・Groq・DeepSeek・Mistral など。
+ *     URL とモデル名を利用者が指定）→ Gemini（無料枠では送った文が Google の改善に使われることがある）
  *  3. MyMemory（登録不要。1 日 5,000 文字まで・1 回 500 バイトまで。品質は控えめ）
  * どの場合も、送るのは歌詞の行と言語の指定だけ。
  */
 object LyricsTranslate {
     private const val PREFS = "translate"
-    fun deeplKey(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("deepl", "").orEmpty().trim()
-    fun geminiKey(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("gemini", "").orEmpty().trim()
-    fun setKeys(ctx: Context, deepl: String?, gemini: String?) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
-        deepl?.let { putString("deepl", it.trim()) }; gemini?.let { putString("gemini", it.trim()) }
+    /** 設定の項目：deepl・claude・openai（OpenAI 互換の鍵）・openaiUrl・openaiModel・gemini。 */
+    fun get(ctx: Context, name: String) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(name, "").orEmpty().trim()
+    fun set(ctx: Context, values: Map<String, String>) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+        values.forEach { (k, v) -> putString(k, v.trim()) }
     }.apply().also { synchronized(memo) { memo.clear() } }
+    fun deeplKey(ctx: Context) = get(ctx, "deepl")
+    fun geminiKey(ctx: Context) = get(ctx, "gemini")
+    const val OPENAI_URL = "https://api.openai.com/v1"
+    const val CLAUDE_MODEL = "claude-haiku-5-5"
 
-    /** いま使われる翻訳サービスの名前（設定画面の表示用）。 */
-    fun provider(ctx: Context) = when { deeplKey(ctx).isNotEmpty() -> "DeepL"; geminiKey(ctx).isNotEmpty() -> "Gemini"; else -> "MyMemory" }
+    /** 鍵のあるサービス（使う順）。最後は鍵の要らない MyMemory。 */
+    fun providers(ctx: Context): List<String> = buildList {
+        if (get(ctx, "deepl").isNotEmpty()) add("DeepL")
+        if (get(ctx, "claude").isNotEmpty()) add("Claude")
+        if (get(ctx, "openai").isNotEmpty() && get(ctx, "openaiModel").isNotEmpty()) add(openAiName(ctx))
+        if (get(ctx, "gemini").isNotEmpty()) add("Gemini")
+        add("MyMemory")
+    }
+    /** OpenAI 互換の窓口の表示名（URL から：OpenAI・OpenRouter・Groq・DeepSeek・Mistral など）。 */
+    fun openAiName(ctx: Context): String {
+        val host = runCatching { URL(get(ctx, "openaiUrl").ifEmpty { OPENAI_URL }).host }.getOrNull().orEmpty()
+        return when { "openai.com" in host -> "OpenAI"; "openrouter" in host -> "OpenRouter"; "groq" in host -> "Groq"; "deepseek" in host -> "DeepSeek"; "mistral" in host -> "Mistral"; "x.ai" in host -> "Grok"; else -> host.ifEmpty { "OpenAI" } }
+    }
+
+    /** いま最初に使われる翻訳サービスの名前（設定画面の表示用）。 */
+    fun provider(ctx: Context) = providers(ctx).first()
 
     private val memo = object : LinkedHashMap<String, Map<String, String>>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>?) = size > 20
@@ -95,20 +114,48 @@ object LyricsTranslate {
         return out
     }
 
-    private fun gemini(key: String, lines: List<String>, target: String): Map<String, String> {
+    /** 生成 AI に渡す指示（行の配列を JSON で渡し、同じ数の訳の配列を JSON で受け取る）。 */
+    private fun prompt(lines: List<String>, target: String): String {
         val lang = java.util.Locale.forLanguageTag(if (target == "zh") "zh-CN" else target).getDisplayLanguage(java.util.Locale.ENGLISH)
-        val prompt = "Translate each song lyric line in the JSON array into natural $lang. Keep the order and the number of items. " +
+        return "Translate each song lyric line in the JSON array into natural $lang. Keep the order and the number of items. " +
             "If a line is already in $lang, return an empty string for it. Reply with a JSON array of strings only.\n" + JSONArray(lines).toString()
+    }
+
+    /** 生成 AI の返事（JSON の配列。前後の ``` や説明文は除く）を行の訳に。 */
+    private fun parseArray(text: String, lines: List<String>): Map<String, String> {
+        val t = text.trim()
+        val arr = JSONArray(t.substring(t.indexOf('[').coerceAtLeast(0), (t.lastIndexOf(']') + 1).takeIf { it > 0 } ?: t.length))
+        val out = HashMap<String, String>()
+        for (i in 0 until minOf(arr.length(), lines.size)) arr.optString(i).trim().takeIf { it.isNotEmpty() && it != lines[i].trim() }?.let { out[lines[i]] = it }
+        return out
+    }
+
+    private fun claude(key: String, lines: List<String>, target: String): Map<String, String> {
+        val body = JSONObject().put("model", CLAUDE_MODEL).put("max_tokens", 4096)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt(lines, target)))).toString()
+        val res = JSONObject(http("https://api.anthropic.com/v1/messages", body, mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01")))
+        val parts = res.getJSONArray("content")
+        val text = (0 until parts.length()).map { parts.getJSONObject(it) }.filter { it.optString("type") == "text" }.joinToString("") { it.optString("text") }
+        return parseArray(text, lines)
+    }
+
+    /** OpenAI 互換の窓口（OpenAI・OpenRouter・Groq・DeepSeek・Mistral など。/chat/completions）。 */
+    private fun openAi(base: String, key: String, model: String, lines: List<String>, target: String): Map<String, String> {
+        val body = JSONObject().put("model", model).put("temperature", 0.2)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt(lines, target)))).toString()
+        val res = JSONObject(http(base.trimEnd('/') + "/chat/completions", body, mapOf("Authorization" to "Bearer $key")))
+        return parseArray(res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content"), lines)
+    }
+
+    private fun gemini(key: String, lines: List<String>, target: String): Map<String, String> {
+        val prompt = prompt(lines, target)
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
             .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.2))
             .toString()
         val res = JSONObject(http("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent", body, mapOf("x-goog-api-key" to key)))
         val text = res.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
-        val arr = JSONArray(text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
-        val out = HashMap<String, String>()
-        for (i in 0 until minOf(arr.length(), lines.size)) arr.optString(i).trim().takeIf { it.isNotEmpty() && it != lines[i].trim() }?.let { out[lines[i]] = it }
-        return out
+        return parseArray(text, lines)
     }
 
     private fun myMemory(lines: List<String>, target: String): Map<String, String> {
@@ -136,6 +183,9 @@ object LyricsTranslate {
         if (texts.isEmpty()) return@withContext emptyMap()
         val tries = buildList {
             deeplKey(ctx).takeIf { it.isNotEmpty() }?.let { k -> add("DeepL" to { deepl(k, texts, target) }) }
+            get(ctx, "claude").takeIf { it.isNotEmpty() }?.let { k -> add("Claude" to { claude(k, texts, target) }) }
+            val ok = get(ctx, "openai"); val om = get(ctx, "openaiModel")
+            if (ok.isNotEmpty() && om.isNotEmpty()) add(openAiName(ctx) to { openAi(get(ctx, "openaiUrl").ifEmpty { OPENAI_URL }, ok, om, texts, target) })
             geminiKey(ctx).takeIf { it.isNotEmpty() }?.let { k -> add("Gemini" to { gemini(k, texts, target) }) }
             add("MyMemory" to { myMemory(texts, target) })
         }

@@ -40,6 +40,7 @@ data class UiState(
     val index: Int = -1,
     val playState: PlayState = PlayState.IDLE,
     val positionMs: Long = 0,
+    val outputLatencyMs: Long = 0, // 出力の遅れ（歌詞の表示を耳に届く音に合わせる用）
     val durationMs: Long = 0,
     val seekMark: Long = 0,
     val shuffle: Boolean = false,
@@ -820,12 +821,15 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         positionJob?.cancel()
         positionJob = scope.launch {
-            var tick = 0
+            var tick = 0; var latLogged = 0
             // 止まりの見張り：再生中なのに位置が 10 秒進まなければ、音が止まったとみなして立て直す
             var lastPos = -1L; var still = 0
             while (true) {
                 val exact = (fx?.isIdentity(player.gain) ?: (player.gain == 1f)) && PcmCodec.lossless(fmt, outFmt)
-                _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), fxInfo = fx?.let(::fxLabel), bitExact = exact) }
+                _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), outputLatencyMs = player.outputLatencyMs(), fxInfo = fx?.let(::fxLabel), bitExact = exact) }
+                // 出力の遅れは曲の始めに 1 回だけ記録（約 5 秒後）
+                if (latLogged == 20 && _state.value.playState == PlayState.PLAYING) DiagLog.add("lyrics", "output latency ${_state.value.outputLatencyMs} ms")
+                latLogged++
                 val st = _state.value
                 if (st.playState == PlayState.PLAYING) {
                     if (st.positionMs == lastPos) still++ else { still = 0; lastPos = st.positionMs }

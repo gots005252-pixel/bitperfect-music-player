@@ -355,6 +355,17 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
             useText(text, "Photo")
         }
     }
+    // 「音から自動で合わせる（試験的）」：時刻付きの歌詞を音だけで合わせ直す（元に戻せる）
+    fun autoMatch() {
+        val cur = lyr ?: return
+        scope.launch {
+            aligning = true
+            val nl = LyricsStore.autoAlign(ctx, t, cur)
+            aligning = false
+            lyr = nl; saved = false; setAdj(0)
+            note = tr(if (nl.changed && nl !== cur) "Timing changed — if it got worse, use Undo auto-correction" else "The vocals gave no clear better timing; kept as it was")
+        }
+    }
     val sources: @Composable (Boolean) -> Unit = { inMenu ->
         val paste = { useText(LyricsInput.clipboard(ctx), "Pasted") }
         val genius = { scope.launch { LyricsInput.openGenius(ctx, t) }; note = tr("Copy the lyrics on the page, come back here and tap Paste"); Unit }
@@ -367,6 +378,8 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                     DropdownMenuItem(text = { Text("Paste lyrics") }, onClick = { open = false; paste() })
                     DropdownMenuItem(text = { Text("Search on Genius") }, onClick = { open = false; genius() })
                     DropdownMenuItem(text = { Text("Read lyrics from a photo") }, onClick = { open = false; fromPhoto() })
+                    if (lyr?.synced == true && lyr?.estimated == false && !t.isRemote)
+                        DropdownMenuItem(text = { Text("Match to the vocals automatically (experimental)") }, onClick = { open = false; autoMatch() })
                 }
             }
         } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -378,7 +391,8 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     val playing = s.playState == PlayState.PLAYING
     var pos by remember { mutableStateOf(s.positionMs) }
     LaunchedEffect(s.positionMs, playing) {
-        val base = s.positionMs; val t0 = android.os.SystemClock.elapsedRealtime()
+        // 耳に届いている位置 = 渡した位置 − 出力の遅れ（Bluetooth では数百ミリ秒になることがある）
+        val base = s.positionMs - s.outputLatencyMs; val t0 = android.os.SystemClock.elapsedRealtime()
         pos = base
         while (playing) { kotlinx.coroutines.delay(40); pos = base + (android.os.SystemClock.elapsedRealtime() - t0) }
     }
@@ -398,7 +412,6 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                         l.pinned > 0 -> " · " + I18n.f("{0} lines pinned", l.pinned)
                         l.estimated -> " · " + tr("timing estimated from the vocals")
                         l.changed -> " · " + I18n.f("matched to the vocals ({0})", "%+.1f s".format(l.shiftMs / 1000.0) + if (l.moved > 0) ", " + I18n.f("{0} lines adjusted", l.moved) else "")
-                        l.aligned -> " · " + tr("timing already matches")
                         else -> ""
                     } + if (adj != 0L) " · " + I18n.f("manual {0}", "%+.1f s".format(adj / 1000.0)) else "",
                 Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -471,7 +484,7 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                 text = { Text("Android’s speech recognition asks for the microphone permission. The microphone is not used: the app passes the vocals taken out of the song to the phone’s own (offline) speech recognition.") },
             )
         }
-        if (l.synced && !t.isRemote) androidx.compose.material3.Text(tr("Long-press the line being sung to pin it; the other lines follow."),
+        if (l.synced && !t.isRemote) androidx.compose.material3.Text(tr(if (l.estimated) "Timing was estimated from the vocals and is rough. Long-press the line being sung to pin it; the other lines follow." else "If the timing is off, long-press the line being sung (once near the start, once near the end); the other lines follow."),
             style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
         val list = rememberLazyListState()
         val shown = remember(l) { if (l.synced) Lrc.display(l.lines) else l.lines }
@@ -500,7 +513,7 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                 }
                 val style = if (now) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge
                 // 音から決めきれなかった行は薄く
-                val unsure = l.synced && line.conf < 0.5f && !line.pinned
+                val unsure = l.synced && l.estimated && line.conf < 0.5f && !line.pinned
                 val col = when {
                     !l.synced -> c.onSurface; now -> c.primary
                     past -> c.onSurfaceVariant.copy(alpha = if (unsure) 0.4f else 0.6f)

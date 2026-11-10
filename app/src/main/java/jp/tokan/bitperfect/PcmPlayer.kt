@@ -193,6 +193,27 @@ class PcmPlayer(private val listener: Listener) {
         return (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) * 1000 / t.sampleRate
     }
 
+    private val stamp = android.media.AudioTimestamp()
+    private var latSmooth = -1.0
+
+    /**
+     * 出力の遅れ（ミリ秒）：AudioTrack が「渡した」位置（playbackHeadPosition）と、実際に耳に届いている位置
+     * （AudioTimestamp：その瞬間に出ているフレーム。Bluetooth などの機器側の遅れを含む端末もある）の差。
+     * 歌詞の表示を音に合わせる用。取れなければ 0。急な揺れはならす。
+     */
+    fun outputLatencyMs(): Long {
+        val t = track ?: return 0
+        return try {
+            if (!t.getTimestamp(stamp)) return latSmooth.coerceAtLeast(0.0).toLong()
+            val sr = t.sampleRate.toDouble()
+            val presented = stamp.framePosition + (System.nanoTime() - stamp.nanoTime) * sr / 1e9
+            val head = (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL).toDouble()
+            val lat = ((head - presented) * 1000 / sr).coerceIn(0.0, 800.0)
+            latSmooth = if (latSmooth < 0) lat else latSmooth * 0.9 + lat * 0.1
+            latSmooth.toLong()
+        } catch (_: Exception) { 0 }
+    }
+
     fun routedDevice(): AudioDeviceInfo? = track?.routedDevice
     fun trackFormat(): AudioFormat? = track?.format
 

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -114,9 +115,7 @@ private fun routeColors(ok: Boolean?): Pair<Color, Color> = when (ok) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackActions, onClose: () -> Unit, onArtist: (String) -> Unit, onAlbum: (Track) -> Unit) {
-    var showDetails by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
-    var showSound by remember { mutableStateOf(false) }
     var showOutput by remember { mutableStateOf(false) }
     val t = s.current
     val lyricsOk = t != null && !t.live && !t.podcast
@@ -155,7 +154,6 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                 ("Add to playlist" to { actions.addToPlaylist(t!!) }).takeIf { t != null && !t.podcast && !t.live },
                 ("Go to album" to { onAlbum(t!!) }).takeIf { t != null && !t.isRemote },
                 ("Edit tags…" to { actions.editTags?.invoke(t!!) ?: Unit }).takeIf { t != null && actions.editTags != null && TagEditor.editable(t) },
-                "Playback details" to { showDetails = true },
             ))
         }
         androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
@@ -168,7 +166,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                     TrackInfo(t, big = true, onArtist = onArtist, onAlbum = onAlbum)
                 }
                 // ② 音量・音色・出力先
-                1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) {
+                1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
                     if (s.castName == null) VolumeRow(s.volumeDb, vm::setVolumeDb)
                     else if (s.amp != null) AmpVolumeRow(s.castName, s.amp, vm::ampSetVolume, vm::ampToggleMute)
                     else Text(
@@ -177,7 +175,8 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                     )
                     // 音色はアンプへ送るときも使える（スマホで音色をかけた WAV で送る）
                     CharacterButtons(s.tone, vm::setTone)
-                    OutputRow(s, onOutput = { showOutput = true }, onSound = { showSound = true }, onDetails = { showDetails = true })
+                    SoundPicts(s, vm)
+                    OutputRow(s, onOutput = { showOutput = true })
                 }
                 // ③ 歌詞
                 else -> if (lyricsOk && t != null) LyricsPanel(t, s, vm, actions, Modifier.fillMaxSize())
@@ -209,8 +208,6 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
         Spacer(Modifier.height(12.dp))
     }
 
-    if (showDetails) ModalBottomSheet(onDismissRequest = { showDetails = false }) { DetailsSheet(s) }
-    if (showSound) ModalBottomSheet(onDismissRequest = { showSound = false }) { SoundSheet(s, vm) }
     if (showOutput) ModalBottomSheet(onDismissRequest = { showOutput = false }) {
         Column(Modifier.padding(bottom = 32.dp)) {
             Text("Play on", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -241,36 +238,85 @@ private fun TrackInfo(t: Track?, big: Boolean, onArtist: (String) -> Unit, onAlb
 }
 
 /**
- * ②の面の出力の行：経路の状態（色付きの点と短い説明。読むだけ）と、ピクトグラムのボタン 3 つ
- * （出力先の選択・サウンド設定〈有効な処理の数を小さく添える〉・再生の詳細）。
+ * ②の面の丸いピクトグラムのボタン：選んでいる（オン）間は主色で塗りつぶす。下に短い名前を小さく添え、
+ * 一目で何のボタンか分かるようにする。info があれば長押しで説明を出す。
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun Pict(ic: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, caption: String = tr(label), badge: String? = null,
+                 size: androidx.compose.ui.unit.Dp = 52.dp, info: String? = null, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    var showInfo by remember { mutableStateOf(false) }
+    Column(Modifier.width(size + 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(size).clip(CircleShape).background(if (on) c.primary else c.surfaceVariant)
+            .combinedClickable(onClickLabel = tr(label), onClick = onClick, onLongClick = { if (info != null) showInfo = true })
+            .semantics { contentDescription = tr(label); stateDescription = tr(if (on) "On" else "Off") }, contentAlignment = Alignment.Center) {
+            Icon(ic, null, Modifier.size(size * 0.5f), tint = if (on) c.onPrimary else c.onSurfaceVariant)
+            if (badge != null) androidx.compose.material3.Text(badge, Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 6.dp),
+                style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = if (on) c.onPrimary else c.primary)
+        }
+        androidx.compose.material3.Text(caption, Modifier.padding(top = 3.dp), style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+    }
+    if (showInfo && info != null) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { showInfo = false },
+        confirmButton = { TextButton(onClick = { showInfo = false }) { Text("OK") } },
+        title = { Text(label) }, text = { Text(info) },
+    )
+}
+
+/**
+ * ②の面の音の処理（設定画面から移した）：音量をそろえる・帯域最適化・クロスフィード・ラウドネス補償のオンオフ。
+ * 音量をそろえるがオンのときは、そのやり方（曲ごとに一定／連続可変）を小さな 2 つのピクトグラムで選ぶ。長押しで説明。
  */
 @Composable
-private fun OutputRow(s: UiState, onOutput: () -> Unit, onSound: () -> Unit, onDetails: () -> Unit) {
+private fun SoundPicts(s: UiState, vm: PlayerEngine) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Pict(Icons.Level, "Volume leveling", s.normalize, tr("Leveling"), info = tr("Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).")) { vm.setNormalize(!s.normalize) }
+            Pict(Icons.Band, "Band optimization", s.bandOpt, tr("Band"), info = tr("Analyzes each track and removes the empty sub-bass and ultrasonic ranges with 4th-order filters, so the amplifier and headphones spend nothing on bands that carry no music.")) { vm.setBandOpt(!s.bandOpt) }
+            Pict(Icons.Headphones, "Crossfeed", s.crossfeed, tr("Crossfeed"), info = tr("For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.")) { vm.setCrossfeed(!s.crossfeed) }
+            Pict(Icons.Loud, "Loudness compensation", s.loudComp, tr("Loudness"), info = tr("Our ears lose bass at low volume. When on, lowering the in-app volume raises bass (below 180 Hz) and a little treble to about 70% of the ISO 226 equal-loudness correction. When off, the volume changes without changing the tonal balance.")) { vm.setLoudComp(!s.loudComp) }
+        }
+        if (s.normalize) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Pict(Icons.Note, "Per track", s.wholeTrack, size = 36.dp) { vm.setWholeTrack(true) }
+            Pict(Icons.Volume, "Adaptive", !s.wholeTrack, size = 36.dp) { vm.setWholeTrack(false) }
+        }
+    }
+}
+
+/**
+ * ②の面の出力（設定画面から移した）：再生先（このスマホ／アンプ。押すと選ぶ）と、つながっている出力機器
+ * （USB DAC なら主色。押すと対応形式などの説明）。下に経路の状態（色付きの点と短い説明。読むだけ）。
+ */
+@Composable
+private fun OutputRow(s: UiState, onOutput: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val dot = when { s.routeOk == true -> Color(0xFF34C759); s.routeOk == false -> Color(0xFFFFB020); else -> c.outline }
     val playing = s.current != null && s.route.isNotEmpty() && s.routeOk != null
     val routeText = if (playing) routeLabel(s.route) + (s.bitExact?.let { " · " + tr(if (it) "Unprocessed" else "Processed") } ?: "") else routeLabel(s.usbName ?: "No output device")
-    val active = listOf(s.bandOpt, s.normalize, s.crossfeed, s.loudComp).count { it }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            @Composable fun Pict(ic: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, badge: String?, onClick: () -> Unit) {
-                Box(Modifier.size(52.dp).clip(CircleShape).background(if (on) c.primary else c.surfaceVariant).clickable(onClickLabel = tr(label), onClick = onClick)
-                    .semantics { contentDescription = tr(label) }, contentAlignment = Alignment.Center) {
-                    Icon(ic, null, Modifier.size(26.dp), tint = if (on) c.onPrimary else c.onSurfaceVariant)
-                    if (badge != null) androidx.compose.material3.Text(badge, Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 6.dp),
-                        style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = if (on) c.onPrimary else c.primary)
-                }
-            }
-            Pict(if (s.castName != null) Icons.Speaker else Icons.Phone, "Output", s.castName != null, null, onOutput)
-            Pict(Icons.Tune, "Sound", active > 0, if (active > 0) active.toString() else null, onSound)
-            Pict(Icons.Info2, "Playback details", false, null, onDetails)
+    val bitPerfect = s.dacFormats.isNotEmpty()
+    var deviceInfo by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.Top) {
+            Pict(if (s.castName != null) Icons.Speaker else Icons.Phone, "Play on", s.castName != null, s.castName ?: tr("This phone"), onClick = onOutput)
+            Pict(if (s.usbName == null) Icons.Speaker else Icons.Headphones, "Output device", bitPerfect,
+                s.usbName ?: tr("Phone speaker")) { deviceInfo = true }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
             Spacer(Modifier.width(8.dp))
             androidx.compose.material3.Text(routeText, style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+    if (deviceInfo) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { deviceInfo = false },
+        confirmButton = { TextButton(onClick = { deviceInfo = false }) { Text("OK") } },
+        title = { Text(s.usbName ?: tr("No device connected")) },
+        text = { androidx.compose.material3.Text((s.usbDevice ?: tr("Connect a USB DAC, wired headphones or a Bluetooth device.")) +
+            if (bitPerfect) "\n\n" + tr("Bit-perfect formats:") + "\n" + s.dacFormats.joinToString("\n") { "• $it" }
+            else "\n\n" + tr("This device plays through the system mixer (Bluetooth always does).")) },
+    )
 }
 
 /** 下部の 1 行：左＝出力先と経路（色付きの点。タップで詳細）、右＝サウンド設定（有効な処理の数）。 */
@@ -556,7 +602,7 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
     // 畳むと見出しの 1 行だけになり、ジャケット・歌詞を大きく出せる。次回も残す
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
-    var open by remember { mutableStateOf(prefs.getBoolean("toneOpen", true)) }
+    val open = true // ②の面は場所に余裕があるので、いつも開いておく
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
         shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -569,7 +615,7 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
                 when (t.speaker) { ToneSettings.MONO -> add(Icons.Mono to null); ToneSettings.EARPHONES -> add(Icons.Earphones to null); ToneSettings.HEADPHONES -> add(Icons.Headphones to null) }
                 if (t.karaoke) add(Icons.Karaoke to null)
             }
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { open = !open; prefs.edit().putBoolean("toneOpen", open).apply() }
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .semantics { contentDescription = tr("Character") + ": " + status }, verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Tune, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(10.dp))
@@ -581,10 +627,7 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (open) InfoButton("Character", CHARACTER_INFO)
-                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Down, if (open) "Hide" else "Show", Modifier.size(22.dp).then(if (open) Modifier.graphicsLayer { rotationZ = 180f } else Modifier))
-                }
+                InfoButton("Character", CHARACTER_INFO)
             }
             if (open) BoxWithConstraints(Modifier.fillMaxWidth().padding(end = 10.dp)) {
                 val labelW = 56.dp

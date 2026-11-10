@@ -33,25 +33,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
     LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
         item { ScreenTitle("Settings", showTop = false) }
 
-        item { GroupLabel("Output") }
-        item {
-            SettingRow(if (s.castName != null) Icons.Speaker else Icons.Phone, "Play on", s.castName ?: "This phone", onClick = { sheet = "output" }) { Chevron() }
-        }
-        item {
-            val bitPerfect = s.dacFormats.isNotEmpty()
-            SettingRow(
-                Icons.Headphones, s.usbName ?: "No device connected",
-                when { s.usbName == null -> "Phone speaker"; bitPerfect -> "Bit-perfect ready"; else -> "Via system mixer" },
-                active = bitPerfect,
-                info = "Output device" to (s.usbDevice ?: tr("Connect a USB DAC, wired headphones or a Bluetooth device.")) +
-                    if (bitPerfect) "\n\n" + tr("Bit-perfect formats:") + "\n" + s.dacFormats.joinToString("\n") { "• $it" }
-                    else "\n\n" + tr("This device plays through the system mixer (Bluetooth always does)."),
-            )
-        }
-
-        item { GroupLabel("Sound") }
-        item { SoundSettings(s, pvm) }
-
+        // 出力先とサウンド（音の処理）は再生画面の②の面へ移した（版 146）
         item { GroupLabel("Sources") }
         item {
             SettingRow(

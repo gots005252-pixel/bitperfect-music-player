@@ -1,6 +1,7 @@
 package jp.tokan.bitperfect
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,6 +57,36 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
             androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { free = RipService.unrestricted(ctx); kotlinx.coroutines.delay(1500) } }
             SettingRow(Icons.Disc, "Keep working in standby", tr(if (free) "On (battery optimization off)" else "Off — tap to allow"),
                 onClick = { if (free) runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } else RipService.askUnrestricted(ctx) })
+        }
+
+        // 歌詞の訳：使う翻訳サービスの鍵（利用者のもの。アプリには埋め込まない）
+        item { GroupLabel("Lyrics translation") }
+        item {
+            var prov by remember { mutableStateOf(LyricsTranslate.provider(ctx)) }
+            var edit by remember { mutableStateOf<String?>(null) }
+            SettingRow(Icons.Globe, "Translation service", prov + if (prov == "MyMemory") " · " + tr("free, up to 5,000 characters a day") else "", onClick = { edit = "deepl" }) { Chevron() }
+            edit?.let { which ->
+                var deepl by remember { mutableStateOf(LyricsTranslate.deeplKey(ctx)) }
+                var gemini by remember { mutableStateOf(LyricsTranslate.geminiKey(ctx)) }
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { edit = null },
+                    confirmButton = { androidx.compose.material3.TextButton(onClick = { LyricsTranslate.setKeys(ctx, deepl, gemini); prov = LyricsTranslate.provider(ctx); edit = null }) { Text("Save") } },
+                    dismissButton = { androidx.compose.material3.TextButton(onClick = { edit = null }) { Text("Cancel") } },
+                    title = { Text("Translation service") },
+                    text = {
+                        Column {
+                            Text("Lines in another language get a translation in the app’s language. Only the lyric lines are sent. With no key, the free MyMemory service is used.",
+                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                            androidx.compose.material3.OutlinedTextField(deepl, { deepl = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
+                                label = { Text("DeepL API key (free: 500,000 characters a month)") })
+                            androidx.compose.material3.OutlinedTextField(gemini, { gemini = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
+                                label = { Text("Gemini API key") })
+                            Text("Gemini’s free tier may use what is sent to improve Google’s products.", Modifier.padding(top = 6.dp),
+                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+                        }
+                    },
+                )
+            }
         }
 
         item { GroupLabel("About") }

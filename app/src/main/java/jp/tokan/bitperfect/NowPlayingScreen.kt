@@ -600,7 +600,7 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     var showTrans by remember { mutableStateOf(uiPrefs.getBoolean("lyricsTrans", true)) }
     var trans by remember(l?.text) { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(l?.text, showTrans) {
-        if (showTrans && l != null) trans = LyricsTranslate.translate(t.uri.toString() + "#" + l.text.hashCode(), l.lines.map { it.text })
+        if (showTrans && l != null) trans = LyricsTranslate.translate(ctx, t.uri.toString() + "#" + l.text.hashCode(), l.lines.map { it.text })
     }
     Box(modifier.padding(horizontal = 20.dp)) {
         if (l == null) {

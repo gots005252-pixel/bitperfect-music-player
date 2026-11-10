@@ -477,7 +477,7 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
 private fun FitLine(text: androidx.compose.ui.text.AnnotatedString, modifier: Modifier, style: androidx.compose.ui.text.TextStyle, color: Color) {
     var scale by remember(text, style) { mutableStateOf(1f) }
     androidx.compose.material3.Text(
-        text, modifier, color = color, style = style.copy(fontSize = if (style.fontSize.isSpecified) style.fontSize * scale else style.fontSize, lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * scale else style.lineHeight),
+        text, modifier, color = color, style = style.copy(fontSize = if (style.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) style.fontSize * scale else style.fontSize, lineHeight = if (style.lineHeight != androidx.compose.ui.unit.TextUnit.Unspecified) style.lineHeight * scale else style.lineHeight),
         softWrap = true,
         onTextLayout = { r -> if ((r.didOverflowWidth || r.lineCount > 3) && scale > 0.56f) scale *= 0.9f },
     )

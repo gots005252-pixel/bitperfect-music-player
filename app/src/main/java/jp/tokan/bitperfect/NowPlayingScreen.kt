@@ -277,16 +277,16 @@ private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
             Column(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
                 GridRow("Sound source") {
                     Cell(Icons.Original, "Original", t.source == ToneSettings.ORIGINAL, help = tone) { vm.setTone(t.copy(source = ToneSettings.ORIGINAL)) }
-                    Cell(Icons.Radio, "AM radio", t.source == ToneSettings.AM, "AM", tone) { vm.setTone(t.copy(source = ToneSettings.AM)) }
-                    Cell(Icons.Radio, "FM radio", t.source == ToneSettings.FM, "FM", tone) { vm.setTone(t.copy(source = ToneSettings.FM)) }
+                    Cell(Icons.Radio, "AM", t.source == ToneSettings.AM, "AM", tone) { vm.setTone(t.copy(source = ToneSettings.AM)) }
+                    Cell(Icons.Radio, "FM", t.source == ToneSettings.FM, "FM", tone) { vm.setTone(t.copy(source = ToneSettings.FM)) }
                     Cell(Icons.Cassette, "Cassette", t.source == ToneSettings.CASSETTE, help = tone) { vm.setTone(t.copy(source = ToneSettings.CASSETTE)) }
                     Cell(Icons.Vinyl, "Vinyl", t.source == ToneSettings.VINYL, help = tone) { vm.setTone(t.copy(source = ToneSettings.VINYL)) }
                 }
                 GridRow("Amplifier") {
                     Cell(Icons.Original, "Original", t.amp == ToneSettings.ORIGINAL, help = tone) { vm.setTone(t.copy(amp = ToneSettings.ORIGINAL)) }
                     Cell(Icons.Boombox, "Boombox", t.amp == ToneSettings.BOOMBOX, help = tone) { vm.setTone(t.copy(amp = ToneSettings.BOOMBOX)) }
-                    Cell(Icons.Car, "Car audio", t.amp == ToneSettings.CAR, help = tone) { vm.setTone(t.copy(amp = ToneSettings.CAR)) }
-                    Cell(Icons.Tube, "Tube amp", t.amp == ToneSettings.TUBE, help = tone) { vm.setTone(t.copy(amp = ToneSettings.TUBE)) }
+                    Cell(Icons.Car, "Car", t.amp == ToneSettings.CAR, help = tone) { vm.setTone(t.copy(amp = ToneSettings.CAR)) }
+                    Cell(Icons.Tube, "Tube", t.amp == ToneSettings.TUBE, help = tone) { vm.setTone(t.copy(amp = ToneSettings.TUBE)) }
                 }
                 GridRow("Speaker") {
                     Cell(Icons.Stereo, "Stereo", t.speaker == ToneSettings.STEREO, help = tone) { vm.setTone(t.copy(speaker = ToneSettings.STEREO)) }

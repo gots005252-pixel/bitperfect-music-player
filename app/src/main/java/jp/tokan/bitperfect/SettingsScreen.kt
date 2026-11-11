@@ -19,6 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,7 +63,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
         }
 
         // 歌詞の訳：使う翻訳サービスの鍵（利用者のもの。アプリには埋め込まない）
-        item { GroupLabel("Lyrics translation") }
+        item { GroupLabel("AI and translation") }
         item {
             var prov by remember { mutableStateOf(LyricsTranslate.provider(ctx)) }
             var edit by remember { mutableStateOf<String?>(null) }
@@ -89,6 +91,18 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
                             Field("openai", "API key")
                             Field("openaiModel", "Model name", "gpt-…")
                             Field("gemini", "Gemini API key")
+                            // AI の使い道（鍵があるときだけ効く）
+                            var useTiming by remember { mutableStateOf(AiClient.useFor(ctx, "timing")) }
+                            var useLists by remember { mutableStateOf(AiClient.useFor(ctx, "playlists")) }
+                            Text("Use the AI keys for", Modifier.padding(top = 12.dp), style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.material3.Checkbox(useTiming, { useTiming = it; AiClient.setUseFor(ctx, "timing", it) })
+                                Text("Lyric timing — sends the song’s vocals (OpenAI / Groq transcription, or Gemini)", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.material3.Checkbox(useLists, { useLists = it; AiClient.setUseFor(ctx, "playlists", it) })
+                                Text("Theme playlists and artists’ countries — sends song titles and artist names", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                            }
                             Text("Generative AI services charge or count usage against your own key. Gemini’s free tier may use what is sent to improve Google’s products.", Modifier.padding(top = 6.dp),
                                 style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
                         }

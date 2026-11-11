@@ -561,6 +561,10 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     LaunchedEffect(t.uri, tried) {
         if (!tried) { loading = true; lyr = LyricsStore.load(ctx, t, online = true); loading = false; tried = true }
         lyr?.let { l -> if (!l.aligned && !t.isRemote) { aligning = true; lyr = LyricsStore.align(ctx, t, l); aligning = false } }
+        // AI の鍵があれば、言葉を聞き取って合わせ直す（数十秒。その間は今の時刻で表示）
+        lyr?.let { l -> if (!t.isRemote && l.byAi == null && AiClient.useFor(ctx, "timing") && (AiClient.canTranscribe(ctx) || AiClient.canListen(ctx))) {
+            aligning = true; lyr = LyricsStore.aiAlign(ctx, t, l); aligning = false
+        } }
     }
     LaunchedEffect(note) { if (note != null) { kotlinx.coroutines.delay(6000); note = null } }
     fun useText(text: String?, source: String) {

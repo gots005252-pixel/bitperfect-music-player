@@ -345,6 +345,24 @@ object ThemeLists {
                 log("Wikipedia song lists: ${wiki.size} songs listed, $m in your library")
             }
         }
+        // AI（鍵があり、設定でオンのとき）：条件に合う曲の一覧（曲名・アーティスト・年）を渡し、テーマに合う曲を選んでもらう。
+        // 曲名の言葉に頼らず、歌の内容・雰囲気・よく知られた使われ方で選べる。送るのは曲名・アーティスト・年だけ（最大 1,500 曲）
+        if (q.topics.isNotEmpty() && AiClient.available(ctx) && AiClient.useFor(ctx, "playlists")) {
+            val cands = all.filter { pass(it, 0, true) }.distinctBy { (it.displayTitle + "\u0000" + it.displayArtist).lowercase() }
+            val pick = cands.sortedByDescending { score[it] ?: 0.0 }.take(1500)
+            var got = 0; var calls = 0
+            for (chunk in pick.chunked(300)) {
+                val listText = chunk.mapIndexed { i, t -> "$i\t${t.displayTitle}\t${t.displayArtist}" + (yearOf(t).takeIf { it > 0 }?.let { "\t$it" } ?: "") }.joinToString("\n")
+                val prompt = "Playlist theme: \"" + q.topics.joinToString(" ") + "\". Below are songs (number, title, artist, year). " +
+                    "Using what you know about each song (its subject, mood, lyrics' theme, and well-known uses such as films, dramas or ads), " +
+                    "choose the songs that clearly fit the theme. Do not choose a song only because one word of its title looks related. " +
+                    "If you do not know a song, leave it out. Reply with a JSON array of the chosen numbers only.\n" + listText
+                val arr = AiClient.array(AiClient.text(ctx, prompt, "theme list")) ?: break
+                calls++
+                for (k in 0 until arr.length()) chunk.getOrNull(arr.optInt(k, -1))?.let { add(it, 5.0, tr("Chosen by AI")); got++ }
+            }
+            log("AI picks: $got of ${pick.size} candidates ($calls requests)")
+        }
         // 段階 1：言葉（そのまま＋言い換え）×すべての条件
         var pool: Map<Track, Double> = if (q.topics.isEmpty()) emptyMap() else score.filterKeys { pass(it, 0, false) }
         if (q.topics.isEmpty()) {

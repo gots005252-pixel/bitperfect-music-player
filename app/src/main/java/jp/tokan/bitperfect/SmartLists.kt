@@ -245,7 +245,8 @@ object SmartLists {
             val jaTitles = ts.count { hasJa(it.displayTitle) }
             val latinTitles = ts.size - jaTitles
             verdict[k] = when {
-                cs != null -> Region(if (ArtistRegion.JAPAN in cs) "JP" else if (cs.any { it in ArtistRegion.ASIA }) "ASIA" else "WEST", cs, "Wikidata")
+                cs != null -> Region(if (ArtistRegion.JAPAN in cs) "JP" else if (cs.any { it in ArtistRegion.ASIA }) "ASIA" else "WEST", cs,
+                    if (ArtistRegion.byAi(ctx, name)) "AI" else "Wikidata")
                 kanjiKana(name) -> Region("JP", emptyList(), "name (unconfirmed)")
                 hangul(name) -> Region("ASIA", emptyList(), "name (unconfirmed)")
                 hasJa(name) -> Region(if (latinTitles * 2 > ts.size) "WEST" else "JP", emptyList(), "katakana name + titles (unconfirmed)")

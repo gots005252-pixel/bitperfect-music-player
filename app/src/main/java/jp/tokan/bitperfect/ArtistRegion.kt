@@ -60,7 +60,7 @@ object ArtistRegion {
     fun countries(ctx: Context, name: String): List<String>? {
         load(ctx)
         val v = synchronized(known) { known[key(name)] } ?: return null
-        return if (v == "?") emptyList() else v.split(',').filter { it.isNotEmpty() }
+        return if (v == "?") emptyList() else v.split(',').filter { it.isNotEmpty() && it != "AI" }
     }
 
     /** 裏で調べている途中か。 */
@@ -103,9 +103,41 @@ object ArtistRegion {
                 n += r.size; checked += r.size; pending = (pending - r.size).coerceAtLeast(0)
                 save(app); version.value++
             }
+            // Wikipedia・Wikidata で見つからなかった名前は、AI に国を聞く（鍵があり、設定でオンのとき）
+            if (AiClient.available(app) && AiClient.useFor(app, "playlists")) runCatching { askAi(app, names) }
+                .onFailure { DiagLog.add("bg", "artist country by AI failed: $it") }
             save(app); running = false; pending = 0; version.value++
             DiagLog.add("bg", "artist country check finished ($n artists, ${failures} failed requests)")
         }.apply { isDaemon = true; start() }
+    }
+
+    /** 国の ISO 2 文字 → Wikidata の ID（日本・アジア・英語圏の判定に使う国。それ以外は「その他の国」）。 */
+    private val iso = mapOf("JP" to "Q17", "US" to "Q30", "GB" to "Q145", "CA" to "Q16", "AU" to "Q408", "IE" to "Q27", "NZ" to "Q664",
+        "KR" to "Q884", "KP" to "Q423", "CN" to "Q148", "TW" to "Q865", "HK" to "Q8646", "PH" to "Q928", "TH" to "Q869", "ID" to "Q252",
+        "VN" to "Q881", "MY" to "Q833", "SG" to "Q334", "IN" to "Q668", "MN" to "Q711", "DE" to "Q183", "FR" to "Q142", "IT" to "Q38",
+        "ES" to "Q29", "SE" to "Q34", "NO" to "Q20", "DK" to "Q35", "FI" to "Q33", "NL" to "Q55", "BE" to "Q31", "BR" to "Q155", "MX" to "Q96",
+        "JM" to "Q766", "IS" to "Q189", "AT" to "Q40", "CH" to "Q39", "PT" to "Q45", "GR" to "Q41", "RU" to "Q159", "PL" to "Q36")
+
+    /** AI で国を判定したアーティスト（記録・表示で Wikidata と区別する）。 */
+    fun byAi(ctx: Context, name: String): Boolean { load(ctx); return synchronized(known) { known[key(name)] }?.endsWith(",AI") == true }
+
+    /** 見つからなかった（"?"）名前を 80 人ずつ AI に聞く。答えは国の 2 文字（分からなければ空）。 */
+    private fun askAi(ctx: Context, names: List<String>) {
+        val unknown = names.filter { synchronized(known) { known[key(it)] } == "?" }
+        var got = 0
+        for (chunk in unknown.chunked(80)) {
+            val prompt = "For each music artist below, give the ISO 3166-1 alpha-2 code of the country the artist is from " +
+                "(for a band, where it was formed). If you are not sure who the artist is, give an empty string. " +
+                "Reply with a JSON array of codes in the same order only.\n" + org.json.JSONArray(chunk).toString()
+            val arr = AiClient.array(AiClient.text(ctx, prompt, "artist countries")) ?: break
+            synchronized(known) {
+                for (i in chunk.indices) {
+                    val code = arr.optString(i).trim().uppercase().takeIf { it.length == 2 } ?: continue
+                    known[key(chunk[i])] = (iso[code] ?: "QX$code") + ",AI"; got++
+                }
+            }
+        }
+        if (unknown.isNotEmpty()) DiagLog.add("bg", "artist country by AI: $got of ${unknown.size} not found on Wikipedia")
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")

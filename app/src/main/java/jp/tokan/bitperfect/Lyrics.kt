@@ -31,6 +31,7 @@ data class Lyrics(
     val original: Lyrics? = null,      // 自動補正の前（元に戻す用）
     val byListening: Int = 0,          // 歌声の聞き取りで合わせたとき、一致した言葉の数
     val estimated: Boolean = false,    // 時刻の無い歌詞に、曲の音から時刻を付けた（LyricsSync）
+    val byAi: String? = null,          // AI で時刻を合わせた（"transcription" / "Gemini"）
 ) {
     val pinned: Int get() = lines.count { it.pinned }
 }
@@ -489,6 +490,23 @@ object LyricsStore {
         if (l.synced) return@withContext l.copy(aligned = true).also { remember(t, it); synchronized(autoTimes) { autoTimes[t.uri.toString()] = it.lines } }
         val f = features(ctx, t) ?: return@withContext l.copy(aligned = true).also { remember(t, it) }
         val out = estimate(t, l, f)
+        synchronized(autoTimes) { autoTimes[t.uri.toString()] = out.lines }
+        remember(t, out)
+        out
+    }
+
+    private val aiTried = HashSet<String>()
+
+    /**
+     * AI で時刻を合わせる（鍵があり、設定でオンのとき。1 曲につきアプリの起動中 1 回だけ）。使えなければ l のまま。
+     * 曲全体のデコードと AI の返事を待つので 10 秒〜1 分ほどかかる（その間は今の時刻で表示）。
+     */
+    suspend fun aiAlign(ctx: Context, t: Track, l: Lyrics): Lyrics = withContext(Dispatchers.IO) {
+        if (t.isRemote || l.byAi != null) return@withContext l
+        val k = t.uri.toString() + "#" + (l.original ?: l).text.hashCode()
+        if (!synchronized(aiTried) { aiTried.add(k) }) return@withContext l
+        val f = if (!l.synced || l.estimated) features(ctx, t) else null
+        val out = runCatching { LyricsAi.align(ctx, t, l, f) }.onFailure { DiagLog.add("lyrics", "AI timing failed: ${it.message}") }.getOrNull() ?: return@withContext l
         synchronized(autoTimes) { autoTimes[t.uri.toString()] = out.lines }
         remember(t, out)
         out

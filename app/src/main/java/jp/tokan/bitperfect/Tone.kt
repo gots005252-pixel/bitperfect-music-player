@@ -81,6 +81,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     private val noiseScale = sqrt(fs / 44_100.0)
     private fun bw4(fc: Double) = Array(2) { i -> Biquad().apply { lowPass(f(fc), fsd, if (i == 0) 0.5412 else 1.3066) } } // 4 次バターワース
     private fun Array<Biquad>.chain(x: Double): Double { var y = x; for (b in this) y = b.process(y); return y }
+    private fun Biquad.chain1(x: Double) = process(x)
 
     // ---------------- 回転むら（カセット・レコード共通）：揺れる遅延で音程をわずかに上下させる
     private val ringLen = Integer.highestOneBit((fs * 0.008).toInt().coerceAtLeast(64)) * 2
@@ -162,8 +163,13 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     private var fmNoiseAmp = 0.0                                       // vary：ステレオ S/N 68〜74 dB
     private val fmNoiseHp = Biquad().apply { highPass1(3183.0, fsd) }  // 三角雑音 × 50 µs 補正 ＝ 3.2 kHz 以下で下がる形（近似）
     private val fmNoiseLp = bw4(15_000.0)
+    // 版 149〜：FM 局の音作り（Optimod 系のプリセットの傾向）。低音を厚く、声の明るさ（3〜5 kHz）を前に、こもる 300 Hz を少し引く
+    private val fmBass = Array(ch) { Biquad().apply { lowShelf(110.0, fsd, 3.5) } }
+    private val fmMud = Array(ch) { Biquad().apply { peaking(300.0, fsd, -1.5, 0.9) } }
+    private val fmPres = Array(ch) { Biquad().apply { peaking(f(4000.0), fsd, 2.5, 0.8) } }
 
     private fun fmRadio(x: DoubleArray) {
+        for (c in 0 until ch) x[c] = fmPres[c].process(fmMud[c].process(fmBass[c].process(x[c])))
         broadcast(x, ch, -18.0)
         // 高域リミッター：50 µs で強調した高域が 100% 変調を超える分だけ、高域を下げる（大きな音でシンバルが引っ込む）
         var pk = 0.0
@@ -173,7 +179,8 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         for (c in 0 until ch) { val lo = fmHfSplit[c].process(x[c]); x[c] = fmLp[c].chain(lo + (x[c] - lo) * fmHfG) }
         val ns = fmNoiseLp.chain(fmNoiseHp.process(rnd())) * fmNoiseAmp
         if (ch >= 2) {
-            val m = (x[0] + x[1]) * 0.5; val s = (x[0] - x[1]) * 0.5 * fmSep + ns
+            // 受信の分離と、局の処理でわずかに狭まる広がり（0.8）
+            val m = (x[0] + x[1]) * 0.5; val s = (x[0] - x[1]) * 0.5 * fmSep * 0.8 + ns
             x[0] = m + s; x[1] = m - s
         } else x[0] += ns * 0.1
     }
@@ -246,8 +253,8 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
 
     // ================= レコード（普及型プレーヤー＋ MM カートリッジ、聴き込んだ盤）
     private val sideHp = Biquad().apply { highPass(150.0, fsd, 0.707) }        // 150 Hz 以下はモノラル（カッティングの慣例）
-    private val sideHs = Biquad().apply { highShelf(f(5000.0), fsd, -1.75) }  // 左右の分離：1 kHz で 18 dB、10 kHz で 15 dB
-    private val sideGain = 0.853
+    private val sideHs = Biquad().apply { highShelf(f(5000.0), fsd, -2.5) }   // 左右の分離：1 kHz で 約 14 dB、10 kHz で 約 11 dB（普及型カートリッジ）
+    private val sideGain = 0.80
     private val vinDcM = Biquad().apply { highPass(8.0, fsd, 0.707) }
     private val vinDcS = Biquad().apply { highPass(8.0, fsd, 0.707) }
     // 2 次ひずみ：外周で横振動 約 1.6%、縦振動 約 4%（+12 dB の溝）。内周ほど溝が遅くひずむ → vary：盤上の位置 inner = 1〜2.4 倍
@@ -258,7 +265,9 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     private val vinRiaa = Array(ch) { Biquad() }                              // フォノイコライザーの偏差 ±1 dB（200 Hz 以下）
     private val vinHp = Array(ch) { Biquad().apply { highPass(20.0, fsd, 0.707) } }
     private val vinInner = Array(ch) { Biquad() }                             // 内周の高域損失：10 kHz 以上 −1.5 dB × inner
-    private val vinTip = Array(ch) { Biquad().apply { peaking(f(16_000.0), fsd, 2.5, 1.5) } }
+    private val vinTip = Array(ch) { Biquad().apply { peaking(f(12_000.0), fsd, 1.5, 1.2) } }   // MM カートリッジの電気共振の山
+    private val vinTop = Array(ch) { Biquad().apply { lowPass(f(17_000.0), fsd, 0.8) } }          // その上は落ちる
+    private val vinWarm = Array(ch) { Biquad().apply { peaking(160.0, fsd, 2.0, 0.7) } }          // 低い中音の厚み（トーンアームとプレーヤーの鳴き）
     private val surfaceA = exp(-2 * PI * 2500.0 / fs)
     private var surfaceAmp = 3.26e-3 * noiseScale   // 3.26e-3 で −62 dBFS。vary：盤の傷み具合で −62〜−50 dBFS
     private val surfaceLp = DoubleArray(ch)
@@ -285,13 +294,13 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         }
         // 針音：小さな音（毎秒 5〜30 回）と大きめの音（毎秒 0.2〜1 回）。盤の傷み具合で増える。左右どちらかに寄る
         val u = (rnd() + 1) * 0.5
-        if (u < crackRate / fs) { clickAmp = 10.0.pow((crackLo + 18 * (rnd() + 1) * 0.5) / 20) * (if (rnd() > 0) 1 else -1); clickEnv = 1.0; clickPan = (rnd() + 1) * 0.5 }
+        if (u < crackRate / fs) { clickAmp = 10.0.pow((crackLo + 10 * (rnd() + 1) * 0.5) / 20) * (if (rnd() > 0) 1 else -1); clickEnv = 1.0; clickPan = (rnd() + 1) * 0.5 }
         else if (u > 1 - popRate / fs) { clickAmp = 10.0.pow((popDb + 4 * rnd()) / 20) * (if (rnd() > 0) 1 else -1); clickEnv = 1.0; clickPan = (rnd() + 1) * 0.5 }
         val click = clickAmp * clickEnv
         clickEnv *= clickDecay
         val rum = rumbleLp.chain(rnd()) * rumbleAmp
         for (c in 0 until ch) {
-            var y = vinTip[c].process(vinInner[c].process(vinRiaa[c].process(vinHp[c].process(x[c]))))
+            var y = vinTop[c].process(vinTip[c].process(vinInner[c].process(vinWarm[c].process(vinRiaa[c].process(vinHp[c].process(x[c]))))))
             surfaceLp[c] = rnd() * surfaceAmp * (1 - surfaceA) + surfaceA * surfaceLp[c]
             val w = if (ch >= 2 && c < 2) (if (c == 0) 1 - clickPan else clickPan) * 2 else 1.0
             y += surfaceLp[c] + crackle[c].process(click * w) + rum
@@ -303,55 +312,85 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     private val bbHp = Array(ch) { Biquad() }          // vary：小さな箱の低音の限界 80〜100 Hz（共振で少し山）
     private val bbBox = Array(ch) { Biquad() }         // 樹脂の筐体の鳴き 400〜500 Hz +2 dB
     private val bbCone = Array(ch) { Biquad() }        // vary：紙コーンの分割振動の山 2.5〜3.5 kHz、+3〜+5 dB
-    private val bbLp = Array(ch) { Biquad().apply { lowPass(f(10_000.0), fsd, 0.9) } }
-    private val bbLp2 = Array(ch) { Biquad().apply { lowPass(f(13_000.0), fsd, 0.6) } }
+    private val bbLp = Array(ch) { Biquad().apply { lowPass(f(8000.0), fsd, 0.9) } }
+    private val bbLp2 = Array(ch) { Biquad().apply { lowPass(f(9500.0), fsd, 0.6) } }
+    private val bbHonk = Array(ch) { Biquad().apply { peaking(1200.0, fsd, 2.5, 1.0) } }  // 鼻にかかった中音（小さな紙コーン）
+    private var bbEnv = 0.0
+    private val bbAtt = exp(-1.0 / (0.005 * fs)); private val bbRel = exp(-1.0 / (0.25 * fs))
 
     private fun boombox(x: DoubleArray) {
         // 左右のスピーカーが 30 cm ほどしか離れていない：音の広がりを 3 割に
-        if (ch >= 2) { val m = (x[0] + x[1]) * 0.5; val s = (x[0] - x[1]) * 0.5 * 0.3; x[0] = m + s; x[1] = m - s }
+        if (ch >= 2) { val m = (x[0] + x[1]) * 0.5; val s = (x[0] - x[1]) * 0.5 * 0.25; x[0] = m + s; x[1] = m - s }
+        var pk = 0.0
         for (c in 0 until ch) {
-            // 小さなパワー IC の音割れ（音量最大で 10%）は、雑音に聞こえるので再現しない
-            x[c] = bbLp2[c].process(bbLp[c].process(bbCone[c].process(bbBox[c].process(bbHp[c].process(x[c])))))
+            x[c] = bbLp2[c].process(bbLp[c].process(bbCone[c].process(bbHonk[c].process(bbBox[c].process(bbHp[c].process(x[c]))))))
+            val a = if (x[c] < 0) -x[c] else x[c]; if (a > pk) pk = a
         }
+        // 小さなアンプとスピーカーの頭打ち：−10 dBFS を超える山を柔らかく抑える（音割れの雑音は出さない）
+        bbEnv = if (pk > bbEnv) pk + (bbEnv - pk) * bbAtt else pk + (bbEnv - pk) * bbRel
+        val g = if (bbEnv > 0.316) (0.316 / bbEnv).pow(0.5) else 1.0
+        for (c in 0 until ch) x[c] = softClip(x[c] * g, 0.5, 0.8) * 1.25
     }
 
     // ================= カーオーディオ（カセットデッキ一体のヘッドユニット・内蔵アンプ、16 cm ドアスピーカー、セダン、右ハンドル）
-    private val carCabin = Array(ch) { Biquad().apply { lowShelf(60.0, fsd, 8.0) } }      // 車室で低音が盛り上がる（60 Hz 以下、+8 dB まで）
-    private val carHp = Array(ch) { Biquad().apply { highPass(70.0, fsd, 0.8) } }        // ドアの中に付いたスピーカーの低音の限界
+    // 版 149〜：「低音が太く、中音が引っ込み、高音は残る、広い」。ラジカセ（低音が無く、中音が前、高音がこもる、狭い）と逆の性格
+    private val carCabin = Array(ch) { Biquad().apply { lowShelf(80.0, fsd, 6.0) } }      // 車室で低音が盛り上がる（80 Hz 以下 +6 dB）
+    private val carHp = Array(ch) { Biquad().apply { highPass(35.0, fsd, 0.8) } }        // ドアの 16 cm ウーファーの低音の限界
     private val carBoom = Array(ch) { Biquad() }                                          // vary：車室の定在波 90〜130 Hz、+3〜+5 dB
     private val carDip = Array(ch) { Biquad() }                                           // vary：座席・ガラスの反射の打ち消し 300〜500 Hz、−3〜−5 dB
-    private val carGlass = Array(ch) { Biquad().apply { peaking(f(2500.0), fsd, 3.0, 1.2) } } // フロントガラスの反射
-    private val carAxis = Array(ch) { Biquad().apply { highShelf(f(5000.0), fsd, -6.0) } }   // 足元から聴くので高音が届かない
-    private val carLp = Array(ch) { Biquad().apply { lowPass(f(14_000.0), fsd, 0.707) } }
+    private val carGlass = Array(ch) { Biquad().apply { peaking(f(6000.0), fsd, 2.5, 1.0) } } // ダッシュボードのツイーターとガラスの反射で高音が明るい
+    private val carAxis = Array(ch) { Biquad().apply { highShelf(f(12_000.0), fsd, -3.0) } }  // 一番上は少し届かない
+    private val carLp = Array(ch) { Biquad().apply { lowPass(f(17_000.0), fsd, 0.707) } }
+    // 車室の短い反射（ガラス・天井・座席）：1.1・2.3・3.7 ms、−7〜−11 dB。狭い部屋の響き
+    private val carTaps = intArrayOf((0.0011 * fs).toInt(), (0.0023 * fs).toInt(), (0.0037 * fs).toInt())
+    private val carTapG = doubleArrayOf(0.35, 0.25, 0.2)
+    private val carEr = Array(2) { DoubleArray(Integer.highestOneBit((fs * 0.006).toInt().coerceAtLeast(16)) * 2) }
+    private var carErPos = 0
+    // 走行音（路面・エンジン）：120 Hz 以下のこもった低い音、−56 dBFS（音楽の下でかすかに分かる）
+    private val carRoad = Array(2) { Biquad().apply { lowPass(120.0, fsd, 0.707) } }
+    private val carRoadAmp = 10.0.pow(-56.0 / 20) / (sqrt(1.0 / 3) * sqrt(120.0 / (fs / 2.0)))
     // 右ハンドルの運転席：右のスピーカーは 約 0.7 m、左は 約 1.4 m → 左は 1.6〜2.4 ms 遅れて 4 dB 小さい。両耳とも両方のスピーカーを聞く
     private val carLen = Integer.highestOneBit((fs * 0.004).toInt().coerceAtLeast(16)) * 2
     private val carRing = DoubleArray(carLen); private var carPos = 0; private var carDelay = 2.0e-3 * fs
 
     private fun car(x: DoubleArray) {
         for (c in 0 until ch) x[c] = carLp[c].process(carAxis[c].process(carGlass[c].process(carDip[c].process(carBoom[c].process(carHp[c].process(carCabin[c].process(x[c])))))))
+        // 車室の反射（左右で少し違う時間に）
+        val mask = carEr[0].size - 1
+        for (c in 0 until minOf(ch, 2)) {
+            val r = carEr[c]; r[carErPos] = x[c]
+            var acc = 0.0
+            for (k in carTaps.indices) acc += carTapG[k] * r[(carErPos - carTaps[k] - c * 7) and mask]
+            x[c] += acc
+        }
+        carErPos = (carErPos + 1) and mask
+        val road = carRoad[0].chain1(rnd()) * carRoadAmp
+        for (c in 0 until ch) x[c] = x[c] / 1.5 + road
         if (ch >= 2) {
             carRing[carPos] = x[0]
             val d = carDelay; val di = d.toInt(); val fr = d - di
             val a = carRing[(carPos - di) and (carLen - 1)]; val b = carRing[(carPos - di - 1) and (carLen - 1)]
             val l = (a + (b - a) * fr) * 0.63
             val r = x[1]
-            x[0] = (l + 0.6 * r) / 1.3; x[1] = (r + 0.6 * l) / 1.3
+            x[0] = (l + 0.45 * r) / 1.2; x[1] = (r + 0.45 * l) / 1.2
             carPos = (carPos + 1) and (carLen - 1)
         }
     }
 
     // ================= 真空管（シングル 300B 三極管アンプで一般的なスピーカーを鳴らしたとき）
     // 2 次高調波：−20 dBFS で 約 3%、−12 で 約 7%、−6 で 約 12%、0 dBFS で 約 18%（Stereophile の SE300B 測定に合わせた形）。vary ±15〜20%
-    private val tubeK = 1.15; private var tubeB = 0.48
+    private val tubeK = 1.5; private var tubeB = 0.55   // 版 149〜：2 次ひずみを強めに（−12 dBFS で 約 10%）
     private var tubeTb = tanh(tubeK * tubeB)
-    private var sagK = 0.345; private var sagEnv = 0.0  // 電源の電圧降下：大きな音が続くと 1〜2 dB 詰まる
+    private var sagK = 0.6; private var sagEnv = 0.0  // 電源の電圧降下：大きな音が続くと 2〜3 dB 詰まる（音がふくらむ「ブルーム」）
     private val sagAtt = exp(-1.0 / (0.020 * fs)); private val sagRel = exp(-1.0 / (0.300 * fs))
     private val tubeLow = Array(ch) { Biquad().apply { lowPass(70.0, fsd, 0.707) } }  // 出力トランスの鉄心の飽和（重低音）
     private var coreK = 1.5
     private val tubeHp = Array(ch) { Biquad().apply { highPass(25.0, fsd, 0.707) } }
     private val tubeBump = Array(ch) { Biquad() }   // スピーカーの共振で持ち上がる低域：55 Hz。vary：+1.5〜+3 dB
-    private val tubeHs = Array(ch) { Biquad().apply { highShelf(f(6000.0), fsd, 1.7) } }
-    private val tubeLp = Array(ch) { Biquad().apply { lowPass(f(20_000.0), fsd, 0.6) } }
+    // 版 149〜：出力トランスで高域がなだらかに下がる（10 kHz −2 dB、16 kHz −5 dB）。低い中音の厚み（200 Hz +2 dB）
+    private val tubeHs = Array(ch) { Biquad().apply { highShelf(f(7000.0), fsd, -2.5) } }
+    private val tubeLp = Array(ch) { Biquad().apply { lowPass(f(18_000.0), fsd, 0.6) } }
+    private val tubeWarm = Array(ch) { Biquad().apply { peaking(200.0, fsd, 2.0, 0.7) } }
     private val tubeDc = Array(ch) { Biquad().apply { highPass(8.0, fsd, 0.707) } }
 
     private fun tube(x: DoubleArray) {
@@ -366,7 +405,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
             y += tanh(coreK * lo) / coreK - lo
             y = (tanh(tubeK * (y + tubeB)) - tubeTb) / (tubeK * (1 - tubeTb * tubeTb))
             y = tubeDc[c].process(y)
-            x[c] = tubeLp[c].process(tubeHs[c].process(tubeBump[c].process(tubeHp[c].process(y))))
+            x[c] = tubeLp[c].process(tubeHs[c].process(tubeWarm[c].process(tubeBump[c].process(tubeHp[c].process(y)))))
         }
     }
 
@@ -450,8 +489,10 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         fmSep = run { val sep = 10.0.pow(-r(25.0, 40.0) / 20); (1 - sep) / (1 + sep) }
         // 三角雑音（50 µs 補正後）の等価帯域：15 kHz − f0·atan(15 kHz / f0)、f0 = 3183 Hz
         val fmB = 15_000.0 - 3183.0 * atan(15_000.0 / 3183.0)
-        fmNoiseAmp = 10.0.pow((-3 - r(68.0, 74.0)) / 20)  // ステレオの雑音は「ラジオと分かる最低限」：S/N 68〜74 dB / (sqrt(1.0 / 3) * sqrt(min(fmB, fs / 2.0 * 0.8) / (fs / 2.0)))
-        val fmDrive = r(3.0, 8.0)
+        // ステレオの雑音（サーッ）は、静かな所でうっすら分かる程度：S/N 62〜66 dB
+        fmNoiseAmp = 10.0.pow((-3 - r(62.0, 66.0)) / 20) / (sqrt(1.0 / 3) * sqrt(min(fmB, fs / 2.0 * 0.8) / (fs / 2.0)))
+        // 局の押し込み：8〜12 dB（音量の山と谷が詰まる「放送の音」）
+        val fmDrive = r(8.0, 12.0)
         procDrive = if (cur?.source == ToneSettings.AM) amDrive else fmDrive
         amDriveV = amDrive; fmDriveV = fmDrive
         // カセット
@@ -464,24 +505,26 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         casWfV = r(1.4, 2.2) // 0.2% WRMS × → 0.28〜0.44%（普及型ポータブルの仕様 0.3〜0.5%）
         // レコード
         inner = r(1.0, 2.4)
-        vinInner.forEach { it.highShelf(f(10_000.0), fsd, -1.5 * inner) }
+        vinInner.forEach { it.highShelf(f(8000.0), fsd, -1.5 - 1.0 * inner) }
         val riaa = r(-1.0, 1.0); vinRiaa.forEach { it.lowShelf(200.0, fsd, riaa) }
-        val wear = u()
-        surfaceAmp = 3.26e-3 * noiseScale * 10.0.pow((62 + (-62 + 12 * wear)) / 20)
-        crackRate = 5 + 25 * wear; crackLo = -52 + 8 * wear; popRate = 0.2 + 0.8 * wear; popDb = r(-30.0, -16.0)
-        rumbleAmp = 10.0.pow(r(-52.0, -44.0) / 20) / (sqrt(1.0 / 3) * sqrt(30.0 / (fs / 2.0)))
+        // 版 149〜：雑音は「レコードと分かる最低限」：盤面のサーッは −70 dBFS（静かな所でやっと分かる）、
+        // 小さなプチッは毎秒 1〜2.5 回・−60〜−50 dBFS、大きめのパチッは 20 秒に 1 回ほど・−42〜−36 dBFS。ランブルは −62 dBFS
+        surfaceAmp = 3.26e-3 * noiseScale * 10.0.pow((62 - 70) / 20.0)
+        crackRate = r(1.0, 2.5); crackLo = -60.0; popRate = r(0.03, 0.07); popDb = r(-42.0, -36.0)
+        rumbleAmp = 10.0.pow(-62.0 / 20) / (sqrt(1.0 / 3) * sqrt(30.0 / (fs / 2.0)))
         vinEccV = r(0.5, 1.33)
         // ラジカセ
-        val bbF = r(80.0, 100.0); bbHp.forEach { it.highPass(bbF, fsd, 1.1) }
-        val bbBoxF = r(400.0, 500.0); bbBox.forEach { it.peaking(bbBoxF, fsd, 2.0, 2.0) }
+        // 版 149〜：低音はほとんど出ない（130〜160 Hz で切れる）、筐体の箱鳴り 450〜600 Hz +3 dB
+        val bbF = r(130.0, 160.0); bbHp.forEach { it.highPass(bbF, fsd, 1.2) }
+        val bbBoxF = r(450.0, 600.0); bbBox.forEach { it.peaking(bbBoxF, fsd, 3.0, 1.6) }
         val coneF = r(2500.0, 3500.0); val coneG = r(3.0, 5.0); bbCone.forEach { it.peaking(f(coneF), fsd, coneG, 1.2) }
         // カーオーディオ
-        val boomF = r(90.0, 130.0); val boomG = r(3.0, 5.0); carBoom.forEach { it.peaking(boomF, fsd, boomG, 1.5) }
-        val dipF = r(300.0, 500.0); val dipG = -r(3.0, 5.0); carDip.forEach { it.peaking(dipF, fsd, dipG, 1.5) }
+        val boomF = r(50.0, 70.0); val boomG = r(2.0, 3.5); carBoom.forEach { it.peaking(boomF, fsd, boomG, 1.5) }
+        val dipF = r(400.0, 800.0); val dipG = -r(3.0, 4.5); carDip.forEach { it.peaking(dipF, fsd, dipG, 0.9) }
         carDelay = r(1.6e-3, 2.4e-3) * fs
         // 真空管
-        tubeB = 0.48 * r(0.85, 1.2); tubeTb = tanh(tubeK * tubeB)
-        sagK = 0.345 * r(0.7, 1.3)
+        tubeB = 0.55 * r(0.9, 1.15); tubeTb = tanh(tubeK * tubeB)
+        sagK = 0.6 * r(0.8, 1.2)
         coreK = r(1.3, 1.8)
         tubeBump.forEach { it.peaking(55.0, fsd, r(1.5, 3.0), 1.4) }
         applySource()
@@ -514,13 +557,14 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         listOf(procHp, amTx, amTxHp, amIf, fmHfSplit, fmEmph, fmNoiseLp, casHp, casBump, casRecLp, casErase, casEmph, casDeemph, dropSplit,
             vinRiaa, vinHp, vinInner, vinTip, crackle, rumbleLp, bbHp, bbBox, bbCone, bbLp, bbLp2,
             carCabin, carHp, carBoom, carDip, carGlass, carAxis, carLp, tubeLow, tubeHp, tubeBump, tubeHs, tubeLp, tubeDc,
+            fmBass, fmMud, fmPres, vinTop, vinWarm, tubeWarm, bbHonk, carRoad,
         ).forEach { a -> a.forEach(Biquad::reset) }
         fmLp.forEach { a -> a.forEach(Biquad::reset) }
         listOf(amDc, fmNoiseHp, sideHp, sideHs, vinDcM, vinDcS, traceHp).forEach(Biquad::reset)
         ring.forEach { it.fill(0.0) }; surfaceLp.fill(0.0); clickEnv = 0.0; monoMix.reset()
         azRing.forEach { it.fill(0.0) }; dropRemain = 0; dropG = 1.0; sagEnv = 0.0; modEnv.fill(0.0)
         agcPow = 0.0; agcDb = 0.0; limG = 1.0; fmHfG = 1.0; alcDet = 0.0; staticEnv = 0.0
-        carRing.fill(0.0); xfRing.forEach { it.fill(0.0) }
+        carRing.fill(0.0); xfRing.forEach { it.fill(0.0) }; carEr.forEach { it.fill(0.0) }; bbEnv = 0.0
         listOf(lmPreI, lmHpI, lmPreO, lmHpO).forEach(Biquad::reset); lmIn = 0.0; lmOut = 0.0; lmN = 0.0; lmGate = 0.0; lmG = 10.0.pow(lmInitDb() / 20)
         listOf(xfLp, phBassE, phBassH, phCanal).forEach { a -> a.forEach(Biquad::reset) }
     }

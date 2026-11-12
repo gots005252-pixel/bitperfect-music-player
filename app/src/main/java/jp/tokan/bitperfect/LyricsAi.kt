@@ -158,16 +158,17 @@ object LyricsAi {
         val wav = AiClient.wav(pcm, RATE)
         val texts = sung.map { base[it].text }
         val lang = LyricsTranslate.script(texts.joinToString(" "))?.takeIf { it != "latin" }
-        val raw: Map<Int, Long> = if (viaWhisper) {
-            val words = AiClient.transcribeWords(ctx, wav, lang) ?: return null
-            matchWords(texts, words)
-        } else AiClient.geminiAlign(ctx, wav, texts) ?: return null
+        // 書き起こし（精度が高い）→ 使えない・使い切ったら Gemini
+        var how = "transcription"
+        var raw: Map<Int, Long>? = if (viaWhisper) AiClient.transcribeWords(ctx, wav, lang)?.let { matchWords(texts, it) }?.takeIf { it.size >= 4 } else null
+        if (raw == null && AiClient.canListen(ctx)) { how = "Gemini"; raw = AiClient.geminiAlign(ctx, wav, texts) }
+        if (raw == null) return null
         // 歌詞の行の番号（空行を除いた並び）→ 元の行の番号
         val byLine = raw.mapKeys { sung[it.key] }
         val synced = l.synced && base.any { it.timeMs >= 0 }
         val good = clean(byLine) { k -> if (synced) base[k].timeMs.takeIf { it >= 0 } else null }
         val need = max(6, (sung.size * 0.3).toInt())
-        DiagLog.add("lyrics", "AI timing (${if (viaWhisper) "transcription" else "Gemini"}): ${raw.size} lines placed, ${good.size} kept of ${sung.size} (need $need)")
+        DiagLog.add("lyrics", "AI timing ($how): ${raw.size} lines placed, ${good.size} kept of ${sung.size} (need $need)")
         if (good.size < need) return null
         val out = if (synced) {
             // ずれ量を前後 5 行の中央値で滑らかにして、その量で区間ごとに動かす
@@ -198,6 +199,6 @@ object LyricsAi {
             }
         }
         return l.copy(lines = out, text = LyricsAlign.toLrc(out), synced = true, aligned = true, changed = true, estimated = false,
-            byAi = if (viaWhisper) "transcription" else "Gemini", original = l.original ?: l)
+            byAi = how, original = l.original ?: l)
     }
 }

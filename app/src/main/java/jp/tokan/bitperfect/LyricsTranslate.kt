@@ -167,7 +167,7 @@ object LyricsTranslate {
             // 1 回 500 バイトまで
             var q = t; while (q.toByteArray().size > 480) q = q.dropLast(1)
             val o = JSONObject(http("https://api.mymemory.translated.net/get?q=" + URLEncoder.encode(q, "UTF-8") + "&langpair=" + URLEncoder.encode("$src|$tgt", "UTF-8"), null, emptyMap()))
-            if (o.optInt("responseStatus", 200) == 429) throw java.io.IOException("MyMemory daily limit reached")
+            if (o.optInt("responseStatus", 200) == 429) throw java.io.IOException("HTTP 429 MyMemory daily quota reached")
             o.optJSONObject("responseData")?.optString("translatedText")?.trim()?.takeIf { it.isNotEmpty() && it != t.trim() && !it.startsWith("MYMEMORY WARNING") }?.let { out[t] = it }
         }
         return out
@@ -190,9 +190,8 @@ object LyricsTranslate {
             add("MyMemory" to { myMemory(texts, target) })
         }
         for ((name, run) in tries) {
-            val r = runCatching { run() }
-            r.exceptionOrNull()?.let { DiagLog.add("lyrics", "translation ($name) failed: ${it.message}") }
-            val out = r.getOrNull() ?: continue
+            val guard = when (name) { "DeepL", "Claude", "Gemini", "MyMemory" -> name; else -> "OpenAI" }
+            val out = AiClient.attempt(ctx, guard, "translation", run) ?: continue
             DiagLog.add("lyrics", "translated ${out.size} of ${texts.size} lines into $target ($name)")
             synchronized(memo) { memo["$key/$target"] = out }
             return@withContext out

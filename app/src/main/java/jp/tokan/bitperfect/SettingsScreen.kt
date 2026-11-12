@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -62,52 +63,43 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
                 onClick = { if (free) runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } else RipService.askUnrestricted(ctx) })
         }
 
-        // 歌詞の訳：使う翻訳サービスの鍵（利用者のもの。アプリには埋め込まない）
+        // AI と翻訳（版 154〜）：鍵を設定画面に直接入れる。上にあるほど精度の高いもの。無料枠・残高を使い切ったら自動で次へ移る
         item { GroupLabel("AI and translation") }
         item {
-            var prov by remember { mutableStateOf(LyricsTranslate.provider(ctx)) }
-            var edit by remember { mutableStateOf<String?>(null) }
-            SettingRow(Icons.Globe, "Translation service", prov + if (prov == "MyMemory") " · " + tr("free, up to 5,000 characters a day") else "", onClick = { edit = "deepl" }) { Chevron() }
-            edit?.let { _ ->
-                val names = listOf("deepl", "claude", "openaiUrl", "openai", "openaiModel", "gemini")
-                val v = remember { androidx.compose.runtime.mutableStateMapOf<String, String>().apply { names.forEach { put(it, LyricsTranslate.get(ctx, it)) } } }
-                androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { edit = null },
-                    confirmButton = { androidx.compose.material3.TextButton(onClick = { LyricsTranslate.set(ctx, v.toMap()); prov = LyricsTranslate.provider(ctx); edit = null }) { Text("Save") } },
-                    dismissButton = { androidx.compose.material3.TextButton(onClick = { edit = null }) { Text("Cancel") } },
-                    title = { Text("Translation service") },
-                    text = {
-                        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                            Text("Lines in another language get a translation in the app’s language. Only the lyric lines are sent. Services with a key are tried from the top; with no key, the free MyMemory service is used.",
-                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
-                            @Composable fun Field(key: String, label: String, hint: String? = null) =
-                                androidx.compose.material3.OutlinedTextField(v[key].orEmpty(), { v[key] = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
-                                    label = { Text(label) }, placeholder = hint?.let { h -> { androidx.compose.material3.Text(h) } })
-                            Field("deepl", "DeepL API key (free: 500,000 characters a month)")
-                            Field("claude", "Claude API key (Anthropic)")
-                            Text("OpenAI-compatible service (OpenAI, OpenRouter, Groq, DeepSeek, Mistral…)", Modifier.padding(top = 12.dp),
-                                style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
-                            Field("openaiUrl", "Address", LyricsTranslate.OPENAI_URL)
-                            Field("openai", "API key")
-                            Field("openaiModel", "Model name", "gpt-…")
-                            Field("gemini", "Gemini API key")
-                            // AI の使い道（鍵があるときだけ効く）
-                            var useTiming by remember { mutableStateOf(AiClient.useFor(ctx, "timing")) }
-                            var useLists by remember { mutableStateOf(AiClient.useFor(ctx, "playlists")) }
-                            Text("Use the AI keys for", Modifier.padding(top = 12.dp), style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                androidx.compose.material3.Checkbox(useTiming, { useTiming = it; AiClient.setUseFor(ctx, "timing", it) })
-                                Text("Lyric timing — sends the song’s vocals (OpenAI / Groq transcription, or Gemini)", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                androidx.compose.material3.Checkbox(useLists, { useLists = it; AiClient.setUseFor(ctx, "playlists", it) })
-                                Text("Theme playlists and artists’ countries — sends song titles and artist names", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
-                            }
-                            Text("Generative AI services charge or count usage against your own key. Gemini’s free tier may use what is sent to improve Google’s products.", Modifier.padding(top = 6.dp),
-                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
-                        }
-                    },
-                )
+            androidx.compose.material3.Text(tr("Keys are kept only on this phone. Services are used from the top (most accurate first); when one runs out of free credit or quota, the next one is used automatically."),
+                Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items(AiClient.FIELDS.size) { i ->
+            val (key, label, hint) = AiClient.FIELDS[i]
+            var v by remember { mutableStateOf(LyricsTranslate.get(ctx, key)) }
+            var shown by remember { mutableStateOf(false) }
+            val secret = key !in setOf("openaiUrl", "openaiModel")
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                androidx.compose.material3.OutlinedTextField(v, { v = it; LyricsTranslate.set(ctx, mapOf(key to it)); AiClient.clearBlock(ctx, AiClient.providerOf(key)) },
+                    Modifier.fillMaxWidth(), singleLine = true, label = { Text(label) },
+                    placeholder = hint?.let { h -> { androidx.compose.material3.Text(h) } },
+                    visualTransformation = if (secret && !shown) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                    trailingIcon = if (secret && v.isNotEmpty()) ({ androidx.compose.material3.TextButton(onClick = { shown = !shown }) { Text(if (shown) "Hide" else "Show") } }) else null)
+                if (secret && v.isNotEmpty()) AiClient.status(ctx, AiClient.providerOf(key))?.let { st ->
+                    androidx.compose.material3.Text(st, Modifier.padding(start = 4.dp, top = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        item {
+            var useTiming by remember { mutableStateOf(AiClient.useFor(ctx, "timing")) }
+            var useLists by remember { mutableStateOf(AiClient.useFor(ctx, "playlists")) }
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Text("Use the AI keys for", style = MaterialTheme.typography.labelMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(useTiming, { useTiming = it; AiClient.setUseFor(ctx, "timing", it) })
+                    Text("Lyric timing — sends the song’s vocals (OpenAI / Groq transcription, or Gemini)", style = MaterialTheme.typography.bodySmall)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(useLists, { useLists = it; AiClient.setUseFor(ctx, "playlists", it) })
+                    Text("Theme playlists and artists’ countries — sends song titles and artist names", style = MaterialTheme.typography.bodySmall)
+                }
+                Text("Order — translation: DeepL → Claude → OpenAI-compatible → Gemini → MyMemory (free, no key). Playlists: Claude → OpenAI-compatible → Gemini. Lyric timing: transcription (OpenAI / Groq) → Gemini. Usage is charged or counted on your own key; Gemini’s free tier may use what is sent to improve Google’s products.",
+                    Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 

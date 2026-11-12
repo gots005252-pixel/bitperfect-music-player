@@ -18,6 +18,47 @@ import java.net.URL
  */
 object AiClient {
     private fun key(ctx: Context, n: String) = LyricsTranslate.get(ctx, n)
+
+    /** 設定画面の入力欄（保存名・見出し・入力例）。上から精度の高い順。 */
+    val FIELDS = listOf(
+        Triple("deepl", "DeepL API key (translation; free: 500,000 characters a month)", null),
+        Triple("claude", "Claude API key (Anthropic)", null),
+        Triple("openai", "OpenAI-compatible API key (OpenAI, Groq, OpenRouter…)", null),
+        Triple("openaiUrl", "OpenAI-compatible address", LyricsTranslate.OPENAI_URL),
+        Triple("openaiModel", "OpenAI-compatible model name", "gpt-4o-mini"),
+        Triple("gemini", "Gemini API key", null),
+    )
+    fun providerOf(field: String) = when (field) { "deepl" -> "DeepL"; "claude" -> "Claude"; "gemini" -> "Gemini"; else -> "OpenAI" }
+
+    // ---- 使い切り・制限の見張り：無料枠・残高を使い切った／鍵が無効なサービスは、しばらく飛ばして次のサービスを使う
+    private fun bp(ctx: Context) = ctx.getSharedPreferences("ai_block", Context.MODE_PRIVATE)
+    fun blocked(ctx: Context, name: String) = bp(ctx).getLong("until_$name", 0) > System.currentTimeMillis()
+    fun clearBlock(ctx: Context, name: String) = bp(ctx).edit().remove("until_$name").remove("why_$name").apply()
+    private fun block(ctx: Context, name: String, ms: Long, why: String) {
+        bp(ctx).edit().putLong("until_$name", System.currentTimeMillis() + ms).putString("why_$name", why).apply()
+        DiagLog.add("ai", "$name paused for ${ms / 60_000} min: $why")
+    }
+    /** 設定画面に出す状態（休止中のときだけ）。 */
+    fun status(ctx: Context, name: String): String? {
+        val until = bp(ctx).getLong("until_$name", 0); if (until <= System.currentTimeMillis()) return null
+        val at = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(until))
+        return I18n.f(when (bp(ctx).getString("why_$name", "")) { "key" -> "Key not accepted — skipped until {0}"; "quota" -> "Free credit or quota used up — the next service is used until {0}"; else -> "Too many requests — skipped until {0}" }, at)
+    }
+    /** 失敗の理由を見分けて、使い切り（1 日休む）・鍵の誤り（1 日）・混雑（2 分）なら休ませる。 */
+    fun noteFailure(ctx: Context, name: String, e: Throwable) {
+        val m = (e.message ?: "").lowercase()
+        when {
+            "http 402" in m || "http 456" in m || "insufficient_quota" in m || "resource_exhausted" in m || "quota" in m || "credit" in m || "billing" in m ->
+                block(ctx, name, 24 * 3600_000L, "quota")
+            "http 401" in m || "http 403" in m -> block(ctx, name, 24 * 3600_000L, "key")
+            "http 429" in m -> block(ctx, name, 2 * 60_000L, "busy")
+        }
+    }
+    /** name のサービスで run を試す（休止中なら試さずに null）。失敗は記録して null。 */
+    fun <T> attempt(ctx: Context, name: String, tag: String, run: () -> T): T? {
+        if (blocked(ctx, name)) { DiagLog.add("ai", "$tag: $name skipped (paused)"); return null }
+        return runCatching(run).onFailure { DiagLog.add("ai", "$tag via $name failed: ${it.message?.take(200)}"); noteFailure(ctx, name, it) }.getOrNull()
+    }
     private fun base(ctx: Context) = key(ctx, "openaiUrl").ifEmpty { LyricsTranslate.OPENAI_URL }.trimEnd('/')
     private fun host(ctx: Context) = runCatching { URL(base(ctx)).host }.getOrNull().orEmpty()
 
@@ -26,11 +67,12 @@ object AiClient {
     fun setUseFor(ctx: Context, what: String, on: Boolean) = ctx.getSharedPreferences("translate", Context.MODE_PRIVATE).edit().putBoolean("ai_$what", on).apply()
 
     /** 文のやり取りができる AI があるか。 */
-    fun available(ctx: Context) = key(ctx, "claude").isNotEmpty() || (key(ctx, "openai").isNotEmpty() && key(ctx, "openaiModel").isNotEmpty()) || key(ctx, "gemini").isNotEmpty()
+    fun available(ctx: Context) = (key(ctx, "claude").isNotEmpty() && !blocked(ctx, "Claude")) ||
+        (key(ctx, "openai").isNotEmpty() && key(ctx, "openaiModel").isNotEmpty() && !blocked(ctx, "OpenAI")) || (key(ctx, "gemini").isNotEmpty() && !blocked(ctx, "Gemini"))
 
     /** 歌声を書き起こせる窓口（OpenAI・Groq）か。 */
-    fun canTranscribe(ctx: Context) = key(ctx, "openai").isNotEmpty() && ("openai.com" in host(ctx) || "groq.com" in host(ctx))
-    fun canListen(ctx: Context) = key(ctx, "gemini").isNotEmpty()
+    fun canTranscribe(ctx: Context) = key(ctx, "openai").isNotEmpty() && ("openai.com" in host(ctx) || "groq.com" in host(ctx)) && !blocked(ctx, "OpenAI")
+    fun canListen(ctx: Context) = key(ctx, "gemini").isNotEmpty() && !blocked(ctx, "Gemini")
 
     private fun http(url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int = 60_000): String {
         Lan.require(url)
@@ -75,9 +117,9 @@ object AiClient {
         }
         for ((name, run) in tries) {
             val t0 = System.currentTimeMillis()
-            val r = runCatching { run() }
-            r.exceptionOrNull()?.let { DiagLog.add("ai", "$tag via $name failed: ${it.message?.take(200)}") }
-            r.getOrNull()?.takeIf { it.isNotBlank() }?.let { DiagLog.add("ai", "$tag via $name: ${prompt.length} chars sent, ${System.currentTimeMillis() - t0} ms"); return it }
+            attempt(ctx, if (name == "Claude" || name == "Gemini") name else "OpenAI", tag, run)?.takeIf { it.isNotBlank() }?.let {
+                DiagLog.add("ai", "$tag via $name: ${prompt.length} chars sent, ${System.currentTimeMillis() - t0} ms"); return it
+            }
         }
         return null
     }
@@ -118,7 +160,7 @@ object AiClient {
             val r = JSONObject(http(base(ctx) + "/audio/transcriptions", o.toByteArray(), "multipart/form-data; boundary=$boundary", mapOf("Authorization" to "Bearer $k"), 180_000))
             val words = r.optJSONArray("words") ?: JSONArray()
             (0 until words.length()).map { words.getJSONObject(it) }.map { (it.optDouble("start") * 1000).toLong() to it.optString("word") }
-        }.onFailure { DiagLog.add("ai", "transcription ($model) failed: ${it.message?.take(200)}") }
+        }.onFailure { DiagLog.add("ai", "transcription ($model) failed: ${it.message?.take(200)}"); noteFailure(ctx, "OpenAI", it) }
             .getOrNull()?.also { DiagLog.add("ai", "transcription ($model): ${wav.size / 1024} KB sent, ${it.size} words, ${System.currentTimeMillis() - t0} ms") }
     }
 
@@ -141,7 +183,7 @@ object AiClient {
             val out = HashMap<Int, Long>()
             for (j in 0 until arr.length()) { val o = arr.optJSONObject(j) ?: continue; val i = o.optInt("i", -1); val t = o.optDouble("t", -1.0); if (i in lines.indices && t >= 0) out[i] = (t * 1000).toLong() }
             out
-        }.onFailure { DiagLog.add("ai", "Gemini timing failed: ${it.message?.take(200)}") }
+        }.onFailure { DiagLog.add("ai", "Gemini timing failed: ${it.message?.take(200)}"); noteFailure(ctx, "Gemini", it) }
             .getOrNull()?.also { DiagLog.add("ai", "Gemini timing: ${wav.size / 1024} KB sent, ${it.size} of ${lines.size} lines, ${System.currentTimeMillis() - t0} ms") }
     }
 }

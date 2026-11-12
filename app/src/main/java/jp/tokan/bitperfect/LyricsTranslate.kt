@@ -114,7 +114,7 @@ object LyricsTranslate {
                 val o = arr.getJSONObject(i)
                 val src = o.optString("detected_source_language").lowercase()
                 if (src == target.substringBefore('-').lowercase()) continue // もともと表示言語の行
-                o.optString("text").trim().takeIf { it.isNotEmpty() && it != chunk[i].trim() }?.let { out[chunk[i]] = it }
+                tidy(o.optString("text")).takeIf { it.isNotEmpty() && it != chunk[i].trim() }?.let { out[chunk[i]] = it }
             }
         }
         return out
@@ -175,10 +175,11 @@ object LyricsTranslate {
         // 曲の調・テンポ（雰囲気とリズム）
         val music = info.music?.let { "Music: $it. Let the mood and rhythm of the words match the music (e.g. a minor key or slow tempo calls for softer, more wistful words; a fast tempo for short, punchy phrases). " } ?: ""
         // 歌い手・作詞者の人物像（性別・一人称）
-        val voice = "Singer and lyricist: use what you know about " + (info.artist.ifBlank { "the artist" }) +
-            " (gender, persona, and how they refer to themselves and the listener) to choose first-person and second-person words and gendered sentence endings " +
-            "that match the singer's voice" + (if (target.startsWith("ja")) " (for Japanese, e.g. 僕/俺/私/あたし and matching endings)" else "") +
-            ". If you do not know the artist, infer it from the lyrics; if still unclear, use neutral forms. Keep the same persona through the whole song. "
+        // 版 160〜：人称と語尾は「この録音のオリジナルのリードボーカル」の性別で決める（作詞者・作曲者ではない）
+        val voice = "Voice: choose first-person and second-person words and gendered sentence endings by the gender of the original lead vocalist " +
+            "of this recording by " + (info.artist.ifBlank { "the artist" }) + " — not the lyricist or songwriter (for example, a song written by a man " +
+            "but sung by a woman uses a woman's words)" + (if (target.startsWith("ja")) " (for Japanese: 私/あたし for a female singer, 僕/俺 for a male singer, with matching endings)" else "") +
+            ". If you do not know the vocalist, infer from the lyrics; if still unclear, use neutral forms. Keep the same persona through the whole song. "
         // リズム：各行を歌う秒数
         val timed = info.seconds.isNotEmpty()
         val rhythm = if (timed) "Each input item gives the line and \"sec\", the seconds it is sung. Make each translation singable in that time: " +
@@ -191,6 +192,8 @@ object LyricsTranslate {
             "follow the artist's known style and the song's story, keep pronouns, tone and repeated phrases consistent across the song, " +
             "and use poetic, natural $lang a native lyricist would write. " + rhythm + voice +
             register(target) + " " +
+            "Write your own new translation: do not reuse or quote any existing translation, official localized version (such as a dubbed film version) or cover lyrics of this song, " +
+            "and do not add symbols such as ♪. " +
             "Return exactly one translation per input item, in the same order. If an item is already in $lang, return an empty string for it. " +
             "No notes or explanations. Reply with a JSON array of strings only.\n" + items.toString()
     }
@@ -200,8 +203,41 @@ object LyricsTranslate {
         val t = text.trim()
         val arr = JSONArray(t.substring(t.indexOf('[').coerceAtLeast(0), (t.lastIndexOf(']') + 1).takeIf { it > 0 } ?: t.length))
         val out = HashMap<String, String>()
-        for (i in 0 until minOf(arr.length(), lines.size)) arr.optString(i).trim().takeIf { it.isNotEmpty() && it != lines[i].trim() }?.let { out[lines[i]] = it }
+        for (i in 0 until minOf(arr.length(), lines.size)) tidy(arr.optString(i)).takeIf { it.isNotEmpty() && it != lines[i].trim() }?.let { out[lines[i]] = it }
         return out
+    }
+
+    /** 訳の行の飾りを除く（頭の ♪・♫・「-」・「・」、前後の引用符）。 */
+    fun tidy(s: String): String = s.trim().replace(Regex("""^[\s♪♫♬\-–—・*]+"""), "").replace(Regex("""[\s♪♫♬]+$"""), "")
+        .removeSurrounding("\"").removeSurrounding("「", "」").trim()
+
+    /** 丁寧語・敬体の行か（日本語：です・ます・ません…、韓国語：해요・습니다…）。 */
+    fun polite(s: String, target: String): Boolean = when (target.substringBefore('-')) {
+        "ja" -> Regex("""(です|ます|ません|でした|ました|でしょう|ましょう|ございます|ください)(よね|よ|ね|か|わ)?[。．.！!？?、…ー〜\s]*$""").containsMatchIn(s) ||
+            Regex("""(です|ます|ません|でした|ました)[。、]""").containsMatchIn(s)
+        "ko" -> Regex("""([가-힣]요|니다|니까)[.!?…~\s]*$""").containsMatchIn(s)
+        else -> false
+    }
+
+    /**
+     * 丁寧語の行が混ざったら、その行だけを生成 AI に常体へ直してもらう（数秒。生成 AI が無ければ、です・でした・でしょうだけ機械的に直す）。
+     */
+    private fun plainify(ctx: Context, out: Map<String, String>, target: String): Map<String, String> {
+        val bad = out.filterValues { polite(it, target) }
+        if (bad.isEmpty()) return out
+        val fixed = HashMap(out)
+        val keys = bad.keys.toList()
+        val ja = target.startsWith("ja")
+        val prompt = "Rewrite each song-lyric translation in the JSON array into the plain lyric style of " +
+            (if (ja) "Japanese (常体: no です/ます/ません/でした/でしょう/ください; e.g. 〜だ, 〜ない, 〜た, 〜よ, 体言止め)" else "Korean (반말: no 해요/합니다 endings)") +
+            ", keeping the meaning, the person words and the length. Reply with a JSON array of strings only, same order.\n" + JSONArray(keys.map { bad[it] }).toString()
+        val arr = if (AiClient.available(ctx)) AiClient.array(AiClient.text(ctx, prompt, "translation style fix")) else null
+        if (arr != null) for (i in keys.indices) tidy(arr.optString(i)).takeIf { it.isNotEmpty() && !polite(it, target) }?.let { fixed[keys[i]] = it }
+        if (ja) for (k in keys) fixed[k]?.takeIf { polite(it, target) }?.let { v ->
+            fixed[k] = v.replace(Regex("でしょう(?=[。！？!?、\\s]*$)"), "だろう").replace(Regex("でした(?=[。！？!?、\\s]*$)"), "だった").replace(Regex("です(?=[。！？!?、\\s]*$)"), "だ")
+        }
+        DiagLog.add("lyrics", "translation style fix: ${bad.size} polite lines, ${keys.count { fixed[it]?.let { v -> !polite(v, target) } == true }} fixed")
+        return fixed
     }
 
     private fun claude(key: String, lines: List<String>, target: String): Map<String, String> {
@@ -246,9 +282,14 @@ object LyricsTranslate {
             val src = when (val sc = script(t)) { "latin" -> "en"; "zh" -> "zh-CN"; null -> return@withPermit null; else -> sc }
             if (src.substringBefore('-') == target.substringBefore('-')) return@withPermit null
             var q = t; while (q.toByteArray().size > 480) q = q.dropLast(1) // 1 回 500 バイトまで
-            val o = JSONObject(http("https://api.mymemory.translated.net/get?q=" + URLEncoder.encode(q, "UTF-8") + "&langpair=" + URLEncoder.encode("$src|$tgt", "UTF-8"), null, emptyMap()))
+            val o = JSONObject(http("https://api.mymemory.translated.net/get?q=" + URLEncoder.encode(q, "UTF-8") + "&langpair=" + URLEncoder.encode("$src|$tgt", "UTF-8") + "&mt=1", null, emptyMap()))
             if (o.optInt("responseStatus", 200) == 429) throw java.io.IOException("HTTP 429 MyMemory daily quota reached")
-            o.optJSONObject("responseData")?.optString("translatedText")?.trim()?.takeIf { it.isNotEmpty() && it != t.trim() && !it.startsWith("MYMEMORY WARNING") }?.let { t to it }
+            // 翻訳メモリ（人が登録した訳。歌詞サイトの訳や吹き替え版の歌詞が混ざり、審査されていない）は使わず、機械翻訳の訳だけを使う
+            val ms = o.optJSONArray("matches")
+            val mt = (0 until (ms?.length() ?: 0)).map { ms!!.getJSONObject(it) }
+                .firstOrNull { m -> m.optString("created-by").equals("MT!", true) || m.optString("created-by").contains("machine", true) || m.optInt("machine-translation", 0) == 1 }
+                ?.optString("translation")
+            mt?.let { tidy(it) }?.takeIf { it.isNotEmpty() && it != t.trim() && !it.startsWith("MYMEMORY WARNING") && '♪' !in it }?.let { t to it }
         } } }
         jobs.mapNotNull { it.await() }.toMap()
     }
@@ -269,7 +310,7 @@ object LyricsTranslate {
         val target = I18n.lang
         val texts = lines.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith('\u0000') }.distinct().filterNot { sameAsTarget(it, target) }
         if (texts.isEmpty()) return emptyMap()
-        val key = target + "/" + texts.joinToString("\n").hashCode() + "/" + providers(ctx).joinToString(",")
+        val key = "v3/" + target + "/" + texts.joinToString("\n").hashCode() + "/" + providers(ctx).joinToString(",")
         synchronized(memo) { memo[key]?.let { return it } }
         partial[key]?.let(onUpdate)
         val job = inflight.computeIfAbsent(key) { scope.async { work(ctx.applicationContext, key, SongInfo(title.orEmpty(), artist.orEmpty(), music, seconds), texts, target) } }
@@ -316,13 +357,14 @@ object LyricsTranslate {
                 } }
             }
             for ((name, run) in llms) {
-                val out = AiClient.attempt(ctx, if (name == "Claude" || name == "Gemini") name else "OpenAI", "translation", run)?.takeIf { it.isNotEmpty() } ?: continue
+                val out = AiClient.attempt(ctx, if (name == "Claude" || name == "Gemini") name else "OpenAI", "translation", run)?.takeIf { it.isNotEmpty() }
+                    ?.let { plainify(ctx, it, target) } ?: continue
                 DiagLog.add("lyrics", "translated ${out.size} of ${texts.size} lines into $target ($name, ${System.currentTimeMillis() - t0} ms)")
                 synchronized(memo) { memo[key] = out }
                 return@coroutineScope out
             }
-            fast?.await()?.takeIf { it.isNotEmpty() }?.let { synchronized(memo) { memo[key] = it }; return@coroutineScope it }
-            val mm = AiClient.attempt(ctx, "MyMemory", "translation") { kotlinx.coroutines.runBlocking { myMemory(texts, target) } }.orEmpty()
+            fast?.await()?.takeIf { it.isNotEmpty() }?.let { plainify(ctx, it, target) }?.let { synchronized(memo) { memo[key] = it }; return@coroutineScope it }
+            val mm = AiClient.attempt(ctx, "MyMemory", "translation") { kotlinx.coroutines.runBlocking { myMemory(texts, target) } }.orEmpty().let { plainify(ctx, it, target) }
             DiagLog.add("lyrics", "translated ${mm.size} of ${texts.size} lines into $target (MyMemory, ${System.currentTimeMillis() - t0} ms)")
             if (mm.isNotEmpty()) synchronized(memo) { memo[key] = mm }
             mm

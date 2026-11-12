@@ -2,6 +2,9 @@ package jp.tokan.bitperfect
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,7 +53,7 @@ object LyricsTranslate {
     fun provider(ctx: Context) = providers(ctx).first()
 
     private val memo = object : LinkedHashMap<String, Map<String, String>>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>?) = size > 20
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>?) = size > 200
     }
 
     /** 文字の種類から大まかな言語（訳が要るかの判定と MyMemory の元の言語に使う）。分からなければ null。 */
@@ -101,8 +104,10 @@ object LyricsTranslate {
         val host = if (key.endsWith(":fx")) "https://api-free.deepl.com" else "https://api.deepl.com"
         val out = HashMap<String, String>()
         val tgt = deeplTarget(target)
+        // 曲全体を「文脈」として添える（文脈は訳されず、料金にも数えられない）。行ごとの訳でも前後のつながりが分かる
+        val context = lines.joinToString("\n").take(4000)
         for (chunk in lines.chunked(50)) {
-            val body = JSONObject().put("text", JSONArray(chunk)).put("target_lang", tgt).toString()
+            val body = JSONObject().put("text", JSONArray(chunk)).put("target_lang", tgt).put("context", context).put("preserve_formatting", true).toString()
             val arr = JSONObject(http("$host/v2/translate", body, mapOf("Authorization" to "DeepL-Auth-Key $key"))).getJSONArray("translations")
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
@@ -115,10 +120,23 @@ object LyricsTranslate {
     }
 
     /** 生成 AI に渡す指示（行の配列を JSON で渡し、同じ数の訳の配列を JSON で受け取る）。 */
+    private val songTl = ThreadLocal<Pair<String, String>>()
+    private val song: Pair<String, String> get() = songTl.get() ?: ("" to "")
+
+    /**
+     * 生成 AI に渡す指示（版 156〜）：直訳ではなく、訳詞として読める言葉にする。曲名・歌手を添え、曲全体（行の配列）を文脈として
+     * 渡す。行の数と順番は保ち（再生に合わせて行の下に出すため）、長さも元の行に近づける。
+     */
     private fun prompt(lines: List<String>, target: String): String {
         val lang = java.util.Locale.forLanguageTag(if (target == "zh") "zh-CN" else target).getDisplayLanguage(java.util.Locale.ENGLISH)
-        return "Translate each song lyric line in the JSON array into natural $lang. Keep the order and the number of items. " +
-            "If a line is already in $lang, return an empty string for it. Reply with a JSON array of strings only.\n" + JSONArray(lines).toString()
+        val (title, artist) = song
+        val about = if (title.isNotBlank()) "The song is \"$title\"" + (if (artist.isNotBlank()) " by $artist" else "") + ". " else ""
+        return "You are a lyricist translating song lyrics into $lang for display under each line while the song plays. $about" +
+            "Read the whole song first and translate it as lyrics, not word for word: keep the imagery, emotion and the singer's voice, " +
+            "follow the artist's known style and the song's story, keep pronouns, tone and repeated phrases consistent across the song, " +
+            "and use poetic, natural $lang a native lyricist would write. Keep each line about as short as the original. " +
+            "Return exactly one translation per input item, in the same order. If an item is already in $lang, return an empty string for it. " +
+            "No notes or explanations. Reply with a JSON array of strings only.\n" + JSONArray(lines).toString()
     }
 
     /** 生成 AI の返事（JSON の配列。前後の ``` や説明文は除く）を行の訳に。 */
@@ -141,7 +159,7 @@ object LyricsTranslate {
 
     /** OpenAI 互換の窓口（OpenAI・OpenRouter・Groq・DeepSeek・Mistral など。/chat/completions）。 */
     private fun openAi(base: String, key: String, model: String, lines: List<String>, target: String): Map<String, String> {
-        val body = JSONObject().put("model", model).put("temperature", 0.2)
+        val body = JSONObject().put("model", model).put("temperature", 0.6)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt(lines, target)))).toString()
         val res = JSONObject(http(base.trimEnd('/') + "/chat/completions", body, mapOf("Authorization" to "Bearer $key")))
         return parseArray(res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content"), lines)
@@ -151,51 +169,88 @@ object LyricsTranslate {
         val prompt = prompt(lines, target)
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.2))
+            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.6)
+                .put("thinkingConfig", JSONObject().put("thinkingBudget", 0)))   // 考える時間を省く（訳は数秒で返る）
             .toString()
-        val res = JSONObject(http("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent", body, mapOf("x-goog-api-key" to key)))
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+        val res = try { JSONObject(http(url, body, mapOf("x-goog-api-key" to key))) } catch (e: java.io.IOException) {
+            // 考える時間の指定を受け付けないモデルなら、指定を外してもう一度
+            if (e.message?.contains("HTTP 400") != true) throw e
+            JSONObject(http(url, JSONObject(body).apply { getJSONObject("generationConfig").remove("thinkingConfig") }.toString(), mapOf("x-goog-api-key" to key)))
+        }
         val text = res.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
         return parseArray(text, lines)
     }
 
-    private fun myMemory(lines: List<String>, target: String): Map<String, String> {
-        val out = HashMap<String, String>()
+    /** MyMemory は 1 行ずつしか訳せないので、6 行ずつ同時に問い合わせる（40 行で 1 行ずつの 6 分の 1 の時間）。 */
+    private suspend fun myMemory(lines: List<String>, target: String): Map<String, String> = kotlinx.coroutines.coroutineScope {
         val tgt = if (target == "zh") "zh-CN" else target
-        for (t in lines) {
-            val src = when (val sc = script(t)) { "latin" -> "en"; "zh" -> "zh-CN"; null -> continue; else -> sc }
-            if (src.substringBefore('-') == target.substringBefore('-')) continue
-            // 1 回 500 バイトまで
-            var q = t; while (q.toByteArray().size > 480) q = q.dropLast(1)
+        val gate = kotlinx.coroutines.sync.Semaphore(6)
+        val jobs = lines.map { t -> async(Dispatchers.IO) { gate.withPermit {
+            val src = when (val sc = script(t)) { "latin" -> "en"; "zh" -> "zh-CN"; null -> return@withPermit null; else -> sc }
+            if (src.substringBefore('-') == target.substringBefore('-')) return@withPermit null
+            var q = t; while (q.toByteArray().size > 480) q = q.dropLast(1) // 1 回 500 バイトまで
             val o = JSONObject(http("https://api.mymemory.translated.net/get?q=" + URLEncoder.encode(q, "UTF-8") + "&langpair=" + URLEncoder.encode("$src|$tgt", "UTF-8"), null, emptyMap()))
             if (o.optInt("responseStatus", 200) == 429) throw java.io.IOException("HTTP 429 MyMemory daily quota reached")
-            o.optJSONObject("responseData")?.optString("translatedText")?.trim()?.takeIf { it.isNotEmpty() && it != t.trim() && !it.startsWith("MYMEMORY WARNING") }?.let { out[t] = it }
-        }
-        return out
+            o.optJSONObject("responseData")?.optString("translatedText")?.trim()?.takeIf { it.isNotEmpty() && it != t.trim() && !it.startsWith("MYMEMORY WARNING") }?.let { t to it }
+        } } }
+        jobs.mapNotNull { it.await() }.toMap()
     }
 
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val inflight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Map<String, String>>>()
+    private val partial = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+
     /**
-     * 行の文 → 訳（訳の要らない行は入らない）。key は曲ごとの覚え先。失敗したら次のサービスを試し、全部だめなら空。
+     * 行の文 → 訳（訳の要らない行は入らない）。版 156〜：
+     *  - 覚え先は「行の文の集まり」と表示言語で決める（時刻を合わせ直しても訳し直さない）。同じ曲の同時の依頼は 1 つにまとめる
+     *  - 生成 AI（訳詞らしい訳。数秒）と DeepL（直訳寄り。1 秒ほど）を同時に頼み、先に届いた DeepL をすぐ出して、
+     *    生成 AI の訳が届いたら差し替える（onUpdate）。生成 AI が全部だめなら DeepL、それも無ければ MyMemory（6 行ずつ同時）
+     *  - 曲を再生し始めた時点で先に頼んでおける（prefetch）。歌詞の面を開く前に訳ができていることが多い
      */
-    suspend fun translate(ctx: Context, key: String, lines: List<String>): Map<String, String> = withContext(Dispatchers.IO) {
+    suspend fun translate(ctx: Context, title: String?, artist: String?, lines: List<String>, onUpdate: (Map<String, String>) -> Unit = {}): Map<String, String> {
         val target = I18n.lang
-        synchronized(memo) { memo["$key/$target"]?.let { return@withContext it } }
         val texts = lines.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith('\u0000') }.distinct().filterNot { sameAsTarget(it, target) }
-        if (texts.isEmpty()) return@withContext emptyMap()
-        val tries = buildList {
-            deeplKey(ctx).takeIf { it.isNotEmpty() }?.let { k -> add("DeepL" to { deepl(k, texts, target) }) }
-            get(ctx, "claude").takeIf { it.isNotEmpty() }?.let { k -> add("Claude" to { claude(k, texts, target) }) }
-            val ok = get(ctx, "openai"); val om = get(ctx, "openaiModel")
-            if (ok.isNotEmpty() && om.isNotEmpty()) add(openAiName(ctx) to { openAi(get(ctx, "openaiUrl").ifEmpty { OPENAI_URL }, ok, om, texts, target) })
-            geminiKey(ctx).takeIf { it.isNotEmpty() }?.let { k -> add("Gemini" to { gemini(k, texts, target) }) }
-            add("MyMemory" to { myMemory(texts, target) })
-        }
-        for ((name, run) in tries) {
-            val guard = when (name) { "DeepL", "Claude", "Gemini", "MyMemory" -> name; else -> "OpenAI" }
-            val out = AiClient.attempt(ctx, guard, "translation", run) ?: continue
-            DiagLog.add("lyrics", "translated ${out.size} of ${texts.size} lines into $target ($name)")
-            synchronized(memo) { memo["$key/$target"] = out }
-            return@withContext out
-        }
-        emptyMap()
+        if (texts.isEmpty()) return emptyMap()
+        val key = target + "/" + texts.joinToString("\n").hashCode() + "/" + providers(ctx).joinToString(",")
+        synchronized(memo) { memo[key]?.let { return it } }
+        partial[key]?.let(onUpdate)
+        val job = inflight.computeIfAbsent(key) { scope.async { work(ctx.applicationContext, key, title.orEmpty(), artist.orEmpty(), texts, target) } }
+        // 途中の訳（DeepL）が出たら知らせる
+        val watcher = scope.launch { var shown: Map<String, String>? = null; while (true) { partial[key]?.let { if (it !== shown) { shown = it; onUpdate(it) } }; kotlinx.coroutines.delay(150) } }
+        return try { job.await() } finally { watcher.cancel() }
+    }
+
+    /** 曲を再生し始めたときに、訳を先に頼んでおく（結果は覚えるだけ）。 */
+    fun prefetch(ctx: Context, title: String?, artist: String?, lines: List<String>) { scope.launch { runCatching { translate(ctx, title, artist, lines) } } }
+
+    private suspend fun work(ctx: Context, key: String, title: String, artist: String, texts: List<String>, target: String): Map<String, String> = kotlinx.coroutines.coroutineScope {
+        val t0 = System.currentTimeMillis()
+        try {
+            val llms = buildList<Pair<String, () -> Map<String, String>>> {
+                get(ctx, "claude").takeIf { it.isNotEmpty() }?.let { k -> add("Claude" to { run { songTl.set(title to artist); claude(k, texts, target) } }) }
+                val ok = get(ctx, "openai"); val om = get(ctx, "openaiModel")
+                if (ok.isNotEmpty() && om.isNotEmpty()) add(openAiName(ctx) to { run { songTl.set(title to artist); openAi(get(ctx, "openaiUrl").ifEmpty { OPENAI_URL }, ok, om, texts, target) } })
+                geminiKey(ctx).takeIf { it.isNotEmpty() }?.let { k -> add("Gemini" to { run { songTl.set(title to artist); gemini(k, texts, target) } }) }
+            }.filterNot { AiClient.blocked(ctx, if (it.first == "Claude" || it.first == "Gemini") it.first else "OpenAI") }
+            // DeepL は生成 AI と同時に（早く出す用。生成 AI が無ければこれが最終）
+            val fast = deeplKey(ctx).takeIf { it.isNotEmpty() && !AiClient.blocked(ctx, "DeepL") }?.let { k ->
+                async { AiClient.attempt(ctx, "DeepL", "translation") { deepl(k, texts, target) }?.also {
+                    DiagLog.add("lyrics", "translated ${it.size} of ${texts.size} lines into $target (DeepL, ${System.currentTimeMillis() - t0} ms)")
+                    if (it.isNotEmpty()) partial[key] = it
+                } }
+            }
+            for ((name, run) in llms) {
+                val out = AiClient.attempt(ctx, if (name == "Claude" || name == "Gemini") name else "OpenAI", "translation", run)?.takeIf { it.isNotEmpty() } ?: continue
+                DiagLog.add("lyrics", "translated ${out.size} of ${texts.size} lines into $target ($name, ${System.currentTimeMillis() - t0} ms)")
+                synchronized(memo) { memo[key] = out }
+                return@coroutineScope out
+            }
+            fast?.await()?.takeIf { it.isNotEmpty() }?.let { synchronized(memo) { memo[key] = it }; return@coroutineScope it }
+            val mm = AiClient.attempt(ctx, "MyMemory", "translation") { kotlinx.coroutines.runBlocking { myMemory(texts, target) } }.orEmpty()
+            DiagLog.add("lyrics", "translated ${mm.size} of ${texts.size} lines into $target (MyMemory, ${System.currentTimeMillis() - t0} ms)")
+            if (mm.isNotEmpty()) synchronized(memo) { memo[key] = mm }
+            mm
+        } finally { inflight.remove(key); partial.remove(key) }
     }
 }

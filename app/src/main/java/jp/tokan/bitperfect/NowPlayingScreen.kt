@@ -121,6 +121,19 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     var showOutput by remember { mutableStateOf(false) }
     val t = s.current
     val lyricsOk = t != null && !t.live && !t.podcast
+    // 歌詞と訳を先に用意しておく（いまの曲と次の曲。歌詞の面を開いたときに待たずに済む）
+    run {
+        val ctx0 = androidx.compose.ui.platform.LocalContext.current
+        val next = s.queue.getOrNull(s.index + 1)
+        LaunchedEffect(t?.uri, next?.uri) {
+            val trOn = ctx0.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE).getBoolean("lyricsTrans", true)
+            for (tr0 in listOfNotNull(t, next)) {
+                if (tr0.live || tr0.podcast) continue
+                val ly = LyricsStore.cached(tr0) ?: runCatching { LyricsStore.load(ctx0, tr0, online = true) }.getOrNull()
+                if (trOn && ly != null) LyricsTranslate.prefetch(ctx0, tr0.title, tr0.displayArtist, ly.lines.map { it.text })
+            }
+        }
+    }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // 再生画面は 3 面：① ジャケットと曲の情報 ② 音色・音量・出力先 ③ 歌詞。横のフリックか、上のピクトグラムで移る。
@@ -602,9 +615,11 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     // 表示言語と違う言葉の行には訳を付ける（⋮ で切り替え、次回も残す）
     val uiPrefs = remember { ctx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
     var showTrans by remember { mutableStateOf(uiPrefs.getBoolean("lyricsTrans", true)) }
-    var trans by remember(l?.text) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    LaunchedEffect(l?.text, showTrans) {
-        if (showTrans && l != null) trans = LyricsTranslate.translate(ctx, t.uri.toString() + "#" + l.text.hashCode(), l.lines.map { it.text })
+    // 行の文が変わったときだけ訳し直す（時刻を合わせ直しても訳はそのまま）。DeepL の訳が先に届けばすぐ出し、生成 AI の訳で差し替える
+    val lineKey = l?.lines?.joinToString("\n") { it.text }
+    var trans by remember(t.uri) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(lineKey, showTrans) {
+        if (showTrans && l != null) trans = LyricsTranslate.translate(ctx, t.title, t.displayArtist, l.lines.map { it.text }) { trans = it }
     }
     Box(modifier.padding(horizontal = 20.dp)) {
         if (l == null) {

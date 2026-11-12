@@ -40,27 +40,30 @@ object AiClient {
         return p.getLong("until_$name", 0) > System.currentTimeMillis()
     }
     fun clearBlock(ctx: Context, name: String) = bp(ctx).edit().remove("until_$name").remove("why_$name").apply()
-    private fun block(ctx: Context, name: String, ms: Long, why: String) {
-        bp(ctx).edit().putLong("until_$name", System.currentTimeMillis() + ms).putString("why_$name", why).apply()
+    private fun block(ctx: Context, name: String, ms: Long, why: String, detail: String = "") {
+        bp(ctx).edit().putLong("until_$name", System.currentTimeMillis() + ms).putString("why_$name", why).putString("msg_$name", detail).apply()
         DiagLog.add("ai", "$name paused for ${ms / 60_000} min: $why")
     }
     /** 設定画面に出す状態（休止中のときだけ）。 */
     fun status(ctx: Context, name: String): String? {
         val until = bp(ctx).getLong("until_$name", 0); if (until <= System.currentTimeMillis()) return null
         val at = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(until))
-        return I18n.f(when (bp(ctx).getString("why_$name", "")) { "key" -> "Key not accepted — skipped until {0}"; "quota" -> "Free credit or quota used up — the next service is used until {0}"; else -> "Too many requests — skipped until {0}" }, at)
+        return I18n.f(when (bp(ctx).getString("why_$name", "")) { "key" -> "Key not accepted — skipped until {0}"; "quota" -> "Free credit or quota used up — the next service is used until {0}"; else -> "Too many requests — skipped until {0}" }, at) +
+            (bp(ctx).getString("msg_$name", "").orEmpty().takeIf { it.isNotEmpty() }?.let { "\n($it)" } ?: "")
     }
     /** 失敗の理由を見分けて、使い切り（1 日休む）・鍵の誤り（1 日）・混雑（2 分）なら休ませる。 */
     fun noteFailure(ctx: Context, name: String, e: Throwable) {
         val m = (e.message ?: "").lowercase()
+        // 設定画面に出す、サービスからの返事（「HTTP 401 Invalid API Key」など）
+        val detail = (e.message ?: "").let { msg -> (Regex("\"message\"\\s*:\\s*\"([^\"]{1,120})").find(msg)?.groupValues?.get(1)?.let { "${msg.substringBefore(' ', "")} ${msg.split(' ').getOrNull(1).orEmpty()} $it" } ?: msg.take(100)).trim() }
         // 版 163〜：Gemini の「1 分あたりの上限」も本文に quota・billing の語が入るため、以前は 1 日休ませていた（訳が出なくなる原因）。
         // 1 日の上限・残高切れだけを 1 日休ませ、1 分あたりの上限は返事の待ち時間（retryDelay、無ければ 1 分）だけ休ませる
         val retry = Regex("retry(?:delay\"?\\s*:\\s*\"| in )(\\d+(?:\\.\\d+)?)s").find(m)?.groupValues?.get(1)?.toDoubleOrNull()
         val daily = "perday" in m || "per_day" in m || "insufficient_quota" in m || "http 402" in m || "http 456" in m ||
             ("http 429" !in m && ("quota" in m || "credit" in m || "billing" in m))
         when {
-            daily -> block(ctx, name, 24 * 3600_000L, "quota")
-            "http 401" in m || "http 403" in m -> block(ctx, name, 24 * 3600_000L, "key")
+            daily -> block(ctx, name, 24 * 3600_000L, "quota", detail)
+            "http 401" in m || "http 403" in m -> block(ctx, name, 24 * 3600_000L, "key", detail)
             "http 429" in m || "resource_exhausted" in m -> block(ctx, name, ((retry ?: 60.0) * 1000).toLong().coerceIn(20_000L, 10 * 60_000L), "busy")
         }
     }

@@ -26,7 +26,33 @@ import java.net.URLEncoder
 object LyricsTranslate {
     private const val PREFS = "translate"
     /** 設定の項目：deepl・claude・openai（OpenAI 互換の鍵）・openaiUrl・openaiModel・gemini。 */
-    fun get(ctx: Context, name: String) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(name, "").orEmpty().trim()
+    fun get(ctx: Context, name: String): String {
+        val v = raw(ctx, name)
+        return when (name) { "openaiUrl" -> fixUrl(v); "openaiModel" -> fixModel(v, fixUrl(raw(ctx, "openaiUrl"))); else -> v }
+    }
+    private fun raw(ctx: Context, name: String) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(name, "").orEmpty().trim()
+
+    /** よくある入力の誤りを直した窓口の住所（例：https://openai.com → https://api.openai.com/v1）。空なら空のまま。 */
+    fun fixUrl(v: String): String {
+        if (v.isEmpty()) return v
+        val u = if ("://" in v) v else "https://$v"
+        val host = runCatching { URL(u).host.lowercase() }.getOrNull() ?: return v
+        val path = runCatching { URL(u).path.trimEnd('/') }.getOrNull().orEmpty()
+        return when {
+            host in setOf("openai.com", "www.openai.com", "platform.openai.com", "chatgpt.com", "chat.openai.com") -> OPENAI_URL
+            host == "api.openai.com" && !path.startsWith("/v1") -> OPENAI_URL
+            host.endsWith("groq.com") && path != "/openai/v1" -> "https://api.groq.com/openai/v1"
+            host.endsWith("openrouter.ai") && path != "/api/v1" -> "https://openrouter.ai/api/v1"
+            else -> u.trimEnd('/')
+        }
+    }
+    /** モデル名の欄にサービス名などが入っていたら、その窓口の標準のモデルにする。 */
+    fun fixModel(v: String, url: String): String {
+        val host = runCatching { URL(url.ifEmpty { OPENAI_URL }).host }.getOrNull().orEmpty()
+        val def = when { "openai.com" in host -> "gpt-4o-mini"; "groq.com" in host -> "llama-3.3-70b-versatile"; "openrouter" in host -> "openrouter/auto"; else -> "" }
+        val bad = v.isEmpty() || v.lowercase().replace(" ", "") in setOf("openai", "chatgpt", "gpt", "groq", "openrouter", "default", "model")
+        return if (bad) def else v
+    }
     fun set(ctx: Context, values: Map<String, String>) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
         values.forEach { (k, v) -> putString(k, v.trim()) }
     }.apply().also { synchronized(memo) { memo.clear() } }

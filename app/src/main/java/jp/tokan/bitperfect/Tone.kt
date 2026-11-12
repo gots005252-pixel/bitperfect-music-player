@@ -403,8 +403,8 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
             var y = hi + lo + tubeA * lo * lo
             y = tubeDc[c].process(y)
             // −3 dBFS を超える山だけ柔らかく
-            val ay = abs(y)
-            if (ay > 0.7) y = sign(y) * (0.7 + 0.3 * tanh((ay - 0.7) / 0.3))
+            val ay = kotlin.math.abs(y)
+            if (ay > 0.7) y = kotlin.math.sign(y) * (0.7 + 0.3 * tanh((ay - 0.7) / 0.3))
             x[c] = tubeLp[c].process(tubeHs[c].process(tubeHp[c].process(y)))
         }
     }

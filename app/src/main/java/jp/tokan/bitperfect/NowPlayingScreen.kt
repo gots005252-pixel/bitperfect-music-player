@@ -619,7 +619,10 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     val lineKey = l?.lines?.joinToString("\n") { it.text }
     var trans by remember(t.uri) { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(lineKey, showTrans) {
-        if (showTrans && l != null) trans = LyricsTranslate.translate(ctx, t, l.lines) { trans = it }
+        if (showTrans && l != null) {
+            trans = LyricsTranslate.translate(ctx, t, l.lines) { trans = it }
+            if (trans.isEmpty()) LyricsTranslate.problem?.let { note = tr("Could not translate") + "\n" + it }
+        }
     }
     Box(modifier.padding(horizontal = 20.dp)) {
         if (l == null) {

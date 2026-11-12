@@ -487,6 +487,11 @@ object LyricsStore {
      */
     suspend fun align(ctx: Context, t: Track, l: Lyrics): Lyrics = withContext(Dispatchers.Default) {
         if (l.aligned || t.isRemote) return@withContext l
+        if (l.synced && l.fromTag) {
+            // 版 163〜：タグの時刻付き歌詞が間違っていることがある（例：別の版の時刻・全体に数秒早い）。LRCLIB の時刻付きの登録と比べ、
+            // 曲の歌声（歌い出し・歌声のある所）にはっきり良く合うときだけ LRCLIB を使う。差が小さければタグのまま（自分で直して保存した歌詞を守る）
+            better(ctx, t, l)?.let { return@withContext align(ctx, t, it) }
+        }
         if (l.synced) {
             // よくある時刻の誤り：1 行目だけが曲の頭（0〜1.5 秒）に置かれ、2 行目まで 8 秒以上あく（前奏の間に 1 行目が出てしまう）。
             // そのときは 1 行目を 2 行目の直前（その行を歌う長さの見積もりぶん前）に移す
@@ -521,6 +526,26 @@ object LyricsStore {
         synchronized(autoTimes) { autoTimes[t.uri.toString()] = out.lines }
         remember(t, out)
         out
+    }
+
+    private suspend fun better(ctx: Context, t: Track, tag: Lyrics): Lyrics? {
+        val first = withContext(Dispatchers.IO) { runCatching { LyricsFetch.find(t) }.getOrNull() } ?: return null
+        val texts = (listOf(first) + LyricsFetch.candidates(t)).distinct()
+        val cands = texts.mapNotNull { Lrc.parse(it, fromTag = false, source = "LRCLIB")?.takeIf { x -> x.synced } }
+        if (cands.isEmpty()) return null
+        fun words(ls: List<LyricLine>) = ls.filter { it.timeMs >= 0 && !it.text.startsWith('\u0000') }.joinToString(" ") { it.text }.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+        val tw = words(tag.lines).toSet()
+        val same = cands.filter { c -> val cw = words(c.lines).toSet(); tw.isNotEmpty() && (tw intersect cw).size >= 0.6 * maxOf(tw.size, cw.size) }
+        if (same.isEmpty()) { DiagLog.add("lyrics", "tag lyrics: no matching LRCLIB entry to compare"); return null }
+        val f = features(ctx, t) ?: return null
+        fun times(ls: List<LyricLine>) = LongArray(ls.size) { if (ls[it].text.isNotBlank() && !ls[it].text.startsWith('\u0000')) ls[it].timeMs else -1 }
+        fun per(ls: List<LyricLine>) = LyricsSync.cost(ls, times(ls), f) / ls.count { it.timeMs >= 0 && it.text.isNotBlank() }.coerceAtLeast(1)
+        val own = per(tag.lines)
+        val best = same.map { it to per(it.lines) }.minByOrNull { it.second } ?: return null
+        DiagLog.add("lyrics", "tag lyrics fit ${"%.2f".format(own)} per line, LRCLIB ${"%.2f".format(best.second)} (${same.size} entries)")
+        if (best.second > own - 0.10) return null
+        DiagLog.add("lyrics", "tag lyrics timing looked wrong; using the LRCLIB entry instead")
+        return best.first
     }
 
     /** 1 行目が曲の頭に置かれた誤りを直した行（直す必要が無ければ null）。 */

@@ -32,7 +32,12 @@ object AiClient {
 
     // ---- 使い切り・制限の見張り：無料枠・残高を使い切った／鍵が無効なサービスは、しばらく飛ばして次のサービスを使う
     private fun bp(ctx: Context) = ctx.getSharedPreferences("ai_block", Context.MODE_PRIVATE)
-    fun blocked(ctx: Context, name: String) = bp(ctx).getLong("until_$name", 0) > System.currentTimeMillis()
+    fun blocked(ctx: Context, name: String): Boolean {
+        val p = bp(ctx)
+        // 古い判定（版 162 まで）で 1 日休ませたものは一度だけ解く（本当に使い切っていれば次の 1 回でまた休む）
+        if (!p.getBoolean("rule163", false)) p.edit().apply { p.all.keys.filter { it.startsWith("until_") || it.startsWith("why_") }.forEach { remove(it) } }.putBoolean("rule163", true).apply()
+        return p.getLong("until_$name", 0) > System.currentTimeMillis()
+    }
     fun clearBlock(ctx: Context, name: String) = bp(ctx).edit().remove("until_$name").remove("why_$name").apply()
     private fun block(ctx: Context, name: String, ms: Long, why: String) {
         bp(ctx).edit().putLong("until_$name", System.currentTimeMillis() + ms).putString("why_$name", why).apply()
@@ -47,11 +52,15 @@ object AiClient {
     /** 失敗の理由を見分けて、使い切り（1 日休む）・鍵の誤り（1 日）・混雑（2 分）なら休ませる。 */
     fun noteFailure(ctx: Context, name: String, e: Throwable) {
         val m = (e.message ?: "").lowercase()
+        // 版 163〜：Gemini の「1 分あたりの上限」も本文に quota・billing の語が入るため、以前は 1 日休ませていた（訳が出なくなる原因）。
+        // 1 日の上限・残高切れだけを 1 日休ませ、1 分あたりの上限は返事の待ち時間（retryDelay、無ければ 1 分）だけ休ませる
+        val retry = Regex("retry(?:delay\"?\\s*:\\s*\"| in )(\\d+(?:\\.\\d+)?)s").find(m)?.groupValues?.get(1)?.toDoubleOrNull()
+        val daily = "perday" in m || "per_day" in m || "insufficient_quota" in m || "http 402" in m || "http 456" in m ||
+            ("http 429" !in m && ("quota" in m || "credit" in m || "billing" in m))
         when {
-            "http 402" in m || "http 456" in m || "insufficient_quota" in m || "resource_exhausted" in m || "quota" in m || "credit" in m || "billing" in m ->
-                block(ctx, name, 24 * 3600_000L, "quota")
+            daily -> block(ctx, name, 24 * 3600_000L, "quota")
             "http 401" in m || "http 403" in m -> block(ctx, name, 24 * 3600_000L, "key")
-            "http 429" in m -> block(ctx, name, 2 * 60_000L, "busy")
+            "http 429" in m || "resource_exhausted" in m -> block(ctx, name, ((retry ?: 60.0) * 1000).toLong().coerceIn(20_000L, 10 * 60_000L), "busy")
         }
     }
     /** name のサービスで run を試す（休止中なら試さずに null）。失敗は記録して null。 */
@@ -85,7 +94,7 @@ object AiClient {
         try {
             body?.let { c.outputStream.use { o -> o.write(it) } }
             val code = c.responseCode
-            if (code != 200) throw java.io.IOException("HTTP $code " + (c.errorStream?.bufferedReader()?.readText()?.take(300) ?: ""))
+            if (code != 200) throw java.io.IOException("HTTP $code " + (c.errorStream?.bufferedReader()?.readText()?.take(3000) ?: ""))
             return c.inputStream.bufferedReader().readText()
         } finally { c.disconnect() }
     }

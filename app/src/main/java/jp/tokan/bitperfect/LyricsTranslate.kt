@@ -93,7 +93,7 @@ object LyricsTranslate {
         try {
             body?.let { c.outputStream.use { o -> o.write(it.toByteArray()) } }
             val code = c.responseCode
-            if (code != 200) throw java.io.IOException("HTTP $code " + (c.errorStream?.bufferedReader()?.readText()?.take(200) ?: ""))
+            if (code != 200) throw java.io.IOException("HTTP $code " + (c.errorStream?.bufferedReader()?.readText()?.take(3000) ?: ""))
             return c.inputStream.bufferedReader().readText()
         } finally { c.disconnect() }
     }
@@ -264,11 +264,19 @@ object LyricsTranslate {
             .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.6)
                 .put("thinkingConfig", JSONObject().put("thinkingBudget", 0)))   // 考える時間を省く（訳は数秒で返る）
             .toString()
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
-        val res = try { JSONObject(http(url, body, mapOf("x-goog-api-key" to key))) } catch (e: java.io.IOException) {
-            // 考える時間の指定を受け付けないモデルなら、指定を外してもう一度
-            if (e.message?.contains("HTTP 400") != true) throw e
-            JSONObject(http(url, JSONObject(body).apply { getJSONObject("generationConfig").remove("thinkingConfig") }.toString(), mapOf("x-goog-api-key" to key)))
+        fun call(model: String): JSONObject {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+            return try { JSONObject(http(url, body, mapOf("x-goog-api-key" to key))) } catch (e: java.io.IOException) {
+                // 考える時間の指定を受け付けないモデルなら、指定を外してもう一度
+                if (e.message?.contains("HTTP 400") != true) throw e
+                JSONObject(http(url, JSONObject(body).apply { getJSONObject("generationConfig").remove("thinkingConfig") }.toString(), mapOf("x-goog-api-key" to key)))
+            }
+        }
+        // 上限（無料枠はモデルごと）に達したら、軽いモデル（Flash-Lite。枠が別で多い）で訳す
+        val res = try { call("gemini-flash-latest") } catch (e: java.io.IOException) {
+            if (e.message?.contains("HTTP 429") != true) throw e
+            DiagLog.add("ai", "translation: Gemini Flash at its limit, trying Flash-Lite")
+            call("gemini-flash-lite-latest")
         }
         val text = res.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
         return parseArray(text, lines)
@@ -293,6 +301,9 @@ object LyricsTranslate {
         } } }
         jobs.mapNotNull { it.await() }.toMap()
     }
+
+    /** 最後に訳せなかったときの理由（歌詞の面に出す）。 */
+    @Volatile var problem: String? = null
 
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     private val inflight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Map<String, String>>>()
@@ -342,6 +353,7 @@ object LyricsTranslate {
 
     private suspend fun work(ctx: Context, key: String, info: SongInfo, texts: List<String>, target: String): Map<String, String> = kotlinx.coroutines.coroutineScope {
         val t0 = System.currentTimeMillis()
+        problem = null
         try {
             val llms = buildList<Pair<String, () -> Map<String, String>>> {
                 get(ctx, "claude").takeIf { it.isNotEmpty() }?.let { k -> add("Claude" to { run { songTl.set(info); claude(k, texts, target) } }) }
@@ -367,6 +379,8 @@ object LyricsTranslate {
             val mm = AiClient.attempt(ctx, "MyMemory", "translation") { kotlinx.coroutines.runBlocking { myMemory(texts, target) } }.orEmpty().let { plainify(ctx, it, target) }
             DiagLog.add("lyrics", "translated ${mm.size} of ${texts.size} lines into $target (MyMemory, ${System.currentTimeMillis() - t0} ms)")
             if (mm.isNotEmpty()) synchronized(memo) { memo[key] = mm }
+            else problem = listOf("DeepL", "Claude", "OpenAI", "Gemini", "MyMemory").mapNotNull { n -> AiClient.status(ctx, n)?.let { "$n: $it" } }
+                .joinToString("\n").ifEmpty { I18n.tr("No translation service answered. See Log for details.") }
             mm
         } finally { inflight.remove(key); partial.remove(key) }
     }

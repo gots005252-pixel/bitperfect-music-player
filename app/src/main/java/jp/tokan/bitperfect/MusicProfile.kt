@@ -17,8 +17,9 @@ import kotlin.math.sqrt
  *  - テンポ：スペクトルの立ち上がり（フラックス）の自己相関が一番強い間隔（60〜180 BPM、120 付近を少し優先）
  */
 object MusicProfile {
-    data class Profile(val key: String, val minor: Boolean, val bpm: Int, val keyConfidence: Double) {
-        fun describe(): String = "key " + key + (if (minor) " minor" else " major") + (if (keyConfidence < 0.5) " (uncertain)" else "") +
+    data class Profile(val key: String, val minor: Boolean, val bpm: Int, val keyConfidence: Double, val relative: String? = null) {
+        fun describe(): String = "key " + key + (if (minor) " minor" else " major") + (relative?.let { " or its relative $it (same notes; judge the mood from the lyrics)" } ?: "") +
+            (if (keyConfidence < 0.5) " (uncertain)" else "") +
             ", about $bpm BPM (" + (if (bpm < 85) "slow" else if (bpm < 125) "medium" else "fast") + ")"
     }
 
@@ -99,7 +100,21 @@ object MusicProfile {
                     chroma[pc] += lm
                 }
             }
-            flux += fl; prev = mag; pos += hop
+            prev = mag; pos += hop
+        }
+        // テンポ用の立ち上がり：細かい刻み（約 23 ms）で別に計算
+        run {
+            val n2 = 1024; val h2 = 256
+            val w2 = DoubleArray(n2) { 0.5 - 0.5 * cos(2 * PI * it / n2) }
+            val r2 = DoubleArray(n2); val i2 = DoubleArray(n2); var pv = DoubleArray(n2 / 2); var q = 0
+            while (q + n2 <= n) {
+                for (i in 0 until n2) { r2[i] = mono[q + i] * w2[i]; i2[i] = 0.0 }
+                fft(r2, i2)
+                var fl = 0.0
+                val mg = DoubleArray(n2 / 2) { k -> sqrt(r2[k] * r2[k] + i2[k] * i2[k]) }
+                for (k in 1 until n2 / 2) fl += max(0.0, ln(1 + 100 * mg[k]) - ln(1 + 100 * pv[k]))
+                flux += fl; pv = mg; q += h2
+            }
         }
         // 調：24 通りの型との相関
         fun corr(a: DoubleArray, b: DoubleArray, shift: Int): Double {
@@ -112,8 +127,12 @@ object MusicProfile {
             val c = corr(chroma, if (mi) minorP else major, k)
             if (c > best) { second = best; best = c; bk = k; bm = mi } else if (c > second) second = c
         }
+        // 平行調（同じ音を使う長調・短調。例：C 短調と E♭ 長調）は音の強さだけでは見分けにくい。差が小さければ両方を伝える
+        val relK = if (bm) (bk + 3) % 12 else (bk + 9) % 12
+        val relC = corr(chroma, if (bm) major else minorP, relK)
+        val relative = if (best - relC < 0.15) names[relK] + (if (bm) " major" else " minor") else null
         // テンポ：フラックスの自己相関
-        val fr = rate / hop
+        val fr = rate / 256
         val f = flux.toDoubleArray(); val mean = f.average(); for (i in f.indices) f[i] = max(0.0, f[i] - mean)
         var bestLag = 0; var bestV = -1.0
         val lo = (fr * 60 / 180).toInt().coerceAtLeast(1); val hi = (fr * 60 / 60).toInt()
@@ -123,7 +142,14 @@ object MusicProfile {
             val w = 1.0 - 0.3 * (ln(bpm / 120) / ln(2.0)).let { it * it }
             if (s * w > bestV) { bestV = s * w; bestLag = lag }
         }
-        val bpm = if (bestLag > 0) (60 * fr / bestLag).toInt() else 0
-        Profile(names[bk], bm, bpm, ((best - second) * 10).coerceIn(0.0, 1.0))
+        // 山の位置を前後の値で補間して細かく
+        var lagF = bestLag.toDouble()
+        if (bestLag in 2 until f.size / 2 - 1) {
+            fun ac(l: Int): Double { var s = 0.0; for (i in 0 until f.size - l) s += f[i] * f[i + l]; return s }
+            val a0 = ac(bestLag - 1); val a1 = ac(bestLag); val a2 = ac(bestLag + 1)
+            val den = a0 - 2 * a1 + a2; if (den < 0) lagF = bestLag + 0.5 * (a0 - a2) / den
+        }
+        val bpm = if (bestLag > 0) Math.round(60 * fr / lagF).toInt() else 0
+        Profile(names[bk], bm, bpm, ((best - second) * 10).coerceIn(0.0, 1.0), relative)
     }
 }

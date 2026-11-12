@@ -107,7 +107,8 @@ object LyricsTranslate {
         // 曲全体を「文脈」として添える（文脈は訳されず、料金にも数えられない）。行ごとの訳でも前後のつながりが分かる
         val context = lines.joinToString("\n").take(4000)
         for (chunk in lines.chunked(50)) {
-            val body = JSONObject().put("text", JSONArray(chunk)).put("target_lang", tgt).put("context", context).put("preserve_formatting", true).toString()
+            val body = JSONObject().put("text", JSONArray(chunk)).put("target_lang", tgt).put("context", context).put("preserve_formatting", true)
+                .put("formality", "prefer_less").toString()   // くだけた言葉づかい（です・ます、Sie・vous などを避ける。対応しない言語では無視される）
             val arr = JSONObject(http("$host/v2/translate", body, mapOf("Authorization" to "DeepL-Auth-Key $key"))).getJSONArray("translations")
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
@@ -127,6 +128,44 @@ object LyricsTranslate {
      * 生成 AI に渡す指示（版 156〜）：直訳ではなく、訳詞として読める言葉にする。曲名・歌手を添え、曲全体（行の配列）を文脈として
      * 渡す。行の数と順番は保ち（再生に合わせて行の下に出すため）、長さも元の行に近づける。
      */
+    /**
+     * 言語ごとの言葉づかい（版 157〜）：歌詞の訳に丁寧語・敬語・改まった「あなた」は合わない。
+     * 歌の中の「君／あなた」に当たる言葉は親しい形にし、語尾は話し言葉・歌の言葉にする（元の歌がもともと改まっている場合だけ合わせる）。
+     */
+    private fun register(target: String): String = when (target.substringBefore('-')) {
+        "ja" -> "Write in Japanese lyric style: plain form only (常体, e.g. 〜だ, 〜る, 〜よ, 〜ね, or noun-ending 体言止め). Never use です/ます/でしょう/ございます or other polite or honorific forms, and avoid stiff written words."
+        "ko" -> "Write in Korean lyric style with banmal / plain endings (e.g. -아/어, -지, -네, -야). Never use 합니다/해요 polite endings."
+        "zh" -> "Write concise, poetic Chinese as in song lyrics. Use 你, never 您; no formal or bureaucratic wording."
+        "de" -> "Use informal du (never Sie) and natural song-lyric German."
+        "fr" -> "Use informal tu (never vous for a single person) and natural song-lyric French."
+        "es" -> "Use informal tú (never usted) and natural song-lyric Spanish."
+        "it" -> "Use informal tu (never Lei) and natural song-lyric Italian."
+        "pt" -> "Use informal você/tu as in Brazilian song lyrics (never o senhor/a senhora)."
+        "nl" -> "Use informal jij/je (never u)."
+        "sv", "da", "nb", "no" -> "Use the everyday informal du/you form, as in song lyrics."
+        "fi" -> "Use informal sinä (never Te)."
+        "pl" -> "Use informal ty (never Pan/Pani)."
+        "cs" -> "Use informal ty (never vy as a polite form)."
+        "hu" -> "Use informal te (never ön/maga)."
+        "ro" -> "Use informal tu (never dumneavoastră)."
+        "ru" -> "Use informal ты (never Вы)."
+        "uk" -> "Use informal ти (never Ви)."
+        "el" -> "Use informal εσύ (never the polite plural)."
+        "tr" -> "Use informal sen (never siz as a polite form)."
+        "ar" -> "Use natural, poetic Arabic as in song lyrics; no formal honorifics."
+        "he" -> "Use natural spoken Hebrew as in song lyrics; no formal register."
+        "fa" -> "Use informal تو (never شما as a polite form)."
+        "ur" -> "Use informal تم/تو as in song lyrics (never آپ)."
+        "hi" -> "Use informal तुम/तू as in song lyrics (never आप)."
+        "bn" -> "Use informal তুমি/তুই as in song lyrics (never আপনি)."
+        "th" -> "Use lyric Thai without polite particles (never ครับ/ค่ะ/คะ) and with intimate pronouns (เธอ, ฉัน)."
+        "vi" -> "Use intimate pronouns that fit the song (anh/em, tôi/em, mình) and lyric style; no formal politeness markers (ạ, quý vị)."
+        "id", "ms" -> "Use informal aku/kamu (never Anda/saya as formal speech)."
+        "fil", "tl" -> "Use natural Tagalog lyric style without po/opo."
+        "sw" -> "Use natural, everyday Swahili as in song lyrics."
+        else -> "Use the informal, intimate register of song lyrics; no polite or honorific forms."
+    } + " Only keep a formal register if the original line itself is formal."
+
     private fun prompt(lines: List<String>, target: String): String {
         val lang = java.util.Locale.forLanguageTag(if (target == "zh") "zh-CN" else target).getDisplayLanguage(java.util.Locale.ENGLISH)
         val (title, artist) = song
@@ -135,6 +174,7 @@ object LyricsTranslate {
             "Read the whole song first and translate it as lyrics, not word for word: keep the imagery, emotion and the singer's voice, " +
             "follow the artist's known style and the song's story, keep pronouns, tone and repeated phrases consistent across the song, " +
             "and use poetic, natural $lang a native lyricist would write. Keep each line about as short as the original. " +
+            register(target) + " " +
             "Return exactly one translation per input item, in the same order. If an item is already in $lang, return an empty string for it. " +
             "No notes or explanations. Reply with a JSON array of strings only.\n" + JSONArray(lines).toString()
     }

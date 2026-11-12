@@ -130,7 +130,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             for (tr0 in listOfNotNull(t, next)) {
                 if (tr0.live || tr0.podcast) continue
                 val ly = LyricsStore.cached(tr0) ?: runCatching { LyricsStore.load(ctx0, tr0, online = true) }.getOrNull()
-                if (trOn && ly != null) LyricsTranslate.prefetch(ctx0, tr0.title, tr0.displayArtist, ly.lines.map { it.text })
+                if (trOn && ly != null) LyricsTranslate.prefetch(ctx0, tr0, ly.lines)
             }
         }
     }
@@ -619,7 +619,7 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
     val lineKey = l?.lines?.joinToString("\n") { it.text }
     var trans by remember(t.uri) { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(lineKey, showTrans) {
-        if (showTrans && l != null) trans = LyricsTranslate.translate(ctx, t.title, t.displayArtist, l.lines.map { it.text }) { trans = it }
+        if (showTrans && l != null) trans = LyricsTranslate.translate(ctx, t, l.lines) { trans = it }
     }
     Box(modifier.padding(horizontal = 20.dp)) {
         if (l == null) {

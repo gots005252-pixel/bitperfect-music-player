@@ -1,0 +1,129 @@
+package jp.tokan.bitperfect
+
+import android.content.Context
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * 曲の調（キー）とテンポ（版 158〜。歌詞の訳を曲の雰囲気とリズムに合わせるため）。
+ * 曲の 10〜70 秒（60 秒ぶん）だけをデコードして見る（端末で 1 秒ほど）。結果はメモリにだけ持つ。
+ *  - 調：11 kHz に落とした音の短時間フーリエ変換から 12 音の強さ（クロマ）を集め、Krumhansl–Kessler の長調・短調の型と
+ *    24 通り比べて一番似ているもの
+ *  - テンポ：スペクトルの立ち上がり（フラックス）の自己相関が一番強い間隔（60〜180 BPM、120 付近を少し優先）
+ */
+object MusicProfile {
+    data class Profile(val key: String, val minor: Boolean, val bpm: Int, val keyConfidence: Double) {
+        fun describe(): String = "key " + key + (if (minor) " minor" else " major") + (if (keyConfidence < 0.5) " (uncertain)" else "") +
+            ", about $bpm BPM (" + (if (bpm < 85) "slow" else if (bpm < 125) "medium" else "fast") + ")"
+    }
+
+    private val memo = object : LinkedHashMap<String, Profile?>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Profile?>?) = size > 50
+    }
+    fun cached(t: Track): Profile? = synchronized(memo) { memo[t.uri.toString()] }
+
+    private val names = arrayOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+    private val major = doubleArrayOf(6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
+    private val minorP = doubleArrayOf(6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+
+    private fun fft(re: DoubleArray, im: DoubleArray) {
+        val n = re.size
+        var j = 0
+        for (i in 1 until n) { var bit = n shr 1; while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }; j = j xor bit
+            if (i < j) { var t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t } }
+        var len = 2
+        while (len <= n) {
+            val ang = -2 * PI / len
+            for (s in 0 until n step len) for (k in 0 until len / 2) {
+                val wr = cos(ang * k); val wi = sin(ang * k)
+                val a = s + k; val b = a + len / 2
+                val tr = re[b] * wr - im[b] * wi; val ti = re[b] * wi + im[b] * wr
+                re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti
+            }
+            len *= 2
+        }
+    }
+
+    /** 端末内の曲の調とテンポ（ネットの曲・解析できないときは null）。 */
+    fun of(ctx: Context, t: Track): Profile? {
+        synchronized(memo) { if (memo.containsKey(t.uri.toString())) return memo[t.uri.toString()] }
+        if (t.isRemote || t.live || t.podcast) return null
+        val t0 = System.currentTimeMillis()
+        val p = runCatching { analyse(ctx, t) }.onFailure { DiagLog.add("lyrics", "music profile failed: ${it.message}") }.getOrNull()
+        synchronized(memo) { memo[t.uri.toString()] = p }
+        p?.let { DiagLog.add("lyrics", "music profile: ${it.describe()}, ${System.currentTimeMillis() - t0} ms") }
+        return p
+    }
+
+    private fun analyse(ctx: Context, t: Track): Profile? = PcmSources.open(ctx, t.uri).use { src ->
+        val fmt = src.output; val ch = fmt.channels; val fs = fmt.sampleRate
+        val dec = max(1, fs / 11025); val rate = fs.toDouble() / dec
+        val lp1 = Biquad().apply { lowPass(rate * 0.45, fs.toDouble(), 0.5412) }; val lp2 = Biquad().apply { lowPass(rate * 0.45, fs.toDouble(), 1.3066) }
+        val skip = fs * 10L; val take = (rate * 60).toInt()
+        val mono = DoubleArray(take); var n = 0; var frame = 0L
+        val buf = ByteArray(8192 * fmt.frameBytes); val x = FloatArray(8192 * ch)
+        loop@ while (n < take) {
+            val r = src.read(buf); if (r <= 0) break
+            val cnt = PcmCodec.toFloat(buf, r, fmt, x) / ch
+            for (i in 0 until cnt) {
+                var m = 0.0; for (c in 0 until ch) m += x[i * ch + c]
+                val y = lp2.process(lp1.process(m / ch))
+                if (frame >= skip && (frame - skip) % dec == 0L) { mono[n++] = y; if (n >= take) break@loop }
+                frame++
+            }
+        }
+        if (n < rate * 15) return@use null
+        val N = 4096; val hop = 1024
+        val win = DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / N) }
+        val chroma = DoubleArray(12)
+        val flux = ArrayList<Double>()
+        var prev = DoubleArray(N / 2)
+        val re = DoubleArray(N); val im = DoubleArray(N)
+        var pos = 0
+        while (pos + N <= n) {
+            for (i in 0 until N) { re[i] = mono[pos + i] * win[i]; im[i] = 0.0 }
+            fft(re, im)
+            val mag = DoubleArray(N / 2) { k -> sqrt(re[k] * re[k] + im[k] * im[k]) }
+            var fl = 0.0
+            for (k in 1 until N / 2) {
+                val hz = k * rate / N
+                val lm = ln(1 + 100 * mag[k])
+                fl += max(0.0, lm - ln(1 + 100 * prev[k]))
+                if (hz in 55.0..2000.0) {
+                    val pc = ((Math.round(12 * ln(hz / 261.6256) / ln(2.0)).toInt() % 12) + 12) % 12
+                    chroma[pc] += lm
+                }
+            }
+            flux += fl; prev = mag; pos += hop
+        }
+        // 調：24 通りの型との相関
+        fun corr(a: DoubleArray, b: DoubleArray, shift: Int): Double {
+            val ma = a.average(); val mb = b.average(); var s = 0.0; var sa = 0.0; var sb = 0.0
+            for (i in 0 until 12) { val x1 = a[(i + shift) % 12] - ma; val y1 = b[i] - mb; s += x1 * y1; sa += x1 * x1; sb += y1 * y1 }
+            return s / sqrt(sa * sb + 1e-12)
+        }
+        var best = -2.0; var second = -2.0; var bk = 0; var bm = false
+        for (k in 0 until 12) for (mi in listOf(false, true)) {
+            val c = corr(chroma, if (mi) minorP else major, k)
+            if (c > best) { second = best; best = c; bk = k; bm = mi } else if (c > second) second = c
+        }
+        // テンポ：フラックスの自己相関
+        val fr = rate / hop
+        val f = flux.toDoubleArray(); val mean = f.average(); for (i in f.indices) f[i] = max(0.0, f[i] - mean)
+        var bestLag = 0; var bestV = -1.0
+        val lo = (fr * 60 / 180).toInt().coerceAtLeast(1); val hi = (fr * 60 / 60).toInt()
+        for (lag in lo..min(hi, f.size / 2)) {
+            var s = 0.0; for (i in 0 until f.size - lag) s += f[i] * f[i + lag]
+            val bpm = 60 * fr / lag
+            val w = 1.0 - 0.3 * (ln(bpm / 120) / ln(2.0)).let { it * it }
+            if (s * w > bestV) { bestV = s * w; bestLag = lag }
+        }
+        val bpm = if (bestLag > 0) (60 * fr / bestLag).toInt() else 0
+        Profile(names[bk], bm, bpm, ((best - second) * 10).coerceIn(0.0, 1.0))
+    }
+}

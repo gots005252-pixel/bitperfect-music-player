@@ -121,8 +121,10 @@ object LyricsTranslate {
     }
 
     /** 生成 AI に渡す指示（行の配列を JSON で渡し、同じ数の訳の配列を JSON で受け取る）。 */
-    private val songTl = ThreadLocal<Pair<String, String>>()
-    private val song: Pair<String, String> get() = songTl.get() ?: ("" to "")
+    /** 訳に添える曲の情報（版 158〜）：曲名・歌手・調とテンポ・各行を歌う秒数。 */
+    class SongInfo(val title: String, val artist: String, val music: String?, val seconds: Map<String, Double>)
+    private val songTl = ThreadLocal<SongInfo>()
+    private val song: SongInfo get() = songTl.get() ?: SongInfo("", "", null, emptyMap())
 
     /**
      * 生成 AI に渡す指示（版 156〜）：直訳ではなく、訳詞として読める言葉にする。曲名・歌手を添え、曲全体（行の配列）を文脈として
@@ -168,15 +170,29 @@ object LyricsTranslate {
 
     private fun prompt(lines: List<String>, target: String): String {
         val lang = java.util.Locale.forLanguageTag(if (target == "zh") "zh-CN" else target).getDisplayLanguage(java.util.Locale.ENGLISH)
-        val (title, artist) = song
-        val about = if (title.isNotBlank()) "The song is \"$title\"" + (if (artist.isNotBlank()) " by $artist" else "") + ". " else ""
-        return "You are a lyricist translating song lyrics into $lang for display under each line while the song plays. $about" +
+        val info = song
+        val about = if (info.title.isNotBlank()) "The song is \"${info.title}\"" + (if (info.artist.isNotBlank()) " by ${info.artist}" else "") + ". " else ""
+        // 曲の調・テンポ（雰囲気とリズム）
+        val music = info.music?.let { "Music: $it. Let the mood and rhythm of the words match the music (e.g. a minor key or slow tempo calls for softer, more wistful words; a fast tempo for short, punchy phrases). " } ?: ""
+        // 歌い手・作詞者の人物像（性別・一人称）
+        val voice = "Singer and lyricist: use what you know about " + (info.artist.ifBlank { "the artist" }) +
+            " (gender, persona, and how they refer to themselves and the listener) to choose first-person and second-person words and gendered sentence endings " +
+            "that match the singer's voice" + (if (target.startsWith("ja")) " (for Japanese, e.g. 僕/俺/私/あたし and matching endings)" else "") +
+            ". If you do not know the artist, infer it from the lyrics; if still unclear, use neutral forms. Keep the same persona through the whole song. "
+        // リズム：各行を歌う秒数
+        val timed = info.seconds.isNotEmpty()
+        val rhythm = if (timed) "Each input item gives the line and \"sec\", the seconds it is sung. Make each translation singable in that time: " +
+            "about the same number of syllables (morae for Japanese) as the original, following its rhythm and stresses, and keep rhymes or repeated sounds where natural. "
+            else "Keep each line about as short as the original and follow its rhythm. "
+        val items = if (timed) JSONArray(lines.map { l -> JSONObject().put("line", l).apply { info.seconds[l]?.let { put("sec", Math.round(it * 10) / 10.0) } } })
+            else JSONArray(lines)
+        return "You are a lyricist translating song lyrics into $lang for display under each line while the song plays. $about$music" +
             "Read the whole song first and translate it as lyrics, not word for word: keep the imagery, emotion and the singer's voice, " +
             "follow the artist's known style and the song's story, keep pronouns, tone and repeated phrases consistent across the song, " +
-            "and use poetic, natural $lang a native lyricist would write. Keep each line about as short as the original. " +
+            "and use poetic, natural $lang a native lyricist would write. " + rhythm + voice +
             register(target) + " " +
             "Return exactly one translation per input item, in the same order. If an item is already in $lang, return an empty string for it. " +
-            "No notes or explanations. Reply with a JSON array of strings only.\n" + JSONArray(lines).toString()
+            "No notes or explanations. Reply with a JSON array of strings only.\n" + items.toString()
     }
 
     /** 生成 AI の返事（JSON の配列。前後の ``` や説明文は除く）を行の訳に。 */
@@ -248,30 +264,49 @@ object LyricsTranslate {
      *    生成 AI の訳が届いたら差し替える（onUpdate）。生成 AI が全部だめなら DeepL、それも無ければ MyMemory（6 行ずつ同時）
      *  - 曲を再生し始めた時点で先に頼んでおける（prefetch）。歌詞の面を開く前に訳ができていることが多い
      */
-    suspend fun translate(ctx: Context, title: String?, artist: String?, lines: List<String>, onUpdate: (Map<String, String>) -> Unit = {}): Map<String, String> {
+    suspend fun translate(ctx: Context, title: String?, artist: String?, lines: List<String>, onUpdate: (Map<String, String>) -> Unit = {},
+                          music: String? = null, seconds: Map<String, Double> = emptyMap()): Map<String, String> {
         val target = I18n.lang
         val texts = lines.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith('\u0000') }.distinct().filterNot { sameAsTarget(it, target) }
         if (texts.isEmpty()) return emptyMap()
         val key = target + "/" + texts.joinToString("\n").hashCode() + "/" + providers(ctx).joinToString(",")
         synchronized(memo) { memo[key]?.let { return it } }
         partial[key]?.let(onUpdate)
-        val job = inflight.computeIfAbsent(key) { scope.async { work(ctx.applicationContext, key, title.orEmpty(), artist.orEmpty(), texts, target) } }
+        val job = inflight.computeIfAbsent(key) { scope.async { work(ctx.applicationContext, key, SongInfo(title.orEmpty(), artist.orEmpty(), music, seconds), texts, target) } }
         // 途中の訳（DeepL）が出たら知らせる
         val watcher = scope.launch { var shown: Map<String, String>? = null; while (true) { partial[key]?.let { if (it !== shown) { shown = it; onUpdate(it) } }; kotlinx.coroutines.delay(150) } }
         return try { job.await() } finally { watcher.cancel() }
     }
 
     /** 曲を再生し始めたときに、訳を先に頼んでおく（結果は覚えるだけ）。 */
-    fun prefetch(ctx: Context, title: String?, artist: String?, lines: List<String>) { scope.launch { runCatching { translate(ctx, title, artist, lines) } } }
+    fun prefetch(ctx: Context, t: Track, lyrics: List<LyricLine>) { scope.launch { runCatching { translate(ctx, t, lyrics) } } }
 
-    private suspend fun work(ctx: Context, key: String, title: String, artist: String, texts: List<String>, target: String): Map<String, String> = kotlinx.coroutines.coroutineScope {
+    /** 曲の情報（調・テンポは端末内の曲だけ、各行の秒数は時刻付きの歌詞だけ）を添えて訳す。 */
+    suspend fun translate(ctx: Context, t: Track, lyrics: List<LyricLine>, onUpdate: (Map<String, String>) -> Unit = {}): Map<String, String> {
+        val music = kotlinx.coroutines.withContext(Dispatchers.IO) { MusicProfile.of(ctx, t) }?.describe()
+        return translate(ctx, t.title, t.displayArtist, lyrics.map { it.text }, onUpdate, music, secondsOf(lyrics))
+    }
+
+    /** 各行を歌う秒数：次の行の始まりまで（最大 12 秒）。時刻の無い歌詞は空。 */
+    fun secondsOf(lines: List<LyricLine>): Map<String, Double> {
+        val timed = lines.filter { it.timeMs >= 0 }.sortedBy { it.timeMs }
+        if (timed.size < 2) return emptyMap()
+        val out = HashMap<String, Double>()
+        for (i in 0 until timed.size - 1) {
+            val txt = timed[i].text.trim(); if (txt.isEmpty() || txt.startsWith('\u0000') || txt in out) continue
+            out[txt] = ((timed[i + 1].timeMs - timed[i].timeMs) / 1000.0).coerceIn(0.5, 12.0)
+        }
+        return out
+    }
+
+    private suspend fun work(ctx: Context, key: String, info: SongInfo, texts: List<String>, target: String): Map<String, String> = kotlinx.coroutines.coroutineScope {
         val t0 = System.currentTimeMillis()
         try {
             val llms = buildList<Pair<String, () -> Map<String, String>>> {
-                get(ctx, "claude").takeIf { it.isNotEmpty() }?.let { k -> add("Claude" to { run { songTl.set(title to artist); claude(k, texts, target) } }) }
+                get(ctx, "claude").takeIf { it.isNotEmpty() }?.let { k -> add("Claude" to { run { songTl.set(info); claude(k, texts, target) } }) }
                 val ok = get(ctx, "openai"); val om = get(ctx, "openaiModel")
-                if (ok.isNotEmpty() && om.isNotEmpty()) add(openAiName(ctx) to { run { songTl.set(title to artist); openAi(get(ctx, "openaiUrl").ifEmpty { OPENAI_URL }, ok, om, texts, target) } })
-                geminiKey(ctx).takeIf { it.isNotEmpty() }?.let { k -> add("Gemini" to { run { songTl.set(title to artist); gemini(k, texts, target) } }) }
+                if (ok.isNotEmpty() && om.isNotEmpty()) add(openAiName(ctx) to { run { songTl.set(info); openAi(get(ctx, "openaiUrl").ifEmpty { OPENAI_URL }, ok, om, texts, target) } })
+                geminiKey(ctx).takeIf { it.isNotEmpty() }?.let { k -> add("Gemini" to { run { songTl.set(info); gemini(k, texts, target) } }) }
             }.filterNot { AiClient.blocked(ctx, if (it.first == "Claude" || it.first == "Gemini") it.first else "OpenAI") }
             // DeepL は生成 AI と同時に（早く出す用。生成 AI が無ければこれが最終）
             val fast = deeplKey(ctx).takeIf { it.isNotEmpty() && !AiClient.blocked(ctx, "DeepL") }?.let { k ->

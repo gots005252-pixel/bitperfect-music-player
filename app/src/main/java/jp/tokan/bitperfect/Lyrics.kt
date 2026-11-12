@@ -490,7 +490,9 @@ object LyricsStore {
         if (l.synced) {
             // よくある時刻の誤り：1 行目だけが曲の頭（0〜1.5 秒）に置かれ、2 行目まで 8 秒以上あく（前奏の間に 1 行目が出てしまう）。
             // そのときは 1 行目を 2 行目の直前（その行を歌う長さの見積もりぶん前）に移す
-            val fixed = fixLeadIn(l.lines)
+            val others = if (l.fromTag) emptyList() else LyricsFetch.candidates(t).filter { it != l.text }
+                .mapNotNull { Lrc.parse(it, fromTag = false, source = l.source)?.takeIf { x -> x.synced }?.lines }
+            val fixed = fixLeadIn(l.lines, others)
             val out = if (fixed != null) {
                 DiagLog.add("lyrics", "first line was at the very start; moved to ${fixed.first { it.timeMs >= 0 && it.text.isNotBlank() }.timeMs} ms")
                 l.copy(lines = fixed, text = LyricsAlign.toLrc(fixed), aligned = true, changed = true, original = l)
@@ -522,12 +524,24 @@ object LyricsStore {
     }
 
     /** 1 行目が曲の頭に置かれた誤りを直した行（直す必要が無ければ null）。 */
-    fun fixLeadIn(lines: List<LyricLine>): List<LyricLine>? {
+    fun fixLeadIn(lines: List<LyricLine>, others: List<List<LyricLine>> = emptyList()): List<LyricLine>? {
         val sung = lines.indices.filter { lines[it].timeMs >= 0 && lines[it].text.isNotBlank() && !lines[it].text.startsWith('\u0000') }
         if (sung.size < 3) return null
         val a = sung[0]; val b = sung[1]
         val t0 = lines[a].timeMs; val t1 = lines[b].timeMs
-        if (t0 > 1500 || t1 - t0 < 8000) return null
+        if (t0 > 3000 || t1 - t0 < 8000) return null
+        fun key(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
+        // 同じ曲の別の登録（LRCLIB の別の人の時刻）で 1 行目がもっともらしい位置にあれば、その時刻を使う（2 行目との間隔で比べる）
+        val fromOthers = others.mapNotNull { o ->
+            val os = o.filter { it.timeMs >= 0 && it.text.isNotBlank() && !it.text.startsWith('\u0000') }
+            if (os.size < 3 || key(os[0].text) != key(lines[a].text) || key(os[1].text) != key(lines[b].text)) return@mapNotNull null
+            val lead = os[1].timeMs - os[0].timeMs
+            if (os[0].timeMs > 3000 && lead in 1500L..12000L) t1 - lead else null
+        }.sorted()
+        if (fromOthers.isNotEmpty()) {
+            val nt = fromOthers[fromOthers.size / 2].coerceIn(t0, t1 - 1000)
+            return lines.mapIndexed { i, x -> if (i == a) x.copy(timeMs = nt, words = x.words.map { (w, s) -> (w + nt - t0) to s }) else x }
+        }
         // 2 行目以降の行の間隔の中央値と、1 行目の音の数から、1 行目を歌う長さを見積もる（2〜8 秒）
         val gaps = sung.zipWithNext { x, y -> lines[y].timeMs - lines[x].timeMs }.drop(1).filter { it in 800..12000 }.sorted()
         val typical = gaps.getOrNull(gaps.size / 2) ?: 3500L

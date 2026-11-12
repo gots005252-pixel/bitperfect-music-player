@@ -377,34 +377,35 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         }
     }
 
-    // ================= 真空管（シングル 300B 三極管アンプ。版 154〜：低音の盛り上がりと雑音に頼らない）
-    // 他のアンプとの違いは、低音ではなく「音のなめらかさ」で出す：
-    //  - 偶数次（2 次）の高調波：小さな音から少し乗り、大きな音ほど増える（−20 dBFS で 約 4%、−12 で 約 9%、−6 で 約 14%）。
-    //    音が太く甘く聞こえる（ラジカセ・カーは奇数次の頭打ちだけ、または無し）
-    //  - 山の丸め：鋭い音の頭が柔らかく潰れる（三極管の伝達曲線そのもの）。電源の電圧降下は短く浅く（大きな音で約 0.5 dB）
-    //  - 声のあたりの艶：1.5 kHz を +1 dB（広く）。高音は出力トランスでなだらかに下がる（10 kHz −2 dB、16 kHz −5 dB）
-    //  - 低音は平ら（25 Hz 以下だけ切る）。スピーカーの共振の山・鉄心の飽和は版 153 まであったが、ブーミーなのでやめた
-    private val tubeK = 1.4; private var tubeB = 0.5
-    private var tubeTb = tanh(tubeK * tubeB)
-    private var sagK = 0.15; private var sagEnv = 0.0
-    private val sagAtt = exp(-1.0 / (0.010 * fs)); private val sagRel = exp(-1.0 / (0.080 * fs))
+    // ================= 真空管（シングル 300B 三極管アンプ。版 155〜：中高音を濁らせない）
+    // 版 154 までは全帯域を 1 つのひずみに通していたため、中高音どうしが混ざり（混変調）、元に無い音が −12〜−16 dB も出て濁った。
+    // いまは：
+    //  - 偶数次（2 次）のひずみは 1.6 kHz より下の成分だけにかける（声の太さ・楽器の胴鳴りの帯域）。上の帯域はそのまま通す
+    //    （分けた 2 つを足すと元に戻る形なので、ひずみの無いときは原音と同じ）。2 次は y = x + a·x²：振幅に比例して増える
+    //    （1 kHz で −20 dBFS 約 1.2%、−12 で 約 3%、−6 で 約 6%）。3 次以上はほとんど出ない
+    //  - 大きな山だけ柔らかく丸める（−3 dBFS から。tanh）
+    //  - 高音は出力トランスのようになだらかに下げる（10 kHz −1.5 dB、16 kHz −3.5 dB）。低音は平ら（25 Hz 以下だけ切る）
+    // 元に無い音（混変調・折り返し）：中高音 2〜6 kHz の 4 音（各 −12 dBFS）で 版 154 −12 dB → 版 155 −43 dB（ラジカセ −37、原音 −59）。
+    // 中低音 220〜660 Hz の和音（各 −18 dBFS）では −27 dB（ラジカセ −49、カー −55）＝真空管だけが持つ厚み
+    private var tubeA = 0.24
+    private val tubeSplit1 = Array(ch) { Biquad().apply { lowPass(1600.0, fsd, 0.5412) } }
+    private val tubeSplit2 = Array(ch) { Biquad().apply { lowPass(1600.0, fsd, 1.3066) } }
     private val tubeHp = Array(ch) { Biquad().apply { highPass(25.0, fsd, 0.707) } }
-    private val tubeHs = Array(ch) { Biquad().apply { highShelf(f(7000.0), fsd, -2.5) } }
-    private val tubeLp = Array(ch) { Biquad().apply { lowPass(f(18_000.0), fsd, 0.6) } }
-    private val tubeSheen = Array(ch) { Biquad().apply { peaking(f(1500.0), fsd, 1.0, 0.6) } }
+    private val tubeHs = Array(ch) { Biquad().apply { highShelf(f(8000.0), fsd, -1.8) } }
+    private val tubeLp = Array(ch) { Biquad().apply { lowPass(f(19_000.0), fsd, 0.6) } }
     private val tubeDc = Array(ch) { Biquad().apply { highPass(8.0, fsd, 0.707) } }
 
     private fun tube(x: DoubleArray) {
-        var pk = 0.0
-        for (c in 0 until ch) { val a = if (x[c] < 0) -x[c] else x[c]; if (a > pk) pk = a }
-        val p2 = pk * pk * 0.5
-        sagEnv = p2 + (sagEnv - p2) * (if (p2 > sagEnv) sagAtt else sagRel)
-        val sag = 1 / (1 + sagK * sqrt(sagEnv))
         for (c in 0 until ch) {
-            var y = x[c] * sag
-            y = (tanh(tubeK * (y + tubeB)) - tubeTb) / (tubeK * (1 - tubeTb * tubeTb))
+            val v = x[c]
+            val lo = tubeSplit2[c].process(tubeSplit1[c].process(v))
+            val hi = v - lo
+            var y = hi + lo + tubeA * lo * lo
             y = tubeDc[c].process(y)
-            x[c] = tubeLp[c].process(tubeHs[c].process(tubeSheen[c].process(tubeHp[c].process(y))))
+            // −3 dBFS を超える山だけ柔らかく
+            val ay = abs(y)
+            if (ay > 0.7) y = sign(y) * (0.7 + 0.3 * tanh((ay - 0.7) / 0.3))
+            x[c] = tubeLp[c].process(tubeHs[c].process(tubeHp[c].process(y)))
         }
     }
 
@@ -522,8 +523,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         val dipF = r(400.0, 800.0); val dipG = -r(3.0, 4.5); carDip.forEach { it.peaking(dipF, fsd, dipG, 0.9) }
         carDelay = r(1.6e-3, 2.4e-3) * fs
         // 真空管
-        tubeB = 0.5 * r(0.9, 1.1); tubeTb = tanh(tubeK * tubeB)
-        sagK = 0.15 * r(0.8, 1.2)
+        tubeA = 0.24 * r(0.85, 1.15)
         applySource()
     }
     private var amDriveV = 10.0; private var fmDriveV = 5.0
@@ -553,13 +553,13 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     fun reset() {
         listOf(procHp, amTx, amTxHp, amIf, fmHfSplit, fmEmph, fmNoiseLp, casHp, casBump, casRecLp, casErase, casEmph, casDeemph, dropSplit,
             vinRiaa, vinHp, vinInner, vinTip, crackle, rumbleLp, bbHp, bbBox, bbCone, bbLp, bbLp2,
-            carCabin, carHp, carBoom, carDip, carGlass, carAxis, carLp, tubeHp, tubeHs, tubeLp, tubeDc,
-            fmBass, fmMud, fmPres, vinTop, vinWarm, tubeSheen, bbHonk, carRoad,
+            carCabin, carHp, carBoom, carDip, carGlass, carAxis, carLp, tubeHp, tubeHs, tubeLp, tubeDc, tubeSplit1, tubeSplit2,
+            fmBass, fmMud, fmPres, vinTop, vinWarm, bbHonk, carRoad,
         ).forEach { a -> a.forEach(Biquad::reset) }
         fmLp.forEach { a -> a.forEach(Biquad::reset) }
         listOf(amDc, fmNoiseHp, sideHp, sideHs, vinDcM, vinDcS, traceHp).forEach(Biquad::reset)
         ring.forEach { it.fill(0.0) }; surfaceLp.fill(0.0); clickEnv = 0.0; monoMix.reset()
-        azRing.forEach { it.fill(0.0) }; dropRemain = 0; dropG = 1.0; sagEnv = 0.0; modEnv.fill(0.0)
+        azRing.forEach { it.fill(0.0) }; dropRemain = 0; dropG = 1.0; modEnv.fill(0.0)
         agcPow = 0.0; agcDb = 0.0; limG = 1.0; fmHfG = 1.0; alcDet = 0.0; staticEnv = 0.0
         carRing.fill(0.0); xfRing.forEach { it.fill(0.0) }; carEr.forEach { it.fill(0.0) }; bbEnv = 0.0
         listOf(lmPreI, lmHpI, lmPreO, lmHpO).forEach(Biquad::reset); lmIn = 0.0; lmOut = 0.0; lmN = 0.0; lmGate = 0.0; lmG = 10.0.pow(lmInitDb() / 20)

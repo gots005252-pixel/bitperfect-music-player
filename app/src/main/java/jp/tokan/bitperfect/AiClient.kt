@@ -27,8 +27,9 @@ object AiClient {
         Triple("openaiUrl", "OpenAI-compatible address", LyricsTranslate.OPENAI_URL),
         Triple("openaiModel", "OpenAI-compatible model name", "gpt-4o-mini"),
         Triple("gemini", "Gemini API key", null),
+        Triple("groq", "Groq API key (vocal timing by Whisper; free)", null),
     )
-    fun providerOf(field: String) = when (field) { "deepl" -> "DeepL"; "claude" -> "Claude"; "gemini" -> "Gemini"; else -> "OpenAI" }
+    fun providerOf(field: String) = when (field) { "deepl" -> "DeepL"; "claude" -> "Claude"; "gemini" -> "Gemini"; "groq" -> "Groq"; else -> "OpenAI" }
 
     // ---- 使い切り・制限の見張り：無料枠・残高を使い切った／鍵が無効なサービスは、しばらく飛ばして次のサービスを使う
     private fun bp(ctx: Context) = ctx.getSharedPreferences("ai_block", Context.MODE_PRIVATE)
@@ -80,7 +81,7 @@ object AiClient {
         (key(ctx, "openai").isNotEmpty() && key(ctx, "openaiModel").isNotEmpty() && !blocked(ctx, "OpenAI")) || (key(ctx, "gemini").isNotEmpty() && !blocked(ctx, "Gemini"))
 
     /** 歌声を書き起こせる窓口（OpenAI・Groq）か。 */
-    fun canTranscribe(ctx: Context) = key(ctx, "openai").isNotEmpty() && ("openai.com" in host(ctx) || "groq.com" in host(ctx)) && !blocked(ctx, "OpenAI")
+    fun canTranscribe(ctx: Context) = (key(ctx, "groq").isNotEmpty() && !blocked(ctx, "Groq")) || key(ctx, "openai").isNotEmpty() && ("openai.com" in host(ctx) || "groq.com" in host(ctx)) && !blocked(ctx, "OpenAI")
     fun canListen(ctx: Context) = key(ctx, "gemini").isNotEmpty() && !blocked(ctx, "Gemini")
 
     private fun http(url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int = 60_000): String {
@@ -155,8 +156,14 @@ object AiClient {
 
     /** 書き起こし（言葉と歌い出しの時刻）。OpenAI は whisper-1、Groq は whisper-large-v3。language は "ja" など（null で自動）。 */
     fun transcribeWords(ctx: Context, wav: ByteArray, language: String?): List<Pair<Long, String>>? {
-        val k = key(ctx, "openai").takeIf { it.isNotEmpty() } ?: return null
-        val model = if ("groq.com" in host(ctx)) "whisper-large-v3" else "whisper-1"
+        // Groq（無料の Whisper large-v3。速くて正確）→ OpenAI 互換の窓口
+        if (key(ctx, "groq").isNotEmpty() && !blocked(ctx, "Groq"))
+            transcribe(ctx, wav, language, "https://api.groq.com/openai/v1", key(ctx, "groq"), "whisper-large-v3", "Groq")?.let { return it }
+        val k = key(ctx, "openai").takeIf { it.isNotEmpty() && ("openai.com" in host(ctx) || "groq.com" in host(ctx)) && !blocked(ctx, "OpenAI") } ?: return null
+        return transcribe(ctx, wav, language, base(ctx), k, if ("groq.com" in host(ctx)) "whisper-large-v3" else "whisper-1", "OpenAI")
+    }
+
+    private fun transcribe(ctx: Context, wav: ByteArray, language: String?, url: String, k: String, model: String, svc: String): List<Pair<Long, String>>? {
         val boundary = "----tuneingam" + System.nanoTime()
         val o = ByteArrayOutputStream(wav.size + 1024)
         fun field(name: String, value: String) { o.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray()) }
@@ -166,11 +173,11 @@ object AiClient {
         o.write(wav); o.write("\r\n--$boundary--\r\n".toByteArray())
         val t0 = System.currentTimeMillis()
         return runCatching {
-            val r = JSONObject(http(base(ctx) + "/audio/transcriptions", o.toByteArray(), "multipart/form-data; boundary=$boundary", mapOf("Authorization" to "Bearer $k"), 180_000))
+            val r = JSONObject(http(url + "/audio/transcriptions", o.toByteArray(), "multipart/form-data; boundary=$boundary", mapOf("Authorization" to "Bearer $k"), 180_000))
             val words = r.optJSONArray("words") ?: JSONArray()
             (0 until words.length()).map { words.getJSONObject(it) }.map { (it.optDouble("start") * 1000).toLong() to it.optString("word") }
-        }.onFailure { DiagLog.add("ai", "transcription ($model) failed: ${it.message?.take(200)}"); noteFailure(ctx, "OpenAI", it) }
-            .getOrNull()?.also { DiagLog.add("ai", "transcription ($model): ${wav.size / 1024} KB sent, ${it.size} words, ${System.currentTimeMillis() - t0} ms") }
+        }.onFailure { DiagLog.add("ai", "transcription ($model) failed: ${it.message?.take(200)}"); noteFailure(ctx, svc, it) }
+            .getOrNull()?.also { DiagLog.add("ai", "transcription ($svc $model): ${wav.size / 1024} KB sent, ${it.size} words, ${System.currentTimeMillis() - t0} ms") }
     }
 
     /** Gemini に歌声と歌詞の行を渡し、行ごとの歌い出し（ミリ秒）をもらう。行の番号 → 時刻。 */

@@ -151,16 +151,35 @@ object LyricsAi {
         if (t.isRemote || !AiClient.useFor(ctx, "timing")) return null
         val viaWhisper = AiClient.canTranscribe(ctx)
         if (!viaWhisper && !AiClient.canListen(ctx)) return null
-        val base = (l.original ?: l).lines
-        val sung = base.indices.filter { base[it].text.isNotBlank() && !base[it].text.startsWith('\u0000') }
+        fun sungOf(b: List<LyricLine>) = b.indices.filter { b[it].text.isNotBlank() && !b[it].text.startsWith('\u0000') }
+        var src = l.original ?: l
+        var base = src.lines.let { LyricsStore.fixLeadIn(it) ?: it }
+        var sung = sungOf(base)
         if (sung.size < 4) return null
         val pcm = vocals(ctx, t) ?: return null
         val wav = AiClient.wav(pcm, RATE)
-        val texts = sung.map { base[it].text }
+        var texts = sung.map { base[it].text }
         val lang = LyricsTranslate.script(texts.joinToString(" "))?.takeIf { it != "latin" }
         // 書き起こし（精度が高い）→ 使えない・使い切ったら Gemini
         var how = "transcription"
-        var raw: Map<Int, Long>? = if (viaWhisper) AiClient.transcribeWords(ctx, wav, lang)?.let { matchWords(texts, it) }?.takeIf { it.size >= 4 } else null
+        val words = if (viaWhisper) AiClient.transcribeWords(ctx, wav, lang) else null
+        var raw: Map<Int, Long>? = words?.let { matchWords(texts, it) }?.takeIf { it.size >= 4 }
+        // 版 164〜：時刻付きの歌詞が複数ある（タグと LRCLIB の登録）なら、聞き取った言葉の時刻に一番近いものを土台にする
+        // （タグの時刻が数秒ずれていて、音の強さだけでは見分けられない曲がある）
+        if (words != null && l.synced) {
+            class Alt(val src: Lyrics, val base: List<LyricLine>, val sung: List<Int>, val raw: Map<Int, Long>, val err: Long)
+            fun alt(x: Lyrics): Alt? {
+                val b = x.lines.let { LyricsStore.fixLeadIn(it) ?: it }; val sg = sungOf(b); if (sg.size < 4) return null
+                val r = matchWords(sg.map { b[it].text }, words); if (r.size < max(6, (sg.size * 0.3).toInt())) return null
+                val e = r.map { (k, v) -> abs(v - b[sg[k]].timeMs) }.sorted()
+                return Alt(x, b, sg, r, e[e.size / 2])
+            }
+            val others = if (t.isRemote) emptyList() else LyricsFetch.candidates(t).mapNotNull { Lrc.parse(it, fromTag = false, source = "LRCLIB")?.takeIf { x -> x.synced } }
+            val alts = (listOf(src) + others).distinctBy { it.text }.mapNotNull { alt(it) }
+            alts.forEach { DiagLog.add("lyrics", "AI timing: ${it.src.source} entry is ${it.err} ms from the heard words (median)") }
+            alts.minByOrNull { it.err }?.let { b -> if (b.src !== src) DiagLog.add("lyrics", "AI timing: using the ${b.src.source} entry as the base")
+                src = b.src; base = b.base; sung = b.sung; texts = sung.map { base[it].text }; raw = b.raw }
+        }
         if (raw == null && AiClient.canListen(ctx)) { how = "Gemini"; raw = AiClient.geminiAlign(ctx, wav, texts) }
         if (raw == null) return null
         // 歌詞の行の番号（空行を除いた並び）→ 元の行の番号
@@ -198,7 +217,7 @@ object LyricsAi {
                 }
             }
         }
-        return l.copy(lines = out, text = LyricsAlign.toLrc(out), synced = true, aligned = true, changed = true, estimated = false,
+        return src.copy(lines = out, text = LyricsAlign.toLrc(out), synced = true, aligned = true, changed = true, estimated = false,
             byAi = how, original = l.original ?: l)
     }
 }

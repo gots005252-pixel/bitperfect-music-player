@@ -98,7 +98,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
                     androidx.compose.material3.Checkbox(useLists, { useLists = it; AiClient.setUseFor(ctx, "playlists", it) })
                     Text("Theme playlists and artists’ countries — sends song titles and artist names", style = MaterialTheme.typography.bodySmall)
                 }
-                Text("Order — translation: DeepL → Claude → OpenAI-compatible → Gemini → MyMemory (free, no key). Playlists: Claude → OpenAI-compatible → Gemini. Lyric timing: transcription (OpenAI / Groq) → Gemini. Usage is charged or counted on your own key; Gemini’s free tier may use what is sent to improve Google’s products.",
+                Text("Order — translation: DeepL → Claude → OpenAI-compatible → Gemini → MyMemory (free, no key). Playlists: Claude → OpenAI-compatible → Gemini. Lyric timing: Groq (free Whisper) → OpenAI-compatible transcription → Gemini. Usage is charged or counted on your own key; Gemini’s free tier may use what is sent to improve Google’s products.",
                     Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

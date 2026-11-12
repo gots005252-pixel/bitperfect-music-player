@@ -487,7 +487,16 @@ object LyricsStore {
      */
     suspend fun align(ctx: Context, t: Track, l: Lyrics): Lyrics = withContext(Dispatchers.Default) {
         if (l.aligned || t.isRemote) return@withContext l
-        if (l.synced) return@withContext l.copy(aligned = true).also { remember(t, it); synchronized(autoTimes) { autoTimes[t.uri.toString()] = it.lines } }
+        if (l.synced) {
+            // よくある時刻の誤り：1 行目だけが曲の頭（0〜1.5 秒）に置かれ、2 行目まで 8 秒以上あく（前奏の間に 1 行目が出てしまう）。
+            // そのときは 1 行目を 2 行目の直前（その行を歌う長さの見積もりぶん前）に移す
+            val fixed = fixLeadIn(l.lines)
+            val out = if (fixed != null) {
+                DiagLog.add("lyrics", "first line was at the very start; moved to ${fixed.first { it.timeMs >= 0 && it.text.isNotBlank() }.timeMs} ms")
+                l.copy(lines = fixed, text = LyricsAlign.toLrc(fixed), aligned = true, changed = true, original = l)
+            } else l.copy(aligned = true)
+            return@withContext out.also { remember(t, it); synchronized(autoTimes) { autoTimes[t.uri.toString()] = it.lines } }
+        }
         val f = features(ctx, t) ?: return@withContext l.copy(aligned = true).also { remember(t, it) }
         val out = estimate(t, l, f)
         synchronized(autoTimes) { autoTimes[t.uri.toString()] = out.lines }
@@ -510,6 +519,21 @@ object LyricsStore {
         synchronized(autoTimes) { autoTimes[t.uri.toString()] = out.lines }
         remember(t, out)
         out
+    }
+
+    /** 1 行目が曲の頭に置かれた誤りを直した行（直す必要が無ければ null）。 */
+    fun fixLeadIn(lines: List<LyricLine>): List<LyricLine>? {
+        val sung = lines.indices.filter { lines[it].timeMs >= 0 && lines[it].text.isNotBlank() && !lines[it].text.startsWith('\u0000') }
+        if (sung.size < 3) return null
+        val a = sung[0]; val b = sung[1]
+        val t0 = lines[a].timeMs; val t1 = lines[b].timeMs
+        if (t0 > 1500 || t1 - t0 < 8000) return null
+        // 2 行目以降の行の間隔の中央値と、1 行目の音の数から、1 行目を歌う長さを見積もる（2〜8 秒）
+        val gaps = sung.zipWithNext { x, y -> lines[y].timeMs - lines[x].timeMs }.drop(1).filter { it in 800..12000 }.sorted()
+        val typical = gaps.getOrNull(gaps.size / 2) ?: 3500L
+        val est = (LyricsSync.units(lines[a].text) * 260).toLong().coerceIn(1500, typical * 2)
+        val nt = (t1 - est.coerceIn(2000, 8000)).coerceAtLeast(t0)
+        return lines.mapIndexed { i, x -> if (i == a) x.copy(timeMs = nt, words = x.words.map { (w, s) -> (w + nt - t0) to s }) else x }
     }
 
     /** 「音から自動で合わせる（試験的）」：時刻付きの歌詞を、これまでの方式（全体のずれ・区間のずれ・音から作る）で合わせ直す。 */

@@ -51,7 +51,13 @@ object MusicProfile {
     }
 
     /** 端末内の曲の調とテンポ（ネットの曲・解析できないときは null）。 */
+    private val busy = HashMap<String, Any>()
+    /** 同じ曲を同時に解析しない（2 つ目は 1 つ目の結果を待つ）。 */
     fun of(ctx: Context, t: Track): Profile? {
+        val lock = synchronized(busy) { busy.getOrPut(t.uri.toString()) { Any() } }
+        return synchronized(lock) { ofNow(ctx, t) }
+    }
+    private fun ofNow(ctx: Context, t: Track): Profile? {
         synchronized(memo) { if (memo.containsKey(t.uri.toString())) return memo[t.uri.toString()] }
         if (t.isRemote || t.live || t.podcast) return null
         val t0 = System.currentTimeMillis()

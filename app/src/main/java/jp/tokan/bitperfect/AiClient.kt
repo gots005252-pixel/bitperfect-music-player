@@ -39,7 +39,7 @@ object AiClient {
         if (!p.getBoolean("rule163", false)) p.edit().apply { p.all.keys.filter { it.startsWith("until_") || it.startsWith("why_") }.forEach { remove(it) } }.putBoolean("rule163", true).apply()
         return p.getLong("until_$name", 0) > System.currentTimeMillis()
     }
-    fun clearBlock(ctx: Context, name: String) = bp(ctx).edit().remove("until_$name").remove("why_$name").apply()
+    fun clearBlock(ctx: Context, name: String) = bp(ctx).edit().remove("until_$name").remove("why_$name").remove("msg_$name").apply()
     private fun block(ctx: Context, name: String, ms: Long, why: String, detail: String = "") {
         bp(ctx).edit().putLong("until_$name", System.currentTimeMillis() + ms).putString("why_$name", why).putString("msg_$name", detail).apply()
         DiagLog.add("ai", "$name paused for ${ms / 60_000} min: $why")
@@ -48,7 +48,7 @@ object AiClient {
     fun status(ctx: Context, name: String): String? {
         val until = bp(ctx).getLong("until_$name", 0); if (until <= System.currentTimeMillis()) return null
         val at = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(until))
-        return I18n.f(when (bp(ctx).getString("why_$name", "")) { "key" -> "Key not accepted — skipped until {0}"; "quota" -> "Free credit or quota used up — the next service is used until {0}"; else -> "Too many requests — skipped until {0}" }, at) +
+        return I18n.f(when (bp(ctx).getString("why_$name", "")) { "key" -> "Key not accepted — skipped until {0}"; "address" -> "The address seems wrong (the service redirected it) — skipped until {0}"; "quota" -> "Free credit or quota used up — the next service is used until {0}"; else -> "Too many requests — skipped until {0}" }, at) +
             (bp(ctx).getString("msg_$name", "").orEmpty().takeIf { it.isNotEmpty() }?.let { "\n($it)" } ?: "")
     }
     /** 失敗の理由を見分けて、使い切り（1 日休む）・鍵の誤り（1 日）・混雑（2 分）なら休ませる。 */
@@ -65,6 +65,10 @@ object AiClient {
             daily -> block(ctx, name, 24 * 3600_000L, "quota", detail)
             "http 401" in m || "http 403" in m -> block(ctx, name, 24 * 3600_000L, "key", detail)
             "http 429" in m || "resource_exhausted" in m -> block(ctx, name, ((retry ?: 60.0) * 1000).toLong().coerceIn(20_000L, 10 * 60_000L), "busy")
+            // 転送（HTTP 301〜308）は住所の誤り（例：https://openai.com）。直すまで毎回失敗するので 1 日休ませる（設定を直すと解ける）
+            Regex("http 30[1-8]").containsMatchIn(m) -> block(ctx, name, 24 * 3600_000L, "address", detail)
+            // 混雑（503）・応答が遅い（時間切れ）：2 分休ませ、その間は次のサービスへ（毎曲 30 秒待たない）
+            "http 503" in m || "http 502" in m || "http 500" in m || "timeout" in m || "timed out" in m -> block(ctx, name, 2 * 60_000L, "busy")
         }
     }
     /** name のサービスで run を試す（休止中なら試さずに null）。失敗は記録して null。 */

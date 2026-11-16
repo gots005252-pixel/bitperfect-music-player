@@ -169,7 +169,10 @@ class PlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // フォアグラウンドサービスは開始から数秒以内に通知を出す必要がある
-        if (!foreground) update(Key(engine.state.value.current, engine.state.value.playState, engine.artwork.value, engine.state.value.durationMs, 0))
+        // 版 166〜：startForegroundService のたびに startForeground が要る（常駐中でも）。
+        // 以前は常駐中なら呼ばず、その後に止めると「startForeground を呼ばなかった」で落ちていた（USB DAC が抜けて戻った直後など）
+        foreground = false
+        update(Key(engine.state.value.current, engine.state.value.playState, engine.artwork.value, engine.state.value.durationMs, 0))
         intent?.action?.let { DiagLog.add("control", "notification: $it") }
         when (intent?.action) {
             ACTION_TOGGLE -> engine.togglePlay()

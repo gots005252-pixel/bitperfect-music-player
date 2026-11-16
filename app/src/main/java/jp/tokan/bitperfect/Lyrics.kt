@@ -353,7 +353,11 @@ object LyricsFetch {
         val out = LinkedHashSet<String>()
         listOfNotNull(t.artist, t.albumArtist).map { it.trim() }.filter { it.isNotEmpty() && it != Track.UNKNOWN_ARTIST }.forEach { a ->
             out += a
-            a.split(featSplit).map { it.replace(castWords, "").trim() }.filter { it.length >= 2 }.forEach { out += it }
+            // 「Peter, Paul & Mary」のように 1 語ずつに分かれるのはグループ名：分けない。
+            // 「Frozen Original Film Cast」は作品名で歌手ではない：分けた名前には使わない
+            val parts = a.split(featSplit).map { it.trim() }.filter { it.length >= 2 }
+            if (parts.size > 1 && parts.all { ' ' !in it && it.all { c -> c.code < 0x3000 } }) return@forEach
+            parts.filter { !castWords.containsMatchIn(it) }.forEach { out += it }
         }
         return out.toList()
     }
@@ -370,7 +374,19 @@ object LyricsFetch {
     private val cands = HashMap<String, List<String>>()
     fun candidates(t: Track): List<String> = synchronized(cands) { cands[t.uri.toString()].orEmpty() }
 
+    // 同じ曲を同時に探さない（今の曲と次の曲の先読みが重なったとき）。結果は 10 分だけ覚える
+    private val finding = HashMap<String, Any>()
+    private val found = HashMap<String, Pair<Long, String?>>()
     fun find(t: Track): String? {
+        val k = t.uri.toString()
+        val lock = synchronized(finding) { finding.getOrPut(k) { Any() } }
+        return synchronized(lock) {
+            synchronized(found) { found[k]?.takeIf { System.currentTimeMillis() - it.first < 600_000 }?.let { return@synchronized it.second } }
+            findNow(t).also { r -> synchronized(found) { if (found.size > 40) found.clear(); found[k] = System.currentTimeMillis() to r } }
+        }
+    }
+
+    private fun findNow(t: Track): String? {
         val titles = titleVariants(t); val artists = artistVariants(t)
         val durS = t.durationMs / 1000.0
         val artistKeys = artists.map(::norm).filter { it.length >= 2 }

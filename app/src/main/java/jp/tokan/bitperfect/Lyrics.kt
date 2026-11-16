@@ -374,15 +374,15 @@ object LyricsFetch {
     private val cands = HashMap<String, List<String>>()
     fun candidates(t: Track): List<String> = synchronized(cands) { cands[t.uri.toString()].orEmpty() }
 
-    // 同じ曲を同時に探さない（今の曲と次の曲の先読みが重なったとき）。結果は 10 分だけ覚える
+    // 同じ曲を同時に探さない（今の曲と次の曲の先読みが重なったとき）。見つかった結果は 10 分だけ覚える（見つからなかったときは覚えない）
     private val finding = HashMap<String, Any>()
     private val found = HashMap<String, Pair<Long, String?>>()
     fun find(t: Track): String? {
         val k = t.uri.toString()
         val lock = synchronized(finding) { finding.getOrPut(k) { Any() } }
         return synchronized(lock) {
-            synchronized(found) { found[k]?.takeIf { System.currentTimeMillis() - it.first < 600_000 }?.let { return@synchronized it.second } }
-            findNow(t).also { r -> synchronized(found) { if (found.size > 40) found.clear(); found[k] = System.currentTimeMillis() to r } }
+            val hit = synchronized(found) { found[k]?.takeIf { System.currentTimeMillis() - it.first < 600_000 } }
+            hit?.second ?: findNow(t)?.also { r -> synchronized(found) { if (found.size > 40) found.clear(); found[k] = System.currentTimeMillis() to r } }
         }
     }
 

@@ -40,14 +40,14 @@ data class ToneSettings(
 
     companion object {
         const val ORIGINAL = "original"
-        const val AM = "am"; const val FM = "fm"; const val CASSETTE = "cassette"; const val VINYL = "vinyl"
+        const val AM = "am"; const val FM = "fm"; const val CASSETTE = "cassette"; const val VINYL = "vinyl"; const val BAND = "band20k"
         const val BOOMBOX = "boombox"; const val CAR = "car"; const val TUBE = "tube"
-        val sources = listOf(ORIGINAL, AM, FM, CASSETTE, VINYL)
+        val sources = listOf(ORIGINAL, BAND, AM, FM, CASSETTE, VINYL)
         val amps = listOf(ORIGINAL, BOOMBOX, CAR, TUBE)
         const val STEREO = "stereo"; const val MONO = "mono"; const val EARPHONES = "earphones"; const val HEADPHONES = "headphones"
         val speakers = listOf(STEREO, MONO, EARPHONES, HEADPHONES)
         fun speakerLabel(v: String) = when (v) { MONO -> "Mono"; EARPHONES -> "Earphones"; HEADPHONES -> "Headphones"; else -> null }
-        fun sourceLabel(v: String) = when (v) { AM -> "AM radio"; FM -> "FM radio"; CASSETTE -> "Cassette"; VINYL -> "Vinyl"; else -> null }
+        fun sourceLabel(v: String) = when (v) { BAND -> "20 Hz–20 kHz"; AM -> "AM radio"; FM -> "FM radio"; CASSETTE -> "Cassette"; VINYL -> "Vinyl"; else -> null }
         fun ampLabel(v: String) = when (v) { BOOMBOX -> "Boombox"; CAR -> "Car audio"; TUBE -> "Tube amp"; else -> null }
     }
 }
@@ -311,6 +311,19 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
     // ================= ラジカセ（Sony CFS-W301 型：10 cm フルレンジ 2 本、80 Hz〜10 kHz、1.7 W/ch（ひずみ 10%））
     private val bbHp = Array(ch) { Biquad() }          // vary：小さな箱の低音の限界 80〜100 Hz（共振で少し山）
     private val bbBox = Array(ch) { Biquad() }         // 樹脂の筐体の鳴き 400〜500 Hz +2 dB
+    // 20 Hz〜20 kHz（人の耳の範囲）：その外を 4 次のバターワースで切るだけ（音色・音量・左右はそのまま。ハイレゾの超高域・超低域を落とす）
+    private val bandHp1 = Array(ch) { Biquad().apply { highPass(20.0, fsd, 0.5412) } }
+    private val bandHp2 = Array(ch) { Biquad().apply { highPass(20.0, fsd, 1.3066) } }
+    private val bandLpOn = fs > 44_000
+    private val bandLp1 = Array(ch) { Biquad().apply { if (bandLpOn) lowPass(20_000.0, fsd, 0.5412) } }
+    private val bandLp2 = Array(ch) { Biquad().apply { if (bandLpOn) lowPass(20_000.0, fsd, 1.3066) } }
+    private fun band(x: DoubleArray) {
+        for (c in 0 until ch) {
+            var y = bandHp2[c].process(bandHp1[c].process(x[c]))
+            if (bandLpOn) y = bandLp2[c].process(bandLp1[c].process(y))
+            x[c] = y
+        }
+    }
     private val bbCone = Array(ch) { Biquad() }        // vary：紙コーンの分割振動の山 2.5〜3.5 kHz、+3〜+5 dB
     private val bbLp = Array(ch) { Biquad().apply { lowPass(f(8000.0), fsd, 0.9) } }
     private val bbLp2 = Array(ch) { Biquad().apply { lowPass(f(9500.0), fsd, 0.6) } }
@@ -552,7 +565,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
 
     fun reset() {
         listOf(procHp, amTx, amTxHp, amIf, fmHfSplit, fmEmph, fmNoiseLp, casHp, casBump, casRecLp, casErase, casEmph, casDeemph, dropSplit,
-            vinRiaa, vinHp, vinInner, vinTip, crackle, rumbleLp, bbHp, bbBox, bbCone, bbLp, bbLp2,
+            vinRiaa, vinHp, vinInner, vinTip, crackle, rumbleLp, bbHp, bbBox, bbCone, bbLp, bbLp2, bandHp1, bandHp2, bandLp1, bandLp2,
             carCabin, carHp, carBoom, carDip, carGlass, carAxis, carLp, tubeHp, tubeHs, tubeLp, tubeDc, tubeSplit1, tubeSplit2,
             fmBass, fmMud, fmPres, vinTop, vinWarm, bbHonk, carRoad,
         ).forEach { a -> a.forEach(Biquad::reset) }
@@ -578,6 +591,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
             ToneSettings.FM -> { val p = levelIn(x); fmRadio(x); levelMatch(x, p, -1.7) }
             ToneSettings.CASSETTE -> { val p = levelIn(x); wobble(x); cassette(x); levelMatch(x, p, -2.8) }
             ToneSettings.VINYL -> { wobble(x); vinyl(x) }
+            ToneSettings.BAND -> band(x)
         }
         when (t.amp) {
             ToneSettings.BOOMBOX -> boombox(x)

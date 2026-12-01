@@ -253,7 +253,7 @@ private fun TrackInfo(t: Track?, big: Boolean, onArtist: (String) -> Unit, onAlb
 /**
  * ②の面のボタン群（版 147〜）。どのボタンも同じ大きさの丸に、下に短い名前を 1 行。左端に欄の名前をそろえて置く。
  * 欄：音源・アンプ・スピーカー・ボーカル（音色）／補正（音の処理）／出力。選んでいる（オン）間は主色で塗る。
- * 長押しで説明。横幅に合わせて 5 列の格子で大きさを決める（いちばん多い欄が 5 個）。
+ * 長押しで説明。横幅に合わせて 6 列の格子で大きさを決める（いちばん多い欄「音源」が 6 個）。
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -263,7 +263,7 @@ private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
     var info by remember { mutableStateOf<Pair<String, String>?>(null) }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         val labelW = 60.dp
-        val cell = (maxWidth - labelW) / 5
+        val cell = (maxWidth - labelW) / 6
         val btn = (cell - 14.dp).coerceIn(36.dp, 50.dp)
         @Composable fun Cell(ic: androidx.compose.ui.graphics.vector.ImageVector, caption: String, on: Boolean, badge: String? = null, help: Pair<String, String>? = null, onClick: () -> Unit) {
             Column(Modifier.width(cell), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -291,6 +291,7 @@ private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
             Column(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
                 GridRow("Source") {
                     Cell(Icons.Original, "Off", t.source == ToneSettings.ORIGINAL, help = tone) { vm.setTone(t.copy(source = ToneSettings.ORIGINAL)) }
+                    Cell(Icons.LevelWave, "20 Hz–20 kHz", t.source == ToneSettings.BAND, "20k", tone) { vm.setTone(t.copy(source = ToneSettings.BAND)) }
                     Cell(Icons.Radio, "AM", t.source == ToneSettings.AM, "AM", tone) { vm.setTone(t.copy(source = ToneSettings.AM)) }
                     Cell(Icons.Radio, "FM", t.source == ToneSettings.FM, "FM", tone) { vm.setTone(t.copy(source = ToneSettings.FM)) }
                     Cell(Icons.Cassette, "Cassette", t.source == ToneSettings.CASSETTE, help = tone) { vm.setTone(t.copy(source = ToneSettings.CASSETTE)) }
@@ -764,7 +765,7 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
         Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = if (open) 8.dp else 2.dp)) {
             // 見出しは絵だけ：音色の印と、いま選んでいる音色のピクトグラム（原音の欄は出さない）。文字は読み上げ用
             val cur = buildList {
-                when (t.source) { ToneSettings.AM -> add(Icons.Radio to "AM"); ToneSettings.FM -> add(Icons.Radio to "FM"); ToneSettings.CASSETTE -> add(Icons.Cassette to null); ToneSettings.VINYL -> add(Icons.Vinyl to null) }
+                when (t.source) { ToneSettings.BAND -> add(Icons.LevelWave to "20k"); ToneSettings.AM -> add(Icons.Radio to "AM"); ToneSettings.FM -> add(Icons.Radio to "FM"); ToneSettings.CASSETTE -> add(Icons.Cassette to null); ToneSettings.VINYL -> add(Icons.Vinyl to null) }
                 when (t.amp) { ToneSettings.BOOMBOX -> add(Icons.Boombox to null); ToneSettings.CAR -> add(Icons.Car to null); ToneSettings.TUBE -> add(Icons.Tube to null) }
                 when (t.speaker) { ToneSettings.MONO -> add(Icons.Mono to null); ToneSettings.EARPHONES -> add(Icons.Earphones to null); ToneSettings.HEADPHONES -> add(Icons.Headphones to null) }
                 if (t.karaoke) add(Icons.Karaoke to null)
@@ -786,12 +787,12 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
             if (open) BoxWithConstraints(Modifier.fillMaxWidth().padding(end = 10.dp)) {
                 val labelW = 56.dp
                 val gap = 6.dp
-                // いちばんボタンの多い「音源」（5 個）が横幅に収まる大きさ
-                val size = ((maxWidth - labelW) / 5 - gap).coerceIn(32.dp, 46.dp)
+                // いちばんボタンの多い「音源」（6 個）が横幅に収まる大きさ
+                val size = ((maxWidth - labelW) / 6 - gap).coerceIn(32.dp, 46.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     ToneRow("Sound source", labelW, gap) {
                         listOf(
-                            Triple(ToneSettings.ORIGINAL, Icons.Original, null), Triple(ToneSettings.AM, Icons.Radio, "AM"),
+                            Triple(ToneSettings.ORIGINAL, Icons.Original, null), Triple(ToneSettings.BAND, Icons.LevelWave, "20k"), Triple(ToneSettings.AM, Icons.Radio, "AM"),
                             Triple(ToneSettings.FM, Icons.Radio, "FM"), Triple(ToneSettings.CASSETTE, Icons.Cassette, null),
                             Triple(ToneSettings.VINYL, Icons.Vinyl, null),
                         ).forEach { (k, icon, badge) ->
@@ -861,6 +862,7 @@ private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 private const val CHARACTER_INFO = "Each button follows the signal path of a typical product or broadcast standard of the time, not just an equalizer. Like real tapes, stations and machines, every track gets its own unit within the ranges below (the same track always gets the same one). AM, FM and cassette end up at the same overall loudness as the original (the processing’s ups and downs stay). It also works when sending to an amp.\n" +
     "\n" +
     "SOUND SOURCE\n" +
+    "20 Hz–20 kHz: only what is outside human hearing is cut (4th-order filters at 20 Hz and 20 kHz); tone, level and stereo stay as they are. Useful for hi-res files with ultrasonic noise.\n" +
     "AM radio (Japanese medium-wave broadcast and a portable receiver): heavy broadcast processing (automatic level control and limiting); broadcast audio band 100 Hz–7.5 kHz; negative peaks cut off at −100% modulation; the receiver’s 455 kHz IF filter narrows it to 2.6–4 kHz; envelope-detector distortion; mono; just enough noise to sound like radio: faint hiss (S/N 54–60 dB), a rare soft crackle and shallow fading.\n" +
     "FM radio (Optimod-FM-style processing): automatic level control and a 2 ms limiter, a high-frequency limiter matched to the 50 µs pre-emphasis (cymbals pull back in loud passages), 15 kHz bandwidth, stereo separation 25–40 dB, a faint stereo hiss (S/N 68–74 dB), just enough to sound like radio.\n" +
     "Cassette (recorded on a radio-cassette with ALC, normal Type I tape, no noise reduction, played on a portable): ALC with the BA3306-type time constants, 0.1 s attack and 22 s recovery (loud parts push the level down for a long time, quiet parts slowly come up together with the hiss); radio-cassette record/playback band 9–12 kHz (Sony CFS-W301: 80 Hz–10 kHz); tape saturation (3% 3rd harmonic at MOL, earlier in the treble because of the 120 µs pre-emphasis); hiss −58 to −52 dBFS (A) and modulation noise; head azimuth off by 6–12 arc minutes, wavering as the tape runs; wow and flutter 0.27–0.43% WRMS; dropouts 1–6 a minute.\n" +

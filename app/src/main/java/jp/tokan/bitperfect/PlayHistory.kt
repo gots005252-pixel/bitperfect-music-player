@@ -51,8 +51,21 @@ object PlayHistory {
         val p = prefs(ctx)
         val o = runCatching { JSONObject(p.getString("counts", "{}")!!) }.getOrDefault(JSONObject())
         o.put(uri.toString(), o.optInt(uri.toString()) + 1)
-        p.edit().putString("counts", o.toString()).apply()
+        // 最近の再生（新しい順に 500 件まで。おすすめの「最近の傾向」用）
+        val r = runCatching { JSONArray(p.getString("recent", "[]")!!) }.getOrDefault(JSONArray())
+        val nr = JSONArray().put(JSONArray().put(uri.toString()).put(System.currentTimeMillis()))
+        for (i in 0 until minOf(r.length(), 499)) nr.put(r.get(i))
+        p.edit().putString("counts", o.toString()).putString("recent", nr.toString()).putLong("total", p.getLong("total", 0) + 1).apply()
     }
+
+    /** 最近の再生（新しい順、uri と時刻）。 */
+    fun recent(ctx: Context): List<Pair<String, Long>> = runCatching {
+        val r = JSONArray(prefs(ctx).getString("recent", "[]")!!)
+        (0 until r.length()).map { r.getJSONArray(it).let { a -> a.getString(0) to a.getLong(1) } }
+    }.getOrDefault(emptyList())
+
+    /** これまでの再生回数の合計（おすすめを作り直す目安）。 */
+    fun total(ctx: Context): Long = prefs(ctx).getLong("total", 0)
 
     fun counts(ctx: Context): Map<String, Int> = runCatching {
         val o = JSONObject(prefs(ctx).getString("counts", "{}")!!)

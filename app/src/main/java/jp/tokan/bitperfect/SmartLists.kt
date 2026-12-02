@@ -17,13 +17,14 @@ import java.util.Calendar
  * （端末内で決まった手順で選ぶ方式。文章を作る生成 AI は使っていない）。
  */
 object SmartLists {
-    val kinds = listOf("ranking", "shuffle", "recent", "season", "news", "anime", "drama", "film", "cm")
+    val kinds = listOf("recommend", "ranking", "shuffle", "recent", "season", "news", "anime", "drama", "film", "cm")
 
     fun title(kind: String) = when (kind) {
         "anime" -> "Anime theme songs"
         "drama" -> "TV drama theme songs"
         "film" -> "Movie theme songs"
         "cm" -> "CM songs"
+        "recommend" -> "Recommended for you"
         "ranking" -> "Your most played"
         "shuffle" -> "All songs, shuffled"
         "recent" -> "Recently released"
@@ -84,10 +85,11 @@ object SmartLists {
     private fun today(): Int { val c = Calendar.getInstance(); return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR) }
 
     /** 日替わりの一覧（その日のうちは同じ、日が変わると作り直す）。 */
-    private fun daily(kind: String) = kind in setOf("shuffle", "season", "news", "anime", "drama", "film", "cm")
+    private fun daily(kind: String) = kind in setOf("recommend", "shuffle", "season", "news", "anime", "drama", "film", "cm")
 
     private fun stamp(ctx: Context, kind: String) =
-        if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) ThemeSongs.dataStamp(ctx)
+        if (kind == "recommend") PlayHistory.total(ctx) / 5L // 5 回聴くごとに作り直す
+        else if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) ThemeSongs.dataStamp(ctx)
         else if (kind.startsWith("theme:") && ThemeLists.usesRegion(kind.removePrefix("theme:"))) ArtistRegion.version.value / 5L // 国が分かったアーティストが増えたら作り直す
         else 0L
 
@@ -146,6 +148,7 @@ object SmartLists {
             val l = all.filter { (c[it.uri.toString()] ?: 0) > 0 }.sortedByDescending { c[it.uri.toString()] }.take(100)
             Result(l, if (l.isEmpty()) tr("Songs you play for 30 seconds or more are counted.") else tr("Counted when you play a song for 30 seconds or more."), c)
         }
+        "recommend" -> Recommend.build(ctx, all)
         "shuffle" -> Result(all.shuffled(), I18n.f("{0} in random order", countLabel(all.size, "song")))
         "anime", "drama", "film", "cm" -> {
             val (found0, fromWiki) = ThemeSongs.find(ctx, kind, all)
@@ -208,6 +211,9 @@ object SmartLists {
             (if (has(title, k)) w else 0) + (if (has(album, k)) 1 else 0) + (if (has(genre, k)) 1 else 0)
         }
     }
+
+    /** 邦楽・アジア・洋楽の区分（"JP" / "ASIA" / "WEST"）。prepareRegion の後に呼ぶ。 */
+    internal fun area(t: Track): String = region[t.uri.toString()]?.area ?: if (hasJa(t.displayTitle + " " + t.displayArtist)) "JP" else "WEST"
 
     /** 洋楽か（日本・アジア以外）。 */
     internal fun western(t: Track): Boolean = region[t.uri.toString()]?.let { it.area == "WEST" } ?: !hasJa(t.displayTitle + " " + t.displayArtist)

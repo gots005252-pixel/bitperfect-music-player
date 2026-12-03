@@ -22,8 +22,10 @@ import kotlin.math.sqrt
  */
 object Recommend {
     private const val SEEDS = 60             // グループ分けに使う「よく聴いた曲」の数（すべて調・テンポを解析）
-    private const val PER_CLUSTER_AUDIO = 16 // グループごとに調・テンポを解析する候補の数
-    private const val SIZE = 30
+    private const val PER_CLUSTER_AUDIO = 30 // グループごとに調・テンポを解析する候補の数
+    private const val SIZE = 100
+    private const val ARTIST_MAX = 5         // 同じアーティストは全体で 5 曲まで
+    private const val ARTIST_GROUP_MAX = 3   // 同じグループ内では 3 曲まで
     private const val MAX_K = 5
     private const val DAY = 86_400_000L
 
@@ -187,17 +189,17 @@ object Recommend {
                     if (p != null && fl > 0.7 && fb > 0.7 && c.energy != null) why += c.energy!!
                 }
                 Cand(m.t, s, why)
-            }.sortedByDescending { it.s }.take(60)
+            }.sortedByDescending { it.s }.take(150)
         }
 
-        // 6. 聴いた量に応じた数（最低 2 曲）を、グループを順にまわって選ぶ。同じアーティストは全体で 3 曲・グループ内で 2 曲まで
+        // 6. 聴いた量に応じた数（最低 2 曲）を、グループを順にまわって選ぶ。同じアーティストは全体で 5 曲・グループ内で 3 曲まで
         val quota = quotas(clusters.mapIndexed { i, c -> c.share * slotBoost[i] })
         PlaylistLog.line("quota: " + quota.joinToString())
         val out = ArrayList<Track>(); val reasons = HashMap<String, String>(); val chosen = HashSet<String>()
         val perA = HashMap<String, Int>(); val perCA = HashMap<String, Int>()
         fun pick(ci: Int, c: Cand, cap2: Boolean): Boolean {
             val u = c.t.uri.toString(); val a = ArtistRegion.key(c.t.displayArtist)
-            if (u in chosen || (perA[a] ?: 0) >= 3 || (cap2 && (perCA["$ci/$a"] ?: 0) >= 2)) return false
+            if (u in chosen || (perA[a] ?: 0) >= ARTIST_MAX || (cap2 && (perCA["$ci/$a"] ?: 0) >= ARTIST_GROUP_MAX)) return false
             chosen += u; perA[a] = (perA[a] ?: 0) + 1; perCA["$ci/$a"] = (perCA["$ci/$a"] ?: 0) + 1; out += c.t
             reasons[u] = (listOf(I18n.f("Group {0}", ci + 1)) + c.why).take(4).joinToString(" · ")
             PlaylistLog.line("  %.3f  g%d  %s / %s [%s %s]  %s".format(c.s, ci + 1, c.t.displayTitle, c.t.displayArtist, areaOf[u], voiceOfT[u]!!.ifEmpty { "?" }, c.why.joinToString(", ")))

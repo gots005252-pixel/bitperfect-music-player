@@ -70,6 +70,7 @@ object Recommend {
         for ((u, c) in counts) if (u in byUri) w[u] = (w[u] ?: 0.0) + 0.3 * ln(1.0 + c)
         for ((u, sk) in skips) w[u]?.let { w[u] = it / (1 + 0.5 * sk.first) }
         if (w.isEmpty()) return SmartLists.Result(emptyList(), tr("Play some songs first. Recommendations follow the songs you listen to (30 seconds or more)."))
+        progress.value = tr("Collecting what you play…")
         PlaylistLog.line("seeds: ${w.size} songs (recent plays ${plays.size}, counted ${counts.size}, skipped ${skips.size})")
 
         // 2. ライブラリ全体の割合（比べる基準）
@@ -82,7 +83,7 @@ object Recommend {
 
         // 3. よく聴いた 60 曲をすべて解析してから、グループ分け
         val top = w.entries.sortedByDescending { it.value }.take(SEEDS)
-        val prof = analyse(ctx, top.mapNotNull { byUri[it.key] }, 50_000)
+        val prof = analyse(ctx, top.mapNotNull { byUri[it.key] }, 20_000, "songs you play")
         val seeds = top.map { (u, x) -> val t = byUri[u]!!; Seed(t, x, areaOf[u]!!, voiceOfT[u]!!, ln(t.durationMs / 1000.0), prof[u]) }
         val g = tasteOf(seeds, 1.0, null)
         val totW = seeds.sumOf { it.w }
@@ -108,7 +109,7 @@ object Recommend {
         val metaTop = clusters.map { c -> cands.map { t -> val u = t.uri.toString()
             val (s, why) = metaScore(t, c, baseArea, baseVoice, areaOf[u]!!, voiceOfT[u]!!, counts[u] ?: 0)
             Cand(t, s - skipPenalty(t), why) }.sortedByDescending { it.s } }
-        val cprof = analyse(ctx, metaTop.flatMap { l -> l.take(PER_CLUSTER_AUDIO).map { it.t } }, 45_000)
+        val cprof = analyse(ctx, metaTop.flatMap { l -> l.take(PER_CLUSTER_AUDIO).map { it.t } }, 15_000, "candidates")
         PlaylistLog.line("audio: ${cprof.size} candidates analysed")
 
         // 5. グループごとに調・テンポを足して並べ直す（解析していない曲は中くらいの点）
@@ -117,8 +118,9 @@ object Recommend {
                 val p = cprof[m.t.uri.toString()] ?: prof[m.t.uri.toString()]
                 var s = m.s; val why = m.why.toMutableList()
                 if (c.minor != null) {
-                    val fit = if (p == null) 0.5 else if (p.minor) c.minor else 1 - c.minor
-                    s += 0.12 * fit; if (p != null && fit >= 0.65) why += if (p.minor) tr("minor key") else tr("major key")
+                    val mo = minorOf(p)
+                    val fit = if (mo == null) 0.5 else if (mo) c.minor else 1 - c.minor
+                    s += 0.12 * fit; if (mo != null && fit >= 0.65) why += if (mo) tr("minor key") else tr("major key")
                 }
                 if (c.bpmMean != null) {
                     val fit = if (p == null || p.bpm <= 0) 0.5 else { val z = (p.bpm - c.bpmMean) / c.bpmSd; exp(-0.5 * z * z) }
@@ -153,6 +155,7 @@ object Recommend {
         }
         if (out.size < SIZE) lists.withIndex().flatMap { (ci, l) -> l.map { ci to it } }.sortedByDescending { it.second.s }.forEach { (ci, c) -> if (out.size < SIZE) pick(ci, c, false) }
 
+        progress.value = ""
         val vOut = out.mapNotNull { voiceOfT[it.uri.toString()]?.takeIf { v -> v.isNotEmpty() } }.groupingBy { it }.eachCount()
         PlaylistLog.line("picked voice: " + vOut.entries.joinToString { "${it.key} ${it.value}" })
         val note = I18n.f("Your listening falls into {0} groups; songs are picked from each", clusters.size) + "\n" +
@@ -171,7 +174,7 @@ object Recommend {
         // 列：長さ・年・短調・テンポ・地域 3・声 4
         val raw = seeds.map { s -> doubleArrayOf(
             s.ld, if (s.t.year > 0) s.t.year.toDouble() else nan,
-            s.prof?.let { if (it.minor) 1.0 else 0.0 } ?: nan, s.prof?.bpm?.takeIf { it > 0 }?.toDouble() ?: nan,
+            minorOf(s.prof)?.let { if (it) 1.0 else 0.0 } ?: nan, s.prof?.bpm?.takeIf { it > 0 }?.toDouble() ?: nan,
             if (s.area == "JP") 1.0 else 0.0, if (s.area == "ASIA") 1.0 else 0.0, if (s.area == "WEST") 1.0 else 0.0,
             if (s.voice.isEmpty()) nan else if (s.voice == "M") 1.0 else 0.0, if (s.voice.isEmpty()) nan else if (s.voice == "F") 1.0 else 0.0,
             if (s.voice.isEmpty()) nan else if (s.voice == "X") 1.0 else 0.0, if (s.voice.isEmpty()) nan else if (s.voice == "I") 1.0 else 0.0,
@@ -227,8 +230,9 @@ object Recommend {
         }
         val yMean = if (yw > 0) ym / yw else 0.0
         val ySd = if (yw > 0) sqrt(seeds.filter { it.t.year > 0 }.sumOf { it.w * (it.t.year - yMean) * (it.t.year - yMean) } / yw).coerceAtLeast(4.0) else 10.0
-        val an = seeds.filter { it.prof != null }; val aw = an.sumOf { it.w }
-        val minor = if (aw > 0) an.sumOf { if (it.prof!!.minor) it.w else 0.0 } / aw else g?.minor
+        val an = seeds.filter { it.prof != null }
+        val mk = seeds.filter { minorOf(it.prof) != null }; val mw = mk.sumOf { it.w }
+        val minor = if (mw > tot * 0.2) mk.sumOf { if (minorOf(it.prof) == true) it.w else 0.0 } / mw else g?.minor
         val bp = an.mapNotNull { s -> s.prof?.takeIf { it.bpm > 0 }?.let { s.w to it.bpm.toDouble() } }; val bw = bp.sumOf { it.first }
         val bMean = if (bw > 0) bp.sumOf { it.first * it.second } / bw else g?.bpmMean
         val bSd = if (bw > 0 && bp.size >= 2) sqrt(bp.sumOf { it.first * (it.second - bMean!!) * (it.second - bMean) } / bw).coerceAtLeast(10.0) else (g?.bpmSd ?: 20.0)
@@ -273,17 +277,33 @@ object Recommend {
         return (h ushr 8) / (1 shl 24).toDouble()
     }
 
-    /** 調・テンポを並行で解析（budgetMs で打ち切り）。 */
-    private fun analyse(ctx: Context, ts: List<Track>, budgetMs: Long): Map<String, MusicProfile.Profile> {
+    /** 作成中の進み具合（画面に出す）。 */
+    val progress = kotlinx.coroutines.flow.MutableStateFlow("")
+
+    /**
+     * 調・テンポを並行で解析（budgetMs で打ち切り。打ち切った曲は「分からない」扱い）。
+     * 解析済み（メモリ上）の曲は待たずに使う。時計は端末が眠っている間も進むので、裏で止められても長く待たない。
+     */
+    private fun analyse(ctx: Context, ts: List<Track>, budgetMs: Long, label: String): Map<String, MusicProfile.Profile> {
+        val out = HashMap<String, MusicProfile.Profile>()
+        val todo = ArrayList<Track>()
+        for (t in ts.distinctBy { it.uri }) { val c = MusicProfile.cached(t); if (c != null) out[t.uri.toString()] = c else todo += t }
+        val total = out.size + todo.size
+        progress.value = I18n.f("Analysing key and tempo ({0}) {1}/{2}", tr(label), out.size, total)
+        if (todo.isEmpty()) return out
         val pool = Executors.newFixedThreadPool(4)
-        val fs = ts.distinctBy { it.uri }.map { t -> t to pool.submit<MusicProfile.Profile?> { runCatching { MusicProfile.of(ctx, t) }.getOrNull() } }
+        val done = java.util.concurrent.atomic.AtomicInteger(out.size)
+        val fs = todo.map { t -> t to pool.submit<MusicProfile.Profile?> {
+            runCatching { MusicProfile.of(ctx, t) }.getOrNull().also { progress.value = I18n.f("Analysing key and tempo ({0}) {1}/{2}", tr(label), done.incrementAndGet(), total) } } }
         pool.shutdown()
         val deadline = System.currentTimeMillis() + budgetMs
-        val out = HashMap<String, MusicProfile.Profile>()
         for ((t, f) in fs) runCatching { f.get(max(1L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS) }.getOrNull()?.let { out[t.uri.toString()] = it }
-        pool.shutdownNow()
+        pool.shutdownNow() // まだ始まっていない曲は取りやめ
         return out
     }
+
+    /** 短調か（長調・短調の区別があいまいな曲・自信の低い曲は null＝分からない）。 */
+    private fun minorOf(p: MusicProfile.Profile?): Boolean? = p?.takeIf { it.relative == null && it.keyConfidence >= 0.3 }?.minor
 
     private fun pct(x: Double) = "${(x * 100).toInt()}%"
     private fun fmtSec(s: Double): String { val n = s.toInt(); return "%d:%02d".format(n / 60, abs(n % 60)) }

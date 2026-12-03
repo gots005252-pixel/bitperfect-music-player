@@ -148,7 +148,7 @@ object SmartLists {
             val l = all.filter { (c[it.uri.toString()] ?: 0) > 0 }.sortedByDescending { c[it.uri.toString()] }.take(100)
             Result(l, if (l.isEmpty()) tr("Songs you play for 30 seconds or more are counted.") else tr("Counted when you play a song for 30 seconds or more."), c)
         }
-        "recommend" -> Recommend.build(ctx, all)
+        "recommend" -> try { Recommend.build(ctx, all) } finally { Recommend.progress.value = "" }
         "shuffle" -> Result(all.shuffled(), I18n.f("{0} in random order", countLabel(all.size, "song")))
         "anime", "drama", "film", "cm" -> {
             val (found0, fromWiki) = ThemeSongs.find(ctx, kind, all)

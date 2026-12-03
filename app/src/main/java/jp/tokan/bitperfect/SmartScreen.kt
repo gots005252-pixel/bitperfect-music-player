@@ -87,6 +87,12 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
         DetailTop(nav, menu)
         Text(SmartLists.title(kind), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (updating && res != null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
+        // おすすめは作るのに時間がかかるので、何をしているかを出す（前の一覧を出したまま作り直している）
+        if (kind == "recommend" && (updating || res == null)) {
+            val prog by Recommend.progress.collectAsState()
+            androidx.compose.material3.Text(listOfNotNull(tr("Updating. The list below is the previous one.").takeIf { res != null }, prog.takeIf { it.isNotEmpty() }).joinToString("\n"), Modifier.padding(horizontal = 20.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
         val r = res
         if (r == null) { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return@Column }
         if (r.note.isNotEmpty()) androidx.compose.material3.Text(r.note, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall,

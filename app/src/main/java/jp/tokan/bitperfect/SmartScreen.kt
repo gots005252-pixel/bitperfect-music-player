@@ -96,7 +96,7 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
         val r = res
         if (r == null) { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return@Column }
         if (r.note.isNotEmpty()) androidx.compose.material3.Text(r.note, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 6, overflow = TextOverflow.Ellipsis)
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 12, overflow = TextOverflow.Ellipsis)
         // 検索の記録（なぜこの曲が選ばれた／選ばれなかったか）をすぐ開けるように
         androidx.compose.material3.TextButton(onClick = { showLog = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
             Text(if (r.tracks.isEmpty()) "Why nothing was found (search log)" else "Search log")

@@ -21,12 +21,12 @@ import kotlin.math.sqrt
  * 調・テンポの解析結果はメモリ上だけ。最近 2 日に聴いた曲・最近 7 日に飛ばした曲は外す。
  */
 object Recommend {
-    private const val SEEDS = 60             // グループ分けに使う「よく聴いた曲」の数（すべて調・テンポを解析）
-    private const val PER_CLUSTER_AUDIO = 30 // グループごとに調・テンポを解析する候補の数
-    private const val SIZE = 100
-    private const val ARTIST_MAX = 5         // 同じアーティストは全体で 5 曲まで
+    private const val SEEDS = 150            // グループ分けに使う「よく聴いた曲」の数（すべて調・テンポを解析）
+    private const val PER_CLUSTER_AUDIO = 10 // グループごとに調・テンポを解析する候補の数
+    private const val SIZE = 200
+    private const val ARTIST_MAX = 6         // 同じアーティストは全体で 6 曲まで
     private const val ARTIST_GROUP_MAX = 3   // 同じグループ内では 3 曲まで
-    private const val MAX_K = 5
+    private const val MAX_K = 15
     private const val DAY = 86_400_000L
 
     private class Seed(val t: Track, val w: Double, val area: String, val voice: String, val lang: String, val ld: Double, val prof: MusicProfile.Profile?, val slot: DoubleArray)
@@ -124,7 +124,7 @@ object Recommend {
 
         // 3. よく聴いた 60 曲をすべて解析してから、グループ分け
         val top = w.entries.sortedByDescending { it.value }.take(SEEDS)
-        val prof = analyse(ctx, top.mapNotNull { byUri[it.key] }, 20_000, "songs you play")
+        val prof = analyse(ctx, top.mapNotNull { byUri[it.key] }, 30_000, "songs you play")
         val seeds = top.map { (u, x) -> val t = byUri[u]!!; Seed(t, x, areaOf[u]!!, voiceOfT[u]!!, langOfT[u]!!, ln(t.durationMs / 1000.0), prof[u], slotPlays[u] ?: DoubleArray(4)) }
         val g = tasteOf(seeds, 1.0, null)
         val totW = seeds.sumOf { it.w }
@@ -164,7 +164,7 @@ object Recommend {
             val s = s0 + 0.08 * lf
             if (lf > 0.8 && langOfT[u] != (if (areaOf[u] == "JP") "ja" else "en")) why += langName(langOfT[u]!!) // 地域から思うのと違う言語のときだけ理由に出す
             Cand(t, s - skipPenalty(t), why) }.sortedByDescending { it.s } }
-        val cprof = analyse(ctx, metaTop.flatMap { l -> l.take(PER_CLUSTER_AUDIO).map { it.t } }, 15_000, "candidates")
+        val cprof = analyse(ctx, metaTop.flatMap { l -> l.take(PER_CLUSTER_AUDIO).map { it.t } }, 25_000, "candidates")
         PlaylistLog.line("audio: ${cprof.size} candidates analysed")
 
         // 5. グループごとに調・テンポを足して並べ直す（解析していない曲は中くらいの点）
@@ -189,10 +189,10 @@ object Recommend {
                     if (p != null && fl > 0.7 && fb > 0.7 && c.energy != null) why += c.energy!!
                 }
                 Cand(m.t, s, why)
-            }.sortedByDescending { it.s }.take(150)
+            }.sortedByDescending { it.s }.take(120)
         }
 
-        // 6. 聴いた量に応じた数（最低 2 曲）を、グループを順にまわって選ぶ。同じアーティストは全体で 5 曲・グループ内で 3 曲まで
+        // 6. 聴いた量に応じた数（最低 3 曲）を、グループを順にまわって選ぶ。同じアーティストは全体で 5 曲・グループ内で 3 曲まで
         val quota = quotas(clusters.mapIndexed { i, c -> c.share * slotBoost[i] })
         PlaylistLog.line("quota: " + quota.joinToString())
         val out = ArrayList<Track>(); val reasons = HashMap<String, String>(); val chosen = HashSet<String>()
@@ -218,10 +218,13 @@ object Recommend {
         if (out.size < SIZE) lists.withIndex().flatMap { (ci, l) -> l.map { ci to it } }.sortedByDescending { it.second.s }.forEach { (ci, c) -> if (out.size < SIZE) pick(ci, c, false) }
 
         progress.value = ""
+        // ランダムで聴けるよう、最後に並びを混ぜる（日替わり。グループ順の交互だと同じ傾向が近くに並ぶため）
+        out.shuffle(java.util.Random(java.util.Calendar.getInstance().let { it.get(java.util.Calendar.YEAR) * 1000L + it.get(java.util.Calendar.DAY_OF_YEAR) }))
         val vOut = out.mapNotNull { voiceOfT[it.uri.toString()]?.takeIf { v -> v.isNotEmpty() } }.groupingBy { it }.eachCount()
         PlaylistLog.line("picked voice: " + vOut.entries.joinToString { "${it.key} ${it.value}" })
         val note = I18n.f("Your listening falls into {0} groups; songs are picked from each", clusters.size) + "\n" +
-            clusters.mapIndexed { i, c -> I18n.f("Group {0}", i + 1) + " " + pct(c.share) + ": " + c.label() }.joinToString("\n") + "\n" +
+            clusters.take(4).mapIndexed { i, c -> I18n.f("Group {0}", i + 1) + " " + pct(c.share) + ": " + c.label() }.joinToString("\n") +
+            (if (clusters.size > 4) "\n" + I18n.f("…and {0} more groups (see the log)", clusters.size - 4) else "") + "\n" +
             tr("Compared with your whole library. Songs you skip (under 30 seconds) count against.") + "\n" +
             (if (useSlot) I18n.f("More of what you usually play in the {0}.", slotName(nowSlot)) + "\n" else "") +
             tr("Songs played in the last 2 days are left out. Changes daily.")
@@ -231,7 +234,7 @@ object Recommend {
     /** 聴いた曲の傾向でグループ分け（重み付き k-means）。各項目は標準化し、効き方の重みをそろえる。分からない値は平均（0）。 */
     private fun cluster(seeds: List<Seed>): List<List<Seed>> {
         val n = seeds.size
-        val k = Math.round(sqrt(n / 3.0)).toInt().coerceIn(1, MAX_K)
+        val k = Math.round(n / 10.0).toInt().coerceIn(1, MAX_K) // 聴いた曲 10 曲ごとに 1 グループが目安
         if (k == 1) return listOf(seeds)
         val nan = Double.NaN
         // 列：長さ・年・短調・テンポ・地域 3・声 4
@@ -268,15 +271,15 @@ object Recommend {
             }
         }
         val tot = seeds.sumOf { it.w }
-        val groups = cent.indices.map { c -> seeds.filterIndexed { i, _ -> asg[i] == c } }.filter { it.sumOf { s -> s.w } >= 0.06 * tot }
+        val groups = cent.indices.map { c -> seeds.filterIndexed { i, _ -> asg[i] == c } }.filter { it.sumOf { s -> s.w } >= 0.02 * tot }
         return groups.ifEmpty { listOf(seeds) }
     }
 
     /** グループの割合（少ないグループが消えないよう 0.7 乗でならす）から、各グループの曲数を決める。最低 2 曲。 */
     private fun quotas(shares: List<Double>): List<Int> {
         val q = shares.map { Math.pow(it, 0.7) }.let { l -> val s = l.sum(); l.map { it / s * SIZE } }
-        val base = q.map { max(2, it.toInt()) }.toIntArray()
-        while (base.sum() > SIZE) { val i = base.indices.filter { base[it] > 2 }.maxByOrNull { base[it] - q[it] } ?: break; base[i]-- }
+        val base = q.map { max(3, it.toInt()) }.toIntArray()
+        while (base.sum() > SIZE) { val i = base.indices.filter { base[it] > 3 }.maxByOrNull { base[it] - q[it] } ?: break; base[i]-- }
         while (base.sum() < SIZE) { val i = base.indices.maxByOrNull { q[it] - base[it] }!!; base[i]++ }
         return base.toList()
     }

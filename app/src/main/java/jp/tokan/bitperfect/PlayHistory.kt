@@ -64,6 +64,20 @@ object PlayHistory {
         (0 until r.length()).map { r.getJSONArray(it).let { a -> a.getString(0) to a.getLong(1) } }
     }.getOrDefault(emptyList())
 
+    /** 30 秒未満で次の曲へ移った（スキップ）。uri → [回数, 最後の時刻]。 */
+    fun skip(ctx: Context, uri: Uri) {
+        val p = prefs(ctx)
+        val o = runCatching { JSONObject(p.getString("skips", "{}")!!) }.getOrDefault(JSONObject())
+        val n = o.optJSONArray(uri.toString())?.optInt(0) ?: 0
+        o.put(uri.toString(), JSONArray().put(n + 1).put(System.currentTimeMillis()))
+        p.edit().putString("skips", o.toString()).apply()
+    }
+
+    fun skips(ctx: Context): Map<String, Pair<Int, Long>> = runCatching {
+        val o = JSONObject(prefs(ctx).getString("skips", "{}")!!)
+        o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { it.getInt(0) to it.getLong(1) } }
+    }.getOrDefault(emptyMap())
+
     /** これまでの再生回数の合計（おすすめを作り直す目安）。 */
     fun total(ctx: Context): Long = prefs(ctx).getLong("total", 0)
 

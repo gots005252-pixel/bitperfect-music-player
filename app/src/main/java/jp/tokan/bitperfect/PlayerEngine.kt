@@ -231,13 +231,18 @@ class PlayerEngine private constructor(private val app: Application) {
         Loudness.deleteOldStore(ctx)
         // 再生の記録：5 秒ごとに前回の再生（キュー・曲・位置）を覚え、同じ曲を 30 秒以上聴いたら再生回数を 1 増やす
         scope.launch {
-            var lastUri: Uri? = null; var heard = 0; var counted = false
+            var lastUri: Uri? = null; var heard = 0; var counted = false; var lastTrack: Track? = null
             while (true) {
                 delay(5000)
                 val st = _state.value
                 val cur = st.current ?: continue
                 if (st.playState == PlayState.PLAYING || st.playState == PlayState.PAUSED) runCatching { PlayHistory.saveLast(ctx, st.queue, st.index, st.positionMs) }
-                if (cur.uri != lastUri) { lastUri = cur.uri; heard = 0; counted = false }
+                if (cur.uri != lastUri) {
+                    // 前の曲を 30 秒未満で離れた（曲の終わりまで聴いたのではない）＝スキップ。おすすめで減点に使う
+                    lastTrack?.let { lt -> if (heard in 5..25 && !counted && !lt.podcast && !lt.live && !lt.isRemote && lt.durationMs > 45_000) runCatching { PlayHistory.skip(ctx, lt.uri) } }
+                    lastUri = cur.uri; heard = 0; counted = false
+                }
+                lastTrack = cur
                 if (st.playState == PlayState.PLAYING && !cur.podcast && !cur.live) {
                     heard += 5
                     if (!counted && heard >= 30) { counted = true; runCatching { PlayHistory.count(ctx, cur.uri) } }

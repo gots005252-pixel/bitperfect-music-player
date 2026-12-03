@@ -38,6 +38,8 @@ object TextFix {
 object ArtistRegion {
     private fun file(ctx: Context) = java.io.File(ctx.filesDir, "artist_region.json")
     private val known = HashMap<String, String>()   // 名前 → 国の Wikidata ID（"Q30,Q145" など）/ "?"（見つからない）
+    private val voices = HashMap<String, String>()  // 名前 → 声（"M" 男声 / "F" 女声 / "X" 混声 / "I" インスト、",AI" 付きは AI の判定）/ "?"（分からない）
+    private fun vfile(ctx: Context) = java.io.File(ctx.filesDir, "artist_voice.json")
     @Volatile private var loaded = false
     @Volatile private var worker: Thread? = null
     @Volatile var checked = 0; private set
@@ -52,9 +54,20 @@ object ArtistRegion {
         loaded = true
         // 古い形式（"JP" / "XX"）は調べ直す
         runCatching { val o = org.json.JSONObject(file(ctx).readText()); o.keys().forEach { k -> o.getString(k).takeIf { it == "?" || it.startsWith("Q") }?.let { known[k] = it } } }
+        runCatching { val o = org.json.JSONObject(vfile(ctx).readText()); o.keys().forEach { k -> voices[k] = o.getString(k) } }
     }
 
-    private fun save(ctx: Context) = synchronized(known) { runCatching { file(ctx).writeText(org.json.JSONObject(known as Map<*, *>).toString()) } }
+    private fun save(ctx: Context) = synchronized(known) {
+        runCatching { file(ctx).writeText(org.json.JSONObject(known as Map<*, *>).toString()) }
+        runCatching { vfile(ctx).writeText(org.json.JSONObject(voices as Map<*, *>).toString()) }
+    }
+
+    /** 声（版 170〜）："M" 男声 / "F" 女声 / "X" 混声 / "I" インスト。null＝まだ調べていない、""＝分からない。 */
+    fun voice(ctx: Context, name: String): String? {
+        load(ctx)
+        val v = synchronized(known) { voices[key(name)] } ?: return null
+        return if (v == "?") "" else v.removeSuffix(",AI")
+    }
 
     /** Wikidata の国（国籍・出身国の ID）。null＝まだ調べていない、空＝見つからない。 */
     fun countries(ctx: Context, name: String): List<String>? {
@@ -85,7 +98,7 @@ object ArtistRegion {
         val names = all.flatMap { listOfNotNull(it.artist, it.albumArtist) }.map { it.trim() }
             .filter { it.length >= 2 && !Regex("(?i)various|unknown|オムニバス|v\\.a\\.").containsMatchIn(it) }
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
-            .filter { synchronized(known) { key(it) !in known } }
+            .filter { synchronized(known) { key(it) !in known || key(it) !in voices } }
             .distinctBy { key(it) }
         pending = names.size
         if (names.isEmpty()) return
@@ -99,13 +112,15 @@ object ArtistRegion {
                 val r = try { lookupBatch(chunk) } catch (e: Exception) {
                     failures++; lastError = e.toString(); DiagLog.add("bg", "artist country check failed: $e"); null
                 } ?: continue // 通信の失敗は覚えない（次回やり直す）
-                synchronized(known) { r.forEach { (nm, v) -> known[key(nm)] = v } }
+                synchronized(known) { r.forEach { (nm, cv) -> known[key(nm)] = cv.first; voices[key(nm)] = cv.second } }
                 n += r.size; checked += r.size; pending = (pending - r.size).coerceAtLeast(0)
                 save(app); version.value++
             }
             // Wikipedia・Wikidata で見つからなかった名前は、AI に国を聞く（鍵があり、設定でオンのとき）
-            if (AiClient.available(app) && AiClient.useFor(app, "playlists")) runCatching { askAi(app, names) }
-                .onFailure { DiagLog.add("bg", "artist country by AI failed: $it") }
+            if (AiClient.available(app) && AiClient.useFor(app, "playlists")) {
+                runCatching { askAi(app, names) }.onFailure { DiagLog.add("bg", "artist country by AI failed: $it") }
+                runCatching { askAiVoice(app, names) }.onFailure { DiagLog.add("bg", "artist voice by AI failed: $it") }
+            }
             save(app); running = false; pending = 0; version.value++
             DiagLog.add("bg", "artist country check finished ($n artists, ${failures} failed requests)")
         }.apply { isDaemon = true; start() }
@@ -138,6 +153,25 @@ object ArtistRegion {
             }
         }
         if (unknown.isNotEmpty()) DiagLog.add("bg", "artist country by AI: $got of ${unknown.size} not found on Wikipedia")
+    }
+
+    /** 声が分からなかった名前を 80 人ずつ AI に聞く（メインのボーカルの性別。インストは I）。 */
+    private fun askAiVoice(ctx: Context, names: List<String>) {
+        val unknown = names.filter { synchronized(known) { voices[key(it)] } == "?" }
+        var got = 0
+        for (chunk in unknown.chunked(80)) {
+            val prompt = "For each music artist below, give the gender of the lead vocalist: \"M\" (male), \"F\" (female), " +
+                "\"X\" (male and female lead vocals), or \"I\" (instrumental, no vocals). If you are not sure who the artist is, give an empty string. " +
+                "Reply with a JSON array of codes in the same order only.\n" + org.json.JSONArray(chunk).toString()
+            val arr = AiClient.array(AiClient.text(ctx, prompt, "artist voices")) ?: break
+            synchronized(known) {
+                for (i in chunk.indices) {
+                    val c = arr.optString(i).trim().uppercase().takeIf { it in setOf("M", "F", "X", "I") } ?: continue
+                    voices[key(chunk[i])] = "$c,AI"; got++
+                }
+            }
+        }
+        if (unknown.isNotEmpty()) DiagLog.add("bg", "artist voice by AI: $got of ${unknown.size}")
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
@@ -214,8 +248,14 @@ object ArtistRegion {
         return out
     }
 
-    /** 名前 → 国（"Q30,Q145" など）／"?"（見つからない）。通信できなければ例外。 */
-    private fun lookupBatch(names: List<String>): Map<String, String> {
+    private val catVoice = listOf("女性歌手" to "F", "女性アイドル" to "F", "ガールズバンド" to "F", "女性ボーカル" to "F", "女性シンガー" to "F", "女性ラッパー" to "F",
+        "男性歌手" to "M", "男性アイドル" to "M", "男性ボーカル" to "M", "男性シンガー" to "M", "男性ラッパー" to "M",
+        "women singers" to "F", "female singers" to "F", "girl groups" to "F", "women rappers" to "F", "female-fronted" to "F",
+        "male singers" to "M", "boy bands" to "M", "male rappers" to "M")
+    private fun sex(q: String) = when (q) { "Q6581097", "Q2449503" -> "M"; "Q6581072", "Q1052281" -> "F"; else -> null }
+
+    /** 名前 → (国（"Q30,Q145" など）／"?"、声（M/F/X）／"?")。通信できなければ例外。 */
+    private fun lookupBatch(names: List<String>): Map<String, Pair<String, String>> {
         val found = HashMap<String, Found>()
         // 日本語版：そのまま → 「(歌手)」「(バンド)」など付き → 英語版：そのまま → 「(band)」「(singer)」付き
         val tries = listOf(
@@ -231,26 +271,48 @@ object ArtistRegion {
         }
         // Wikidata：国籍（P27）・出身国（P495）
         val countries = HashMap<String, List<String>>()
+        val sexOf = HashMap<String, String>(); val members = HashMap<String, List<String>>(); val singer = HashSet<String>()
+        fun ids(claims: org.json.JSONObject, p: String): List<String> { val a = claims.optJSONArray(p) ?: return emptyList()
+            return (0 until a.length()).mapNotNull { a.getJSONObject(it).optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id")?.takeIf { s -> s.isNotEmpty() } } }
         val qids = found.values.mapNotNull { it.qid }.distinct()
         for (batch in qids.chunked(50)) {
             val e = get("https://www.wikidata.org/w/api.php?format=json&formatversion=2&action=wbgetentities&props=claims&ids=" + batch.joinToString("|")).optJSONObject("entities") ?: continue
             for (id in batch) {
                 val claims = e.optJSONObject(id)?.optJSONObject("claims") ?: continue
+                // 声：本人の性別（P21）。グループはメンバー（P527）を後で調べる
+                ids(claims, "P21").firstNotNullOfOrNull { sex(it) }?.let { sexOf[id] = it }
+                members[id] = ids(claims, "P527")
                 countries[id] = listOf("P27", "P495").flatMap { p ->
                     val a = claims.optJSONArray(p) ?: return@flatMap emptyList<String>()
                     (0 until a.length()).mapNotNull { a.getJSONObject(it).optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") }
                 }.distinct()
             }
         }
-        val out = HashMap<String, String>()
+        // グループのメンバーの性別と、歌手（P106＝歌手・ボーカリスト）かどうか
+        for (batch in members.values.flatten().distinct().filter { it !in sexOf }.take(400).chunked(50)) {
+            val e = get("https://www.wikidata.org/w/api.php?format=json&formatversion=2&action=wbgetentities&props=claims&ids=" + batch.joinToString("|")).optJSONObject("entities") ?: continue
+            for (id in batch) {
+                val claims = e.optJSONObject(id)?.optJSONObject("claims") ?: continue
+                ids(claims, "P21").firstNotNullOfOrNull { sex(it) }?.let { sexOf[id] = it }
+                if (ids(claims, "P106").any { it == "Q177220" || it == "Q2643890" }) singer += id
+            }
+        }
+        fun voiceOf(f: Found): String {
+            f.qid?.let { q -> sexOf[q]?.let { return it } }
+            val ms = f.qid?.let { members[it] }.orEmpty()
+            val vs = ms.filter { it in singer }.ifEmpty { ms }.mapNotNull { sexOf[it] }
+            if (vs.isNotEmpty()) { val fs = vs.count { it == "F" }.toDouble() / vs.size; return if (fs >= 0.67) "F" else if (fs <= 0.33) "M" else "X" }
+            return f.cats.firstNotNullOfOrNull { c -> catVoice.firstOrNull { (w, _) -> c.contains(w, ignoreCase = true) }?.second } ?: "?"
+        }
+        val out = HashMap<String, Pair<String, String>>()
         for (n in names) {
             val f = found[n]
-            if (f == null) { out[n] = "?"; continue }
+            if (f == null) { out[n] = "?" to "?"; continue }
             val cs = f.qid?.let { countries[it] }.orEmpty().ifEmpty {
                 // Wikidata に国が無い：カテゴリ名（「日本のロック・バンド」「American rock singers」など）から
                 f.cats.flatMap { c -> catCountry.filter { (p, _) -> c.startsWith(p) }.map { it.second } }.distinct()
             }
-            out[n] = if (cs.isEmpty()) "?" else cs.joinToString(",")
+            out[n] = (if (cs.isEmpty()) "?" else cs.joinToString(",")) to voiceOf(f)
         }
         return out
     }

@@ -24,7 +24,7 @@ object MusicProfile {
     }
 
     private val memo = object : LinkedHashMap<String, Profile?>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Profile?>?) = size > 50
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Profile?>?) = size > 300
     }
     fun cached(t: Track): Profile? = synchronized(memo) { memo[t.uri.toString()] }
 

@@ -144,12 +144,12 @@ object Recommend {
             return true
         }
         val left = quota.toIntArray(); val pos = IntArray(clusters.size)
-        var progress = true
-        while (progress && out.size < SIZE) {
-            progress = false
+        var moved = true
+        while (moved && out.size < SIZE) {
+            moved = false
             for (ci in clusters.indices) {
                 if (left[ci] <= 0 || out.size >= SIZE) continue
-                while (pos[ci] < lists[ci].size) { if (pick(ci, lists[ci][pos[ci]++], true)) { left[ci]--; progress = true; break } }
+                while (pos[ci] < lists[ci].size) { if (pick(ci, lists[ci][pos[ci]++], true)) { left[ci]--; moved = true; break } }
                 if (pos[ci] >= lists[ci].size) left[ci] = 0
             }
         }

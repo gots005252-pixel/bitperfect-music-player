@@ -88,7 +88,7 @@ object SmartLists {
     private fun daily(kind: String) = kind in setOf("recommend", "shuffle", "season", "news", "anime", "drama", "film", "cm")
 
     private fun stamp(ctx: Context, kind: String) =
-        if (kind == "recommend") PlayHistory.total(ctx) / 5L + ArtistRegion.version.value / 20L * 100_000L // 5 回聴くごとに作り直す
+        if (kind == "recommend") PlayHistory.total(ctx) / 5L + ArtistRegion.version.value / 20L * 100_000L + Recommend.slotOf(System.currentTimeMillis()) * 1_000_000_000L // 時間帯が変わったら作り直す // 5 回聴くごとに作り直す
         else if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) ThemeSongs.dataStamp(ctx)
         else if (kind.startsWith("theme:") && ThemeLists.usesRegion(kind.removePrefix("theme:"))) ArtistRegion.version.value / 5L // 国が分かったアーティストが増えたら作り直す
         else 0L

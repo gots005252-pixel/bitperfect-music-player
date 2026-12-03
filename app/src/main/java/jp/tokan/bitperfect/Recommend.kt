@@ -27,7 +27,7 @@ object Recommend {
     private const val MAX_K = 5
     private const val DAY = 86_400_000L
 
-    private class Seed(val t: Track, val w: Double, val area: String, val voice: String, val ld: Double, val prof: MusicProfile.Profile?)
+    private class Seed(val t: Track, val w: Double, val area: String, val voice: String, val lang: String, val ld: Double, val prof: MusicProfile.Profile?, val slot: DoubleArray)
 
     private class Taste(
         val share: Double,
@@ -38,12 +38,18 @@ object Recommend {
         val yearMean: Double, val yearSd: Double, val yearKnown: Boolean,
         val minor: Double?,                              // 短調の割合
         val bpmMean: Double?, val bpmSd: Double,
+        val lang: Map<String, Double>,                   // 歌詞の言語 ja / en / ko / other → 割合
+        val loudMean: Double?, val loudSd: Double,       // 音の大きさ（dBFS）
+        val brightMean: Double?, val brightSd: Double,   // 音の明るさ（Hz）
+        val slot: DoubleArray,                           // 時間帯ごとの再生の割合（朝・昼・夜・深夜）
     ) {
+        var energy: String? = null                       // 全体より勢いがある／落ち着いている（ラベル用）
         fun label(): String = listOfNotNull(
             area.maxByOrNull { it.value }?.key?.let { areaName(it) },
             voice.maxByOrNull { it.value }?.takeIf { it.value >= 0.5 }?.key?.let { voiceName(it) },
             fmtSec(exp(durMean)),
             minor?.let { if (it >= 0.5) tr("minor key") else tr("major key") },
+            energy,
             bpmMean?.let { I18n.f("about {0} BPM", it.toInt()) },
         ).joinToString(" ")
     }
@@ -52,6 +58,32 @@ object Recommend {
 
     private fun areaName(a: String) = when (a) { "JP" -> tr("Japanese"); "ASIA" -> tr("Asian"); else -> tr("Western") }
     private fun voiceName(v: String) = when (v) { "M" -> tr("male vocals"); "F" -> tr("female vocals"); "X" -> tr("mixed vocals"); else -> tr("instrumental") }
+
+    /** 時間帯：0 朝（5〜11 時）・1 昼（11〜17 時）・2 夜（17〜23 時）・3 深夜（23〜5 時）。 */
+    fun slotOf(ms: Long): Int { val h = java.util.Calendar.getInstance().apply { timeInMillis = ms }.get(java.util.Calendar.HOUR_OF_DAY)
+        return when (h) { in 5..10 -> 0; in 11..16 -> 1; in 17..22 -> 2; else -> 3 } }
+    private fun slotName(i: Int) = tr(listOf("morning", "daytime", "evening", "late night")[i])
+
+    /**
+     * 歌詞の言語：取得済みの歌詞（メモリ上）があればその文字から、無ければ曲名（ひらがな・漢字→日本語、ハングル→韓国語）、
+     * それも無ければアーティストの地域から推す（日本→日本語、洋楽→英語）。洋楽歌手の日本語曲・邦楽の英語曲を見分けるため。
+     */
+    private fun langOf(t: Track, area: String): String {
+        fun of(s: String): String? {
+            val letters = s.filter { it.isLetter() }; if (letters.length < 2) return null
+            val ja = letters.count { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' }
+            val ko = letters.count { it in '\uAC00'..'\uD7AF' }
+            val lat = letters.count { it.code < 0x250 }
+            return when { ja >= letters.length * 0.3 -> "ja"; ko >= letters.length * 0.3 -> "ko"; lat >= letters.length * 0.7 -> null; else -> "other" }
+        }
+        LyricsStore.cached(t)?.text?.takeIf { it.length > 40 }?.let { txt ->
+            of(txt)?.let { return it }
+            return if (Regex("(?i)\\b(the|you|and|love|my|me)\\b").findAll(txt).count() >= 3) "en" else "other"
+        }
+        of(t.displayTitle)?.let { return it }
+        return when (area) { "JP" -> "ja"; "WEST" -> "en"; else -> "other" }
+    }
+    private fun langName(l: String) = when (l) { "ja" -> tr("Japanese lyrics"); "en" -> tr("English lyrics"); "ko" -> tr("Korean lyrics"); else -> tr("other languages") }
 
     private fun voiceOf(ctx: Context, t: Track): String =
         ArtistRegion.voice(ctx, t.displayArtist)?.takeIf { it.isNotEmpty() } ?: t.albumArtist?.let { ArtistRegion.voice(ctx, it) }?.takeIf { it.isNotEmpty() } ?: ""
@@ -66,7 +98,13 @@ object Recommend {
 
         // 1. 聴いた曲の重み：最近の再生（半減期 14 日）＋ 回数（対数で頭打ち）。よく飛ばす曲は軽く
         val w = HashMap<String, Double>()
-        for ((u, at) in plays) if (u in byUri) w[u] = (w[u] ?: 0.0) + exp(-(now - at) / (14.0 * DAY) * ln(2.0))
+        val nowSlot = slotOf(now)
+        val slotPlays = HashMap<String, DoubleArray>()
+        for ((u, at) in plays) if (u in byUri) {
+            val sl = slotOf(at); slotPlays.getOrPut(u) { DoubleArray(4) }[sl] += 1.0
+            // 今と同じ時間帯に聴いた再生は少し重く
+            w[u] = (w[u] ?: 0.0) + exp(-(now - at) / (14.0 * DAY) * ln(2.0)) * (if (sl == nowSlot) 1.3 else 1.0)
+        }
         for ((u, c) in counts) if (u in byUri) w[u] = (w[u] ?: 0.0) + 0.3 * ln(1.0 + c)
         for ((u, sk) in skips) w[u]?.let { w[u] = it / (1 + 0.5 * sk.first) }
         if (w.isEmpty()) return SmartLists.Result(emptyList(), tr("Play some songs first. Recommendations follow the songs you listen to (30 seconds or more)."))
@@ -74,8 +112,9 @@ object Recommend {
         PlaylistLog.line("seeds: ${w.size} songs (recent plays ${plays.size}, counted ${counts.size}, skipped ${skips.size})")
 
         // 2. ライブラリ全体の割合（比べる基準）
-        val areaOf = HashMap<String, String>(); val voiceOfT = HashMap<String, String>()
-        for (t in local) { areaOf[t.uri.toString()] = SmartLists.area(t); voiceOfT[t.uri.toString()] = voiceOf(ctx, t) }
+        val areaOf = HashMap<String, String>(); val voiceOfT = HashMap<String, String>(); val langOfT = HashMap<String, String>()
+        for (t in local) { val u = t.uri.toString(); areaOf[u] = SmartLists.area(t); voiceOfT[u] = voiceOf(ctx, t); langOfT[u] = langOf(t, areaOf[u]!!) }
+        val baseLang = local.groupingBy { langOfT[it.uri.toString()]!! }.eachCount().mapValues { it.value.toDouble() / local.size }
         val baseArea = local.groupingBy { areaOf[it.uri.toString()]!! }.eachCount().mapValues { it.value.toDouble() / local.size }
         val known = local.filter { voiceOfT[it.uri.toString()]!!.isNotEmpty() }
         val baseVoice = known.groupingBy { voiceOfT[it.uri.toString()]!! }.eachCount().mapValues { it.value.toDouble() / max(1, known.size) }
@@ -84,11 +123,21 @@ object Recommend {
         // 3. よく聴いた 60 曲をすべて解析してから、グループ分け
         val top = w.entries.sortedByDescending { it.value }.take(SEEDS)
         val prof = analyse(ctx, top.mapNotNull { byUri[it.key] }, 20_000, "songs you play")
-        val seeds = top.map { (u, x) -> val t = byUri[u]!!; Seed(t, x, areaOf[u]!!, voiceOfT[u]!!, ln(t.durationMs / 1000.0), prof[u]) }
+        val seeds = top.map { (u, x) -> val t = byUri[u]!!; Seed(t, x, areaOf[u]!!, voiceOfT[u]!!, langOfT[u]!!, ln(t.durationMs / 1000.0), prof[u], slotPlays[u] ?: DoubleArray(4)) }
         val g = tasteOf(seeds, 1.0, null)
         val totW = seeds.sumOf { it.w }
         val clusters = cluster(seeds).map { tasteOf(it, it.sumOf { s -> s.w } / totW, g) }.sortedByDescending { it.share }
-        PlaylistLog.line("listened: area ${g.area.fmt()}; voice ${g.voice.fmt()}; analysed ${prof.size}/${seeds.size}")
+        for (c in clusters) if (c.loudMean != null && g.loudMean != null) c.energy = when {
+            c.loudMean - g.loudMean > 1.5 || (c.brightMean != null && g.brightMean != null && c.brightMean - g.brightMean > g.brightSd) -> tr("energetic")
+            c.loudMean - g.loudMean < -1.5 -> tr("calm"); else -> null }
+        // 時間帯：最近の再生が 30 回以上あれば、今の時間帯によく聴くグループの曲を増やす
+        val useSlot = plays.size >= 30 && g.slot.sum() > 0
+        val slotBoost = clusters.map { c -> if (!useSlot || c.slot.sum() <= 0) 1.0 else
+            ((c.slot[nowSlot] / c.slot.sum() + 0.05) / (g.slot[nowSlot] / g.slot.sum() + 0.05)).coerceIn(0.5, 2.0) }
+        PlaylistLog.line("now: ${slotName(nowSlot)}" + (if (useSlot) "; boost " + slotBoost.joinToString { "%.2f".format(it) } else " (not enough recent plays for time of day)"))
+        PlaylistLog.line("listened: area ${g.area.fmt()}; voice ${g.voice.fmt()}; lyrics ${g.lang.fmt()}; analysed ${prof.size}/${seeds.size}" +
+            (g.loudMean?.let { "; loudness %.1f dB ±%.1f".format(it, g.loudSd) } ?: "") + (g.brightMean?.let { "; brightness %.0f Hz ±%.0f".format(it, g.brightSd) } ?: ""))
+        PlaylistLog.line("library: lyrics ${baseLang.fmt()}")
         clusters.forEachIndexed { i, c -> PlaylistLog.line("group ${i + 1} (${pct(c.share)}): ${c.label()}; voice ${c.voice.fmt()}; artists ${c.artist.entries.sortedByDescending { it.value }.take(3).joinToString { "${it.key} ${pct(it.value)}" }}") }
 
         // 4. 候補：最近 2 日に聴いた曲・7 日以内に飛ばした曲は外す
@@ -107,7 +156,11 @@ object Recommend {
         }
 
         val metaTop = clusters.map { c -> cands.map { t -> val u = t.uri.toString()
-            val (s, why) = metaScore(t, c, baseArea, baseVoice, areaOf[u]!!, voiceOfT[u]!!, counts[u] ?: 0)
+            val (s0, why0) = metaScore(t, c, baseArea, baseVoice, areaOf[u]!!, voiceOfT[u]!!, counts[u] ?: 0)
+            val why = why0.toMutableList()
+            val lf = lift(c.lang, baseLang, langOfT[u]!!) ?: 0.5
+            val s = s0 + 0.08 * lf
+            if (lf > 0.8 && langOfT[u] != (if (areaOf[u] == "JP") "ja" else "en")) why += langName(langOfT[u]!!) // 地域から思うのと違う言語のときだけ理由に出す
             Cand(t, s - skipPenalty(t), why) }.sortedByDescending { it.s } }
         val cprof = analyse(ctx, metaTop.flatMap { l -> l.take(PER_CLUSTER_AUDIO).map { it.t } }, 15_000, "candidates")
         PlaylistLog.line("audio: ${cprof.size} candidates analysed")
@@ -126,12 +179,19 @@ object Recommend {
                     val fit = if (p == null || p.bpm <= 0) 0.5 else { val z = (p.bpm - c.bpmMean) / c.bpmSd; exp(-0.5 * z * z) }
                     s += 0.12 * fit; if (p != null && fit > 0.6) why += I18n.f("about {0} BPM", p.bpm)
                 }
+                // 曲の勢い（音の大きさ・明るさ）。解析していない曲は中くらい
+                if (c.loudMean != null) {
+                    val fl = if (p == null || p.loud == 0.0) 0.5 else { val z = (p.loud - c.loudMean) / c.loudSd; exp(-0.5 * z * z) }
+                    val fb = if (p == null || p.bright <= 0 || c.brightMean == null) 0.5 else { val z = (p.bright - c.brightMean) / c.brightSd; exp(-0.5 * z * z) }
+                    s += 0.06 * fl + 0.06 * fb
+                    if (p != null && fl > 0.7 && fb > 0.7 && c.energy != null) why += c.energy!!
+                }
                 Cand(m.t, s, why)
             }.sortedByDescending { it.s }.take(60)
         }
 
         // 6. 聴いた量に応じた数（最低 2 曲）を、グループを順にまわって選ぶ。同じアーティストは全体で 3 曲・グループ内で 2 曲まで
-        val quota = quotas(clusters.map { it.share })
+        val quota = quotas(clusters.mapIndexed { i, c -> c.share * slotBoost[i] })
         PlaylistLog.line("quota: " + quota.joinToString())
         val out = ArrayList<Track>(); val reasons = HashMap<String, String>(); val chosen = HashSet<String>()
         val perA = HashMap<String, Int>(); val perCA = HashMap<String, Int>()
@@ -161,6 +221,7 @@ object Recommend {
         val note = I18n.f("Your listening falls into {0} groups; songs are picked from each", clusters.size) + "\n" +
             clusters.mapIndexed { i, c -> I18n.f("Group {0}", i + 1) + " " + pct(c.share) + ": " + c.label() }.joinToString("\n") + "\n" +
             tr("Compared with your whole library. Songs you skip (under 30 seconds) count against.") + "\n" +
+            (if (useSlot) I18n.f("More of what you usually play in the {0}.", slotName(nowSlot)) + "\n" else "") +
             tr("Songs played in the last 2 days are left out. Changes daily.")
         return SmartLists.Result(out, note, reasons = reasons)
     }
@@ -178,8 +239,11 @@ object Recommend {
             if (s.area == "JP") 1.0 else 0.0, if (s.area == "ASIA") 1.0 else 0.0, if (s.area == "WEST") 1.0 else 0.0,
             if (s.voice.isEmpty()) nan else if (s.voice == "M") 1.0 else 0.0, if (s.voice.isEmpty()) nan else if (s.voice == "F") 1.0 else 0.0,
             if (s.voice.isEmpty()) nan else if (s.voice == "X") 1.0 else 0.0, if (s.voice.isEmpty()) nan else if (s.voice == "I") 1.0 else 0.0,
+            s.prof?.loud?.takeIf { it != 0.0 } ?: nan, s.prof?.bright?.takeIf { it > 0 } ?: nan,
+            if (s.lang == "ja") 1.0 else 0.0, if (s.lang == "en") 1.0 else 0.0, if (s.lang != "ja" && s.lang != "en") 1.0 else 0.0,
         ) }
-        val colW = doubleArrayOf(1.0, 0.8, 0.8, 0.8, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
+        // 列：長さ・年・短調・テンポ・地域 3・声 4・音の大きさ・明るさ・歌詞の言語 3（地域と重なりやすいので軽め）
+        val colW = doubleArrayOf(1.0, 0.8, 0.8, 0.8, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.8, 0.7, 0.4, 0.4, 0.4)
         val dim = colW.size
         val f = Array(n) { DoubleArray(dim) }
         for (d in 0 until dim) {
@@ -236,7 +300,18 @@ object Recommend {
         val bp = an.mapNotNull { s -> s.prof?.takeIf { it.bpm > 0 }?.let { s.w to it.bpm.toDouble() } }; val bw = bp.sumOf { it.first }
         val bMean = if (bw > 0) bp.sumOf { it.first * it.second } / bw else g?.bpmMean
         val bSd = if (bw > 0 && bp.size >= 2) sqrt(bp.sumOf { it.first * (it.second - bMean!!) * (it.second - bMean) } / bw).coerceAtLeast(10.0) else (g?.bpmSd ?: 20.0)
-        return Taste(share, dm, dsd, art, area, if (vw > tot * 0.2) voice else g?.voice ?: emptyMap(), yMean, ySd, yw > tot * 0.3, minor, bMean, bSd)
+        val lang = HashMap<String, Double>(); for (s in seeds) lang.merge(s.lang, s.w / tot) { a, b -> a + b }
+        fun stat(f: (MusicProfile.Profile) -> Double?, floor: Double, gm: Double?, gs: Double?): Pair<Double?, Double> {
+            val v = seeds.mapNotNull { s -> s.prof?.let(f)?.let { s.w to it } }; val vw2 = v.sumOf { it.first }
+            if (vw2 <= 0 || v.size < 2) return gm to (gs ?: floor)
+            val m = v.sumOf { it.first * it.second } / vw2
+            return m to sqrt(v.sumOf { it.first * (it.second - m) * (it.second - m) } / vw2).coerceAtLeast(floor)
+        }
+        val (lm, ls) = stat({ p -> p.loud.takeIf { it != 0.0 } }, 1.5, g?.loudMean, g?.loudSd)
+        val (bm2, bs) = stat({ p -> p.bright.takeIf { it > 0 } }, 80.0, g?.brightMean, g?.brightSd)
+        val slot = DoubleArray(4); for (s in seeds) for (i in 0 until 4) slot[i] += s.slot[i]
+        return Taste(share, dm, dsd, art, area, if (vw > tot * 0.2) voice else g?.voice ?: emptyMap(), yMean, ySd, yw > tot * 0.3, minor, bMean, bSd,
+            lang, lm, ls, bm2, bs, slot)
     }
 
     /**

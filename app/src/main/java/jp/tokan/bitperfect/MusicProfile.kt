@@ -17,7 +17,9 @@ import kotlin.math.sqrt
  *  - テンポ：スペクトルの立ち上がり（フラックス）の自己相関が一番強い間隔（60〜180 BPM、120 付近を少し優先）
  */
 object MusicProfile {
-    data class Profile(val key: String, val minor: Boolean, val bpm: Int, val keyConfidence: Double, val relative: String? = null) {
+    /** loud＝60 秒ぶんの平均の音の大きさ（dBFS）、bright＝音の明るさ（スペクトルの重心、Hz。5 kHz までで見る）。版 172〜。 */
+    data class Profile(val key: String, val minor: Boolean, val bpm: Int, val keyConfidence: Double, val relative: String? = null,
+                       val loud: Double = 0.0, val bright: Double = 0.0) {
         fun describe(): String = "key " + key + (if (minor) " minor" else " major") + (relative?.let { " or its relative $it (same notes; judge the mood from the lyrics)" } ?: "") +
             (if (keyConfidence < 0.5) " (uncertain)" else "") +
             ", about $bpm BPM (" + (if (bpm < 85) "slow" else if (bpm < 125) "medium" else "fast") + ")"
@@ -88,6 +90,7 @@ object MusicProfile {
         val N = 4096; val hop = 1024
         val win = DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / N) }
         val chroma = DoubleArray(12)
+        var cSum = 0.0; var cMag = 0.0
         val flux = ArrayList<Double>()
         var prev = DoubleArray(N / 2)
         val re = DoubleArray(N); val im = DoubleArray(N)
@@ -101,6 +104,7 @@ object MusicProfile {
                 val hz = k * rate / N
                 val lm = ln(1 + 100 * mag[k])
                 fl += max(0.0, lm - ln(1 + 100 * prev[k]))
+                cSum += hz * mag[k]; cMag += mag[k]
                 if (hz in 55.0..2000.0) {
                     val pc = ((Math.round(12 * ln(hz / 261.6256) / ln(2.0)).toInt() % 12) + 12) % 12
                     chroma[pc] += lm
@@ -156,6 +160,8 @@ object MusicProfile {
             val den = a0 - 2 * a1 + a2; if (den < 0) lagF = bestLag + 0.5 * (a0 - a2) / den
         }
         val bpm = if (bestLag > 0) Math.round(60 * fr / lagF).toInt() else 0
-        Profile(names[bk], bm, bpm, ((best - second) * 10).coerceIn(0.0, 1.0), relative)
+        var sq = 0.0; for (i in 0 until n) sq += mono[i] * mono[i]
+        val loud = 10 * kotlin.math.log10(sq / n + 1e-12)
+        Profile(names[bk], bm, bpm, ((best - second) * 10).coerceIn(0.0, 1.0), relative, loud, if (cMag > 0) cSum / cMag else 0.0)
     }
 }

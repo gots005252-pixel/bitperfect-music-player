@@ -20,6 +20,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- DLNA（同じ Wi-Fi 内のメディアサーバー）からの再生 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 歌詞を歌声に合わせる「聞き取り」だけで使う。Android の音声認識はマイクの許可を求めるが、マイクは使わず曲から抜き出した歌声を渡す。

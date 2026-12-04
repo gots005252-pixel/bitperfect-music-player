@@ -934,10 +934,11 @@ class PlayerEngine private constructor(private val app: Application) {
             Unit
         }
         scope.launch(Dispatchers.IO) {
-            prefs.getString("castLocation", null)?.let { loc -> runCatching { Renderers.describe(loc) }.getOrNull()?.let(add) }
+            Lan.findHomeNetwork(ctx)
+            prefs.getString("castLocation", null)?.let { loc -> runCatching { Renderers.describe(loc) }.onFailure { DiagLog.add("cast", "last player not reachable ($loc): $it") }.getOrNull()?.let(add) }
         }
         scope.launch {
-            withContext(Dispatchers.IO) { runCatching { Renderers.discover(onFound = add) } }
+            withContext(Dispatchers.IO) { runCatching { Renderers.discover(ctx, onFound = add) } }
             _state.update { it.copy(castSearching = false, castSearched = true) }
         }
     }

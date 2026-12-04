@@ -39,34 +39,59 @@ object Renderers {
     /**
      * SSDP で MediaRenderer を探す。応答が来たものから並行して機器情報を読み、見つかった順に onFound で知らせる。
      */
-    fun discover(timeoutMs: Int = 2500, onFound: (DlnaRenderer) -> Unit = {}): List<DlnaRenderer> {
+    fun discover(ctx: android.content.Context, timeoutMs: Int = 3500, onFound: (DlnaRenderer) -> Unit = {}): List<DlnaRenderer> {
         val locations = LinkedHashSet<String>()
         val found = java.util.Collections.synchronizedList(ArrayList<DlnaRenderer>())
         val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
-        DatagramSocket().use { sock ->
-            sock.soTimeout = 400
-            val group = InetAddress.getByName("239.255.255.250")
-            for (st in listOf("urn:schemas-upnp-org:device:MediaRenderer:1", AVT)) {
-                val msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: $st\r\n\r\n").toByteArray()
-                repeat(2) { sock.send(DatagramPacket(msg, msg.size, group, 1900)) }
-            }
-            val buf = ByteArray(2048)
-            val end = System.currentTimeMillis() + timeoutMs
-            while (System.currentTimeMillis() < end) {
-                val pkt = DatagramPacket(buf, buf.size)
-                try { sock.receive(pkt) } catch (_: SocketTimeoutException) { continue }
-                val loc = String(pkt.data, 0, pkt.length).lineSequence()
-                    .firstOrNull { it.startsWith("LOCATION:", true) }
-                    ?.substringAfter(':')?.trim() ?: continue
-                if (locations.add(loc)) pool.execute {
-                    runCatching { describe(loc) }.getOrNull()?.let { r ->
-                        synchronized(found) { if (found.none { it.avTransport == r.avTransport }) { found += r; onFound(r) } }
+        val net = Lan.findHomeNetwork(ctx)
+        val wifi = ctx.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+        // 機種によっては、これが無いと Wi-Fi の同報（マルチキャスト）を受け取らない
+        val lock = runCatching { wifi?.createMulticastLock("tuneingam-ssdp")?.apply { setReferenceCounted(false); acquire() } }.getOrNull()
+        DiagLog.add("cast", "search: wifi=${net != null}, multicastLock=${lock != null}")
+        var replies = 0
+        try {
+            java.net.MulticastSocket(null as java.net.SocketAddress?).use { sock ->
+                sock.reuseAddress = true
+                sock.bind(java.net.InetSocketAddress(0))
+                // Wi-Fi に結びつける（VPN・モバイルデータが既定の通信路でも家の機器に届くように）
+                net?.let { n -> runCatching { n.bindSocket(sock) }.onFailure { DiagLog.add("cast", "bind to wifi failed: $it") } }
+                sock.timeToLive = 4
+                sock.soTimeout = 300
+                val group = InetAddress.getByName("239.255.255.250")
+                // MediaRenderer で答えない機種もあるので、AVTransport と rootdevice でも聞く（機器説明に AVTransport があるものだけ残す）
+                val msgs = listOf("urn:schemas-upnp-org:device:MediaRenderer:1", AVT, "upnp:rootdevice").map { st ->
+                    ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: $st\r\n\r\n").toByteArray() }
+                fun sendAll() = msgs.forEach { m -> runCatching { sock.send(DatagramPacket(m, m.size, group, 1900)) }.onFailure { DiagLog.add("cast", "send failed: $it") } }
+                sendAll()
+                val buf = ByteArray(4096)
+                val start = System.currentTimeMillis(); var resent = false
+                while (System.currentTimeMillis() < start + timeoutMs) {
+                    if (!resent && System.currentTimeMillis() > start + 1000) { sendAll(); resent = true } // UDP は落ちることがあるので 1 秒後にもう一度
+                    val pkt = DatagramPacket(buf, buf.size)
+                    try { sock.receive(pkt) } catch (_: SocketTimeoutException) { continue }
+                    replies++
+                    val loc = String(pkt.data, 0, pkt.length).lineSequence()
+                        .firstOrNull { it.startsWith("LOCATION:", true) }
+                        ?.substringAfter(':')?.trim() ?: continue
+                    if (locations.add(loc)) pool.execute {
+                        runCatching { describe(loc) }
+                            .onFailure { DiagLog.add("cast", "describe failed ($loc): $it") }
+                            .getOrNull().let { r ->
+                                if (r == null) { DiagLog.add("cast", "not a player (no AVTransport): $loc"); return@execute }
+                                synchronized(found) { if (found.none { it.avTransport == r.avTransport }) { found += r; onFound(r) } }
+                                DiagLog.add("cast", "found: ${r.name} (${r.model}) $loc")
+                            }
                     }
                 }
             }
+        } catch (e: Exception) {
+            DiagLog.add("cast", "search failed: $e")
+        } finally {
+            runCatching { lock?.release() }
         }
         pool.shutdown()
-        pool.awaitTermination(4, java.util.concurrent.TimeUnit.SECONDS)
+        pool.awaitTermination(6, java.util.concurrent.TimeUnit.SECONDS)
+        DiagLog.add("cast", "search done: $replies replies, ${locations.size} devices, ${found.size} players")
         return found.toList()
     }
 
@@ -233,7 +258,7 @@ object Renderers {
         Lan.require(control)
         val body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
             "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:$action xmlns:u=\"$service\">$args</u:$action></s:Body></s:Envelope>"
-        val c = (URL(control).openConnection() as HttpURLConnection).apply {
+        val c = (Lan.open(URL(control)) as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true; connectTimeout = 4000; readTimeout = 8000
             setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
             setRequestProperty("SOAPACTION", "\"$service#$action\"")
@@ -252,7 +277,7 @@ object Renderers {
 
     private fun get(url: String): String {
         Lan.require(url)
-        val c = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 4000; readTimeout = 8000 }
+        val c = (Lan.open(URL(url)) as HttpURLConnection).apply { connectTimeout = 4000; readTimeout = 8000 }
         try { return c.inputStream.use { String(it.readBytes()) } } finally { c.disconnect() }
     }
 

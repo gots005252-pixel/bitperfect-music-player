@@ -41,4 +41,23 @@ object Lan {
         val addrs = InetAddress.getAllByName(host)
         if (addrs.isEmpty() || !addrs.all(::isLocal)) throw IOException("Unencrypted connections are only allowed on the home network (blocked: $host)")
     }
+
+    /**
+     * Wi-Fi（または有線 LAN）の Network。VPN やモバイルデータが既定の通信路のときも、家の機器への通信をこちらに通すために使う。
+     * Wi-Fi が「インターネットに接続されていません」だと Android はモバイルデータを既定にするので、これが無いと探索が届かない。
+     */
+    @Volatile var homeNetwork: android.net.Network? = null
+
+    fun findHomeNetwork(ctx: android.content.Context): android.net.Network? {
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java) ?: return null
+        @Suppress("DEPRECATION")
+        val n = cm.allNetworks.firstOrNull { n -> cm.getNetworkCapabilities(n)?.let {
+            (it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+                !it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) } == true }
+        homeNetwork = n
+        return n
+    }
+
+    /** 家の機器への HTTP 接続（Wi-Fi が分かっていればそちらを通す）。 */
+    fun open(url: java.net.URL): java.net.URLConnection = homeNetwork?.let { n -> runCatching { n.openConnection(url) }.getOrNull() } ?: url.openConnection()
 }

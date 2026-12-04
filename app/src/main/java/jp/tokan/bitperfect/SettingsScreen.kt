@@ -38,7 +38,8 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
     LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
         item { ScreenTitle("Settings", showTop = false) }
 
-        // 出力先とサウンド（音の処理）は再生画面の②の面へ移した（版 146）
+        // サウンド（音の処理）は再生画面の②の面へ移した（版 146）。再生先（AV アンプ等）は②の面と、ここの両方から選べる（版 176 で戻した）
+        item { SettingRow(if (s.castName != null) Icons.Speaker else Icons.Phone, "Play on", s.castName ?: tr("This phone"), active = s.castName != null, onClick = { sheet = "output" }) { Chevron() } }
         item { GroupLabel("Sources") }
         item {
             SettingRow(

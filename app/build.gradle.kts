@@ -25,10 +25,11 @@ android {
         val admobUnit = System.getenv("ADMOB_OPEN_AD_UNIT")?.takeIf { it.isNotBlank() } ?: "ca-app-pub-3940256099942544/9257395921"
         manifestPlaceholders["admobAppId"] = admobApp
         buildConfigField("String", "ADMOB_OPEN_AD_UNIT", "\"$admobUnit\"")
-        // Genius の API の鍵（曲のページを探すだけ。歌詞の本文は取らない）。GitHub のリポジトリの秘密 GENIUS_ACCESS_TOKEN に入れる
+        // Genius の API の鍵（曲のページを探すだけ。歌詞の本文は取らない）。
+        // 注意: ここに入れた鍵は APK から誰でも取り出せる。公開配布する APK（CI・Releases）には入れない。
+        // 手元で個人用にビルドするときだけ環境変数 GENIUS_ACCESS_TOKEN を設定する（無ければ Genius 検索をしない）
         buildConfigField("String", "GENIUS_TOKEN", "\"${System.getenv("GENIUS_ACCESS_TOKEN")?.trim().orEmpty()}\"")
-        // 歌詞の訳（DeepL API）の鍵。GitHub のリポジトリの秘密 DEEPL_AUTH_KEY に入れる（無ければ訳を出さない）
-        buildConfigField("String", "DEEPL_KEY", "\"${System.getenv("DEEPL_AUTH_KEY")?.trim().orEmpty()}\"")
+        // 歌詞の訳（DeepL）の鍵は APK に入れない。アプリの設定画面で利用者が自分の鍵を入れる（LyricsTranslate.deeplKey）
         buildConfigField("boolean", "ADMOB_TEST", (admobApp.startsWith("ca-app-pub-3940256099942544")).toString())
     }
 

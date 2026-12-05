@@ -76,6 +76,8 @@ data class UiState(
     val castName: String? = null,        // 送り先のアンプ名（null = このスマホから出力）
     val amp: AmpState? = null,           // 送り先のアンプの音量（操作できないアンプなら null）
     val renderers: List<DlnaRenderer> = emptyList(),
+    val btOutputs: List<String> = emptyList(),   // つながっている Bluetooth の音楽用出力
+    val btChosen: String? = null,                // 画面で選んだ Bluetooth 機器（null＝自動）
     val castSearching: Boolean = false,
     val castSearched: Boolean = false,
     val askLocalNetwork: Boolean = false, // Android 17+：同じ Wi-Fi の機器と通信する許可を求める
@@ -349,7 +351,9 @@ class PlayerEngine private constructor(private val app: Application) {
             } catch (_: Exception) { emptyList() }
         } ?: emptyList()
         val name = device?.let { d -> (if (UsbAudioMonitor.isBluetooth(d)) "BT: " else "") + d.productName }
-        _state.update { it.copy(usbName = name,usbDevice = device?.let(UsbAudioMonitor::describe), dacFormats = formats) }
+        val bts = runCatching { monitor.bluetoothOutputs() }.getOrDefault(emptyList())
+        if (monitor.chosenBluetooth != null && monitor.chosenBluetooth !in bts) monitor.chosenBluetooth = null // 切れたら自動に戻す
+        _state.update { it.copy(usbName = name,usbDevice = device?.let(UsbAudioMonitor::describe), dacFormats = formats, btOutputs = bts, btChosen = monitor.chosenBluetooth) }
     }
 
     // ---------- キュー ----------
@@ -999,6 +1003,14 @@ class PlayerEngine private constructor(private val app: Application) {
             runCatching { Renderers.setMute(r, !a.mute) }.onFailure { addMessage("${r.name}: could not change mute (${it.message})", banner = true) }
             DiagLog.add("cast", "amp mute → ${!a.mute}")
         }
+    }
+
+    /** 出力先を Bluetooth 機器にする（null＝このスマホの自動選択：USB DAC > 有線 > Bluetooth）。 */
+    fun selectBluetooth(name: String?) {
+        if (_state.value.castName != null) selectRenderer(null)
+        monitor.chosenBluetooth = name
+        _state.update { it.copy(btChosen = name) }
+        monitor.refresh()
     }
 
     fun selectRenderer(r: DlnaRenderer?) {

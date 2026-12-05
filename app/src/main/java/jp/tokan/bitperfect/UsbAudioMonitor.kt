@@ -37,8 +37,20 @@ class UsbAudioMonitor(
     fun stop() = audioManager.unregisterAudioDeviceCallback(callback)
 
     /** 再生に使う出力機器。USB DAC を最優先し、次に有線ヘッドホン、なければ Bluetooth（音楽用の A2DP / LE Audio）。スマホのスピーカーは選ばない。 */
+    /** 画面で選んだ Bluetooth 機器の名前（null＝自動。USB DAC があってもこちらを使う）。 */
+    @Volatile var chosenBluetooth: String? = null
+
+    /** つながっている Bluetooth の音楽用出力（名前の重複は除く）。 */
+    fun bluetoothOutputs(): List<String> = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        .filter { isBluetooth(it) }.map { it.productName.toString() }.filter { it.isNotBlank() }.distinct()
+
+    /** 出力先を選び直して知らせる。 */
+    fun refresh() = notifyCurrent()
+
     fun currentOutput(): AudioDeviceInfo? {
         val outs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        chosenBluetooth?.let { n -> outs.filter { isBluetooth(it) && it.productName.toString() == n }
+            .let { l -> l.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } ?: l.firstOrNull() }?.let { return it } }
         val best = outs.firstOrNull { isUsb(it) } ?: outs.firstOrNull { isWired(it) } ?: outs.firstOrNull { isBluetooth(it) }
         // 使っている機器がまだあり、それより上の種類（USB > 有線 > Bluetooth）が新たに来ていなければ、そのまま使い続ける。
         // （Bluetooth の機器が 2 つ見えるとき・一覧の順番が変わったときに、別の機器と見なして止めてしまっていた）

@@ -329,9 +329,22 @@ private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp), color = c.outlineVariant.copy(alpha = 0.5f))
                 // 出力：再生先（このスマホ／アンプ）・つながっている機器（USB DAC 直結なら主色）・経路の状態（読むだけ）
+                // 再生先：このスマホ（自動）・Wi-Fi のアンプ（DLNA）・つながっている Bluetooth 機器を並べ、押すとすぐ切り替える
                 GridRow("Output") {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.Top) {
+                        Cell(Icons.Phone, "Phone", s.castName == null && s.btChosen == null,
+                            help = "Phone" to tr("Plays from this phone. Picks the output automatically: USB DAC, then wired headphones, then Bluetooth.")) { vm.selectBluetooth(null) }
+                        s.renderers.forEach { r ->
+                            Cell(Icons.Wifi, r.name, s.castName == r.name, help = r.name to (r.model.ifBlank { tr("Network player") } + "\n" + tr("Network player (DLNA). The amp receives the original file and decodes it itself."))) { vm.selectRenderer(r) }
+                        }
+                        s.btOutputs.forEach { n ->
+                            Cell(Icons.Bluetooth, n, s.castName == null && s.usbName == "BT: $n", help = n to tr("Bluetooth. Sound is compressed by the Bluetooth codec.")) { vm.selectBluetooth(n) }
+                        }
+                        Cell(Icons.More, "More", false, help = "Play on" to tr("Search again for network players, or see all outputs.")) { onOutput() }
+                    }
+                }
+                GridRow("Device") {
                     val bitPerfect = s.dacFormats.isNotEmpty()
-                    Cell(if (s.castName != null) Icons.Speaker else Icons.Phone, s.castName ?: "Phone", s.castName != null, onClick = onOutput)
                     Cell(Icons.Headphones, s.usbName ?: "Built-in", bitPerfect) {
                         info = (s.usbName ?: tr("No device connected")) to ((s.usbDevice ?: tr("Connect a USB DAC, wired headphones or a Bluetooth device.")) +
                             if (bitPerfect) "\n\n" + tr("Bit-perfect formats:") + "\n" + s.dacFormats.joinToString("\n") { "• $it" }
@@ -1035,7 +1048,7 @@ private fun DetailsSheet(s: UiState) {
 fun OutputPicker(s: UiState, vm: PlayerEngine, onPicked: () -> Unit = {}) {
     LaunchedEffect(Unit) { if (!s.castSearched && !s.castSearching) vm.discoverRenderers() }
     Column(Modifier.fillMaxWidth()) {
-        SettingRow(Icons.Phone, "This phone", s.usbName ?: "Speaker", active = s.castName == null, onClick = { vm.selectRenderer(null); onPicked() }) {
+        SettingRow(Icons.Phone, "This phone", s.usbName ?: "Speaker", active = s.castName == null, onClick = { vm.selectBluetooth(null); onPicked() }) {
             if (s.castName == null) Check()
         }
         s.renderers.forEach { r ->

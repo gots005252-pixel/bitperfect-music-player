@@ -89,6 +89,7 @@ object SmartLists {
 
     private fun stamp(ctx: Context, kind: String) =
         if (kind == "recommend") PlayHistory.total(ctx) / 5L + ArtistRegion.version.value / 20L * 100_000L + Recommend.slotOf(System.currentTimeMillis()) * 1_000_000_000L // 時間帯が変わったら作り直す // 5 回聴くごとに作り直す
+        else if (kind == "shuffle") ShuffleOrder.version(ctx) // 曲をかけるたびに並べ直す（もう一度開いても、かけた曲から始まらない）
         else if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) ThemeSongs.dataStamp(ctx)
         else if (kind.startsWith("theme:") && ThemeLists.usesRegion(kind.removePrefix("theme:"))) ArtistRegion.version.value / 5L // 国が分かったアーティストが増えたら作り直す
         else 0L
@@ -137,10 +138,17 @@ object SmartLists {
 
     fun build(ctx: Context, kind: String, all: List<Track>): Result =
         if (all.isEmpty()) Result(emptyList(), tr("The library is still loading. Try again in a moment."))
-        else try { prepareRegion(ctx, all); PlaylistLog.record(ctx, kind, all) { buildInner(ctx, kind, all) }.also { DiagLog.add("list", "built “${title(kind)}”: ${it.tracks.size} songs") } } catch (e: Throwable) {
+        else try { prepareRegion(ctx, all); PlaylistLog.record(ctx, kind, all) { buildInner(ctx, kind, all).let(::dedupe) }.also { DiagLog.add("list", "built “${title(kind)}”: ${it.tracks.size} songs") } } catch (e: Throwable) {
             // 失敗の理由を表示する（空の一覧だけでは原因が分からないため）
             Result(emptyList(), tr("Couldn’t make this list:") + " " + e.javaClass.simpleName + ": " + (e.message ?: ""))
         }
+
+    /** 同じ曲の別ファイル（アルバムとベスト盤など）が一覧に二度出ないようにする（先に出た方を残す）。 */
+    private fun dedupe(r: Result): Result {
+        val seen = HashSet<String>()
+        val l = r.tracks.filter { it.live || it.podcast || seen.add(ShuffleOrder.songKey(it)) }
+        return if (l.size == r.tracks.size) r else r.copy(tracks = l)
+    }
 
     private fun buildInner(ctx: Context, kind: String, all: List<Track>): Result = when (kind) {
         "ranking" -> {
@@ -149,7 +157,12 @@ object SmartLists {
             Result(l, if (l.isEmpty()) tr("Songs you play for 30 seconds or more are counted.") else tr("Counted when you play a song for 30 seconds or more."), c)
         }
         "recommend" -> try { Recommend.build(ctx, all) } finally { Recommend.progress.value = "" }
-        "shuffle" -> Result(all.shuffled(), I18n.f("{0} in random order", countLabel(all.size, "song")))
+        "shuffle" -> {
+            // 一巡するまで同じ曲をかけない：まだかけていない曲を先に、かけた曲は後ろへ（ShuffleOrder）。ラジオ・ポッドキャストは入れない
+            val pool = all.filter { !it.live && !it.podcast }
+            Result(ShuffleOrder.order(ctx, pool), I18n.f("{0} in random order", countLabel(pool.distinctBy(ShuffleOrder::songKey).size, "song")) + "\n" +
+                tr("Songs you have already played come last until every song has played once."))
+        }
         "anime", "drama", "film", "cm" -> {
             val (found0, fromWiki) = ThemeSongs.find(ctx, kind, all)
             val found = LinkedHashMap(found0)

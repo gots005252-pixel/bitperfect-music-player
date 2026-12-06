@@ -143,8 +143,10 @@ object Recommend {
         clusters.forEachIndexed { i, c -> PlaylistLog.line("group ${i + 1} (${pct(c.share)}): ${c.label()}; voice ${c.voice.fmt()}; artists ${c.artist.entries.sortedByDescending { it.value }.take(3).joinToString { "${it.key} ${pct(it.value)}" }}") }
 
         // 4. 候補：最近 2 日に聴いた曲・7 日以内に飛ばした曲は外す
-        val recentlyHeard = plays.filter { now - it.second < 2 * DAY }.map { it.first }.toSet()
-        val cands = local.filter { val u = it.uri.toString(); u !in recentlyHeard && (skips[u]?.second ?: 0L) < now - 7 * DAY }
+        // 同じ曲の別ファイル（アルバムとベスト盤など）も外す。30 秒未満でも、かけ始めた曲は「聴いた」とみなす（ShuffleOrder の記録）
+        val heardKeys = plays.filter { now - it.second < 2 * DAY }.mapNotNull { byUri[it.first]?.let(ShuffleOrder::songKey) }.toSet()
+        val cands = local.filter { val u = it.uri.toString()
+            ShuffleOrder.songKey(it) !in heardKeys && now - ShuffleOrder.lastPlayed(ctx, it) >= 2 * DAY && (skips[u]?.second ?: 0L) < now - 7 * DAY }
         if (cands.isEmpty()) return SmartLists.Result(emptyList(), tr("You have played every song recently. Try again later."))
         // よく飛ばすアーティスト（飛ばした回数 3 回以上で、聴いた回数より多い割合ほど減点）
         val aPlays = HashMap<String, Int>(); val aSkips = HashMap<String, Int>()
@@ -195,12 +197,13 @@ object Recommend {
         // 6. 聴いた量に応じた数（最低 3 曲）を、グループを順にまわって選ぶ。同じアーティストは全体で 5 曲・グループ内で 3 曲まで
         val quota = quotas(clusters.mapIndexed { i, c -> c.share * slotBoost[i] })
         PlaylistLog.line("quota: " + quota.joinToString())
-        val out = ArrayList<Track>(); val reasons = HashMap<String, String>(); val chosen = HashSet<String>()
+        val out = ArrayList<Track>(); val reasons = HashMap<String, String>(); val chosen = HashSet<String>(); val chosenSongs = HashSet<String>()
         val perA = HashMap<String, Int>(); val perCA = HashMap<String, Int>()
         fun pick(ci: Int, c: Cand, cap2: Boolean): Boolean {
-            val u = c.t.uri.toString(); val a = ArtistRegion.key(c.t.displayArtist)
-            if (u in chosen || (perA[a] ?: 0) >= ARTIST_MAX || (cap2 && (perCA["$ci/$a"] ?: 0) >= ARTIST_GROUP_MAX)) return false
-            chosen += u; perA[a] = (perA[a] ?: 0) + 1; perCA["$ci/$a"] = (perCA["$ci/$a"] ?: 0) + 1; out += c.t
+            // 同じ曲（別ファイル）は 1 つだけ。アーティストの上限は feat.・& の前の主なアーティストで数える
+            val u = c.t.uri.toString(); val a = ShuffleOrder.artistKey(c.t.displayArtist); val sk = ShuffleOrder.songKey(c.t)
+            if (u in chosen || sk in chosenSongs || (perA[a] ?: 0) >= ARTIST_MAX || (cap2 && (perCA["$ci/$a"] ?: 0) >= ARTIST_GROUP_MAX)) return false
+            chosen += u; chosenSongs += sk; perA[a] = (perA[a] ?: 0) + 1; perCA["$ci/$a"] = (perCA["$ci/$a"] ?: 0) + 1; out += c.t
             reasons[u] = (listOf(I18n.f("Group {0}", ci + 1)) + c.why).take(4).joinToString(" · ")
             PlaylistLog.line("  %.3f  g%d  %s / %s [%s %s]  %s".format(c.s, ci + 1, c.t.displayTitle, c.t.displayArtist, areaOf[u], voiceOfT[u]!!.ifEmpty { "?" }, c.why.joinToString(", ")))
             return true
@@ -220,6 +223,7 @@ object Recommend {
         progress.value = ""
         // ランダムで聴けるよう、最後に並びを混ぜる（日替わり。グループ順の交互だと同じ傾向が近くに並ぶため）
         out.shuffle(java.util.Random(java.util.Calendar.getInstance().let { it.get(java.util.Calendar.YEAR) * 1000L + it.get(java.util.Calendar.DAY_OF_YEAR) }))
+        ShuffleOrder.spread(out.toList()).let { out.clear(); out.addAll(it) } // 同じアーティストが続かないように
         val vOut = out.mapNotNull { voiceOfT[it.uri.toString()]?.takeIf { v -> v.isNotEmpty() } }.groupingBy { it }.eachCount()
         PlaylistLog.line("picked voice: " + vOut.entries.joinToString { "${it.key} ${it.value}" })
         val note = I18n.f("Your listening falls into {0} groups; songs are picked from each", clusters.size) + "\n" +

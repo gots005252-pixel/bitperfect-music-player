@@ -25,12 +25,15 @@ object PlayHistory {
     )
 
     /** 今のキュー・曲・位置を覚える（キューは前後 300 曲まで）。 */
-    fun saveLast(ctx: Context, queue: List<Track>, index: Int, positionMs: Long) {
+    fun saveLast(ctx: Context, queue: List<Track>, index: Int, positionMs: Long, shuffle: Boolean = false) {
         if (index !in queue.indices) return
         val from = maxOf(0, index - 300); val to = minOf(queue.size, index + 300)
         val arr = JSONArray().apply { queue.subList(from, to).forEach { put(it.toJson()) } }
-        prefs(ctx).edit().putString("last", JSONObject().put("q", arr).put("i", index - from).put("pos", positionMs).toString()).apply()
+        prefs(ctx).edit().putString("last", JSONObject().put("q", arr).put("i", index - from).put("pos", positionMs).put("sh", shuffle).toString()).apply()
     }
+
+    /** 前回はランダム再生だったか。 */
+    fun lastShuffle(ctx: Context): Boolean = runCatching { JSONObject(prefs(ctx).getString("last", null) ?: return false).optBoolean("sh") }.getOrDefault(false)
 
     /** 前回のキュー・曲の番号・位置。無ければ null。端末から消えた曲は除く。 */
     fun loadLast(ctx: Context): Triple<List<Track>, Int, Long>? = runCatching {

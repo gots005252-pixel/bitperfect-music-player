@@ -188,7 +188,7 @@ class PlayerEngine private constructor(private val app: Application) {
             when {
                 s.repeat == Repeat.ONE -> playIndex(s.index)
                 s.index < s.queue.lastIndex -> playIndex(s.index + 1, startFor(s.index + 1))
-                s.repeat == Repeat.ALL && s.queue.isNotEmpty() -> playIndex(0, startFor(0))
+                s.repeat == Repeat.ALL && s.queue.isNotEmpty() -> { reshuffleForRepeat(); playIndex(0, startFor(0)) }
                 else -> { stop(); _state.update { it.copy(positionMs = 0) } }
             }
     }
@@ -238,7 +238,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 delay(5000)
                 val st = _state.value
                 val cur = st.current ?: continue
-                if (st.playState == PlayState.PLAYING || st.playState == PlayState.PAUSED) runCatching { PlayHistory.saveLast(ctx, st.queue, st.index, st.positionMs) }
+                if (st.playState == PlayState.PLAYING || st.playState == PlayState.PAUSED) runCatching { PlayHistory.saveLast(ctx, st.queue, st.index, st.positionMs, st.shuffle) }
                 if (cur.uri != lastUri) {
                     // 前の曲を 30 秒未満で離れた（曲の終わりまで聴いたのではない）＝スキップ。おすすめで減点に使う
                     lastTrack?.let { lt -> if (heard in 5..25 && !counted && !lt.podcast && !lt.live && !lt.isRemote && lt.durationMs > 45_000) runCatching { PlayHistory.skip(ctx, lt.uri) } }
@@ -361,7 +361,9 @@ class PlayerEngine private constructor(private val app: Application) {
     /** 一覧（アルバム・プレイリスト等）をキューにして start 番目から再生。shuffle=true なら順番を混ぜる。 */
     fun playList(tracks: List<Track>, start: Int = 0, shuffle: Boolean = false, startMs: Long = 0) {
         if (tracks.isEmpty()) return
-        val q = if (shuffle) tracks.shuffled() else tracks
+        // ランダムは一巡するまで同じ曲をかけない並べ方（ShuffleOrder）
+        val q = if (shuffle) ShuffleOrder.order(ctx, tracks) else tracks
+        originalQueue = if (shuffle) tracks else null
         _state.update { it.copy(queue = q, index = -1, shuffle = shuffle) }
         playIndex(if (shuffle) 0 else start.coerceIn(0, tracks.lastIndex), startMs)
     }
@@ -434,7 +436,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (!s.shuffle) {
             // 今の曲を先頭に残し、残りを混ぜる（元の順番は保存して解除時に戻す）
             originalQueue = s.queue
-            val rest = s.queue.toMutableList().apply { removeAt(s.index) }.shuffled()
+            val rest = ShuffleOrder.order(ctx, s.queue.toMutableList().apply { removeAt(s.index) }).filter { it.uri != cur.uri }
             _state.update { it.copy(queue = listOf(cur) + rest, index = 0, shuffle = true) }
         } else {
             val orig = originalQueue?.takeIf { o -> s.queue.all { it in o } } ?: s.queue
@@ -539,12 +541,13 @@ class PlayerEngine private constructor(private val app: Application) {
         if (_state.value.queue.isNotEmpty() || _state.value.playState != PlayState.IDLE) return false
         val (q, i, pos) = PlayHistory.loadLast(ctx) ?: return false
         playList(q, i, false, pos)
+        if (PlayHistory.lastShuffle(ctx)) _state.update { it.copy(shuffle = true) } // ランダムの状態も戻す（並びは保存したキューのまま）
         return true
     }
 
     fun pause() {
         if (_state.value.playState != PlayState.PLAYING) return
-        _state.value.let { s -> runCatching { PlayHistory.saveLast(ctx, s.queue, s.index, s.positionMs) } }
+        _state.value.let { s -> runCatching { PlayHistory.saveLast(ctx, s.queue, s.index, s.positionMs, s.shuffle) } }
         renderer?.let { r -> scope.launch(castIo) { runCatching { Renderers.pause(r) } } } ?: player.pause()
         _state.value.let { s -> s.current?.takeIf { it.podcast }?.let { Podcasts.savePosition(it.uri.toString(), s.positionMs) } }
         _state.update { it.copy(playState = PlayState.PAUSED) }
@@ -561,7 +564,16 @@ class PlayerEngine private constructor(private val app: Application) {
     fun next() {
         val s = _state.value
         if (s.index < s.queue.lastIndex) playIndex(s.index + 1, startFor(s.index + 1))
-        else if (s.repeat == Repeat.ALL && s.queue.isNotEmpty()) playIndex(0, startFor(0))
+        else if (s.repeat == Repeat.ALL && s.queue.isNotEmpty()) { reshuffleForRepeat(); playIndex(0, startFor(0)) }
+    }
+
+    /** ランダム＋全曲リピートで一巡したら、次の巡は並べ直す（同じ順番を繰り返さない。今の曲を最初にしない）。 */
+    private fun reshuffleForRepeat() {
+        val s = _state.value
+        if (!s.shuffle || s.queue.size < 2) return
+        val cur = s.current
+        val q = ShuffleOrder.order(ctx, s.queue).let { l -> if (cur != null && l.firstOrNull()?.uri == cur.uri) l.drop(1) + l.first() else l }
+        _state.update { it.copy(queue = q, index = -1) }
     }
 
     /** 3 秒以上再生していれば曲の頭へ、そうでなければ前の曲へ。 */
@@ -614,6 +626,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 banner = null, sourceShort = null, fxInfo = null, bitExact = null, route = "Loading", routeOk = null)
         }
         if (track.live) Radio.nowTitle.value = null
+        if (!track.live && !track.podcast) scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, track) } } // 一巡するまで同じ曲をかけないための記録
         renderer?.let { r -> loadJob = scope.launch { castStart(r, track, startMs) }; return }
         loadJob = scope.launch {
             launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }

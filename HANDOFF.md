@@ -1,6 +1,6 @@
-# Tuneingam 引き継ぎメモ（版180 = build-222、2026-12-12）
+# Tuneingam 引き継ぎメモ（版181 = build-223、2026-12-12）
 
-詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜180 の差分と次の一手だけ。
+詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜181 の差分と次の一手だけ。
 
 ## 進め方（変わらず）
 - pull → versionCode +1 → main へ push → CI が APK を作りリリース `build-N` に添付 → APK をチャットに添付して渡す。
@@ -14,12 +14,14 @@
 - 版179 DLNA：castStart の最初に 300ms 待ち、取り消されたら送らない（ensureActive）。接続できないときは3回まで送り直す。取りに来たのに NO_MEDIA_PRESENT・STOPPED なら5秒で1回送り直す（castResent）。LocalServer の送り出しスレッドを THREAD_PRIORITY_AUDIO にし、送信バッファを 512KB に。Recommend の解析スレッドは BACKGROUND 優先度。engine の scope に CoroutineExceptionHandler（落ちずに DiagLog へ）。proguard で SourceFile・行番号・クラス名を残す。
 - 版180：外れて止めた機器が30秒以内に戻ったら自動で続きを流す（stoppedLost）。再生中は refreshStale でおすすめを作らない。
 
+- 版181：曲間の無音対策。終わり20秒前に次の曲を SetNextAVTransportURI で先送り（castQueueNext。元ファイルのまま送れる曲だけ。WAV・音色あり・生放送・ポッドキャスト・一曲リピート・https は対象外）。アンプの TrackURI が次の URL に変わったら送り直さず表示だけ切替（castAdopt → castWatch）。非対応のアンプは castNoNext に覚える。castStart は新しい曲を送る前に先送り分を取り消す。曲の終わりの STOPPED は先送り中なら3秒待つ。見張りは castStart から castWatch に分離。
+  - 歌詞：LyricsFetch.find は通信失敗がなければ「見つからない」も10分覚える（先読みと画面で2回探していた）。MusicProfile のログは [profile]。
+
 ## 未確認（実機待ち）
+- 版181：VSX-S510 が SetNext に対応するか（ログに「next song sent ahead」→「moved on to the next song without a gap」が出れば成功。「does not accept」なら非対応）。
 - 版178〜180 はどれも実機で試していない。特に DLNA（VSX-S510、192.168.0.13:8080）の途切れが減ったか。
 - 12/12 16:40 の main スレッドの NPE（state=LOADING、出力なし）は原因不明。版179から [crash] に実際のクラス名・行番号が出るので、再発したらそこから直す。
 
 ## 次の候補
-- アンプで曲が変わるときの1〜2秒の間：Renderers に SetNextAVTransportURI を足して先に知らせる（VSX-S510 が対応しているか、まず cast ログで確認）。
-- 同じ曲の歌詞を2回探している（Lyrics の取得を、曲ごとに実行中のものと共有する）。
-- MusicProfile の解析ログのタグが [lyrics] になっている（[profile] に）。
+- 版181 の実機結果しだい：TrackURI を返さない機器なら、位置が0近くに戻ったことで切替を判定する。
 - 以前からの残り：AV アンプの探索確認、i18n は ja だけ、debug.keystore と埋め込みキーの扱い、歌詞の時刻合わせ用キー。

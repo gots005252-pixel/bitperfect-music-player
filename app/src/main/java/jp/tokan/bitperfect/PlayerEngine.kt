@@ -271,6 +271,9 @@ class PlayerEngine private constructor(private val app: Application) {
     private class Lost(val device: AudioDeviceInfo, val index: Int, val posMs: Long)
     private var lost: Lost? = null
     private var lostJob: Job? = null
+    /** 外れて止めた機器（30 秒以内に戻れば、止めた位置から自動で続ける。版180） */
+    private class Stopped(val device: AudioDeviceInfo, val index: Int, val posMs: Long, val at: Long)
+    private var stoppedLost: Stopped? = null
     private var noisyJob: Job? = null
 
     private fun onBecomingNoisy() {
@@ -311,6 +314,12 @@ class PlayerEngine private constructor(private val app: Application) {
             usb = back
             DiagLog.add("device", "${back.productName} came back — continuing at ${l.posMs / 1000}s")
             if (isActive()) restartOn(l) else { lost = null; lostJob?.cancel() }
+        } else if (device != null && renderer == null && _state.value.playState == PlayState.IDLE &&
+            stoppedLost?.let { x -> UsbAudioMonitor.same(device, x.device) && SystemClock.elapsedRealtime() - x.at < 30_000 && _state.value.index == x.index } == true) {
+            // 外れて止めた機器が 30 秒以内に戻った（車・イヤホンの一時的な切断）：止めた位置から続ける
+            val x = stoppedLost!!; stoppedLost = null
+            DiagLog.add("device", "${device.productName} came back after ${(SystemClock.elapsedRealtime() - x.at) / 1000}s — resuming at ${x.posMs / 1000}s")
+            playIndex(x.index, x.posMs)
         } else if (previous == null && device != null && onSpeaker && isActive() && renderer == null) {
             // スピーカーで再生中にイヤホン等をつないだら、そちらへ切り替えて続きから（一時停止中なら一時停止のまま）
             reopen()
@@ -344,6 +353,7 @@ class PlayerEngine private constructor(private val app: Application) {
                     }
                     stop(clearFor = previous)
                     _state.update { it.copy(positionMs = lo.posMs) }
+                    if (!wasPaused) stoppedLost = Stopped(previous, lo.index, lo.posMs, SystemClock.elapsedRealtime())
                 }
             }
         }

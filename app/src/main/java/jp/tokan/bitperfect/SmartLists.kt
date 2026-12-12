@@ -131,7 +131,9 @@ object SmartLists {
         if (all.isEmpty()) return
         for (k in kinds + (only?.filter { it.startsWith("theme:") } ?: emptyList())) {
             if (only != null && k !in only) continue
-            if (!file(ctx, k).exists() || k == "ranking") continue // ランキングは開くたびに作るので裏では作らない
+            if (!file(ctx, k).exists() || k == "ranking") continue
+            // おすすめは曲の解析で重い：再生中は裏で作らない（音の途切れ・アンプへの送り出しの遅れを防ぐ。開いたときに作る。版180）
+            if (k == "recommend" && PlayerEngine.get(ctx.applicationContext as android.app.Application).state.value.playState.let { it == PlayState.PLAYING || it == PlayState.LOADING }) continue // ランキングは開くたびに作るので裏では作らない
             runCatching { ensure(ctx, k, all) }
         }
     }

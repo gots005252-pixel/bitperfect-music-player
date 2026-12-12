@@ -131,12 +131,17 @@ object LocalServer {
     private fun acceptLoop(ss: ServerSocket) = thread(name = "LocalServer", isDaemon = true) {
         while (!ss.isClosed) {
             val c = try { ss.accept() } catch (_: IOException) { break }
-            thread(isDaemon = true) { try { handle(c) } catch (_: Exception) {} finally { runCatching { c.close() } } }
+            // アンプへの送り出しは音の途切れに直結するので、解析などの裏の処理より優先して動かす（版179）
+            thread(isDaemon = true) {
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
+                try { handle(c) } catch (_: Exception) {} finally { runCatching { c.close() } }
+            }
         }
     }
 
     private fun handle(c: Socket) {
         c.soTimeout = 30_000
+        runCatching { c.tcpNoDelay = true; c.sendBufferSize = 512 * 1024 } // 送り出しを一時的に待たされても、送信側にためておける量を増やす
         if (!Lan.isLocal(c.inetAddress)) { log("Refused connection from ${c.inetAddress.hostAddress} (outside home network)"); return }
         val input = BufferedInputStream(c.getInputStream())
         val lines = ArrayList<String>()

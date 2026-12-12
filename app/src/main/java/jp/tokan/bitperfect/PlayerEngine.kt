@@ -102,7 +102,11 @@ class PlayerEngine private constructor(private val app: Application) {
     @Volatile private var btOut = false
 
     private val ctx: Context get() = app
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // 裏の処理で思わぬ例外が出ても、アプリを落とさず記録して止める（版179。アンプへの送信中に落ちたことがあった）
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+        runCatching { DiagLog.add("error", "background task failed: " + android.util.Log.getStackTraceString(e).take(3000)) }
+        runCatching { _state.update { it.copy(playState = if (it.playState == PlayState.LOADING) PlayState.IDLE else it.playState) } }
+    })
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val _state = MutableStateFlow(UiState(deviceInfo = deviceInfoText()))
     val state: StateFlow<UiState> = _state
@@ -132,6 +136,7 @@ class PlayerEngine private constructor(private val app: Application) {
     private var castToneOn = false                 // アンプへ送る WAV に音色をかけている
     private var castBaseMs = 0L                    // WAV で途中から送ったときの開始位置
     private var castSetAt = 0L                      // アンプに曲を指示した時刻
+    private var castResent: android.net.Uri? = null    // アンプが取りに来たのに始めなかった曲：1 回だけ送り直した（版179）
     private var castRecovered: android.net.Uri? = null // 途中で止まって再開を 1 回試した曲
     private var castNoSeek: DlnaRenderer? = null    // シークを受け付けないアンプ（途中からの再生は WAV で送る）          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
 
@@ -1041,8 +1046,10 @@ class PlayerEngine private constructor(private val app: Application) {
         }
     }
 
-    private suspend fun castStart(r: DlnaRenderer, track: Track, startMs: Long) {
-        scope.launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
+    private suspend fun castStart(r: DlnaRenderer, track: Track, startMs: Long, attempt: Int = 0) {
+        // 「次へ」を続けて押したとき、途中の曲をアンプへ次々に送らない（アンプが読み込み直しを繰り返して途切れる）。最後に選んだ曲だけ送る
+        if (attempt == 0) delay(300)
+        if (attempt == 0) scope.launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
         LocalServer.log = { m -> scope.launch { addMessage(m) } }
         val mime = withContext(castIo) {
             runCatching {
@@ -1089,7 +1096,9 @@ class PlayerEngine private constructor(private val app: Application) {
                     track.isRemote -> track.uri.toString()
                     else -> LocalServer.urlFor(ctx, track.uri, ff, track.ext)
                 }
+                kotlin.coroutines.coroutineContext.ensureActive() // 別の曲が選ばれていたら送らない
                 if (runCatching { Renderers.state(r) }.getOrNull().let { it == "PLAYING" || it == "PAUSED_PLAYBACK" }) runCatching { Renderers.stop(r) }
+                kotlin.coroutines.coroutineContext.ensureActive()
                 castSetAt = SystemClock.elapsedRealtime()
                 Renderers.setUri(r, url, track, ff)
                 // すぐ再生を指示（多くの機器はこのまま読み込みを始める）。準備中で断られたときだけ待って再指示
@@ -1100,6 +1109,14 @@ class PlayerEngine private constructor(private val app: Application) {
                 ff.mime
             }
         }.getOrElse { e ->
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // アンプがネットワーク待機から起きる途中はつながらないことがある：少し待って 3 回まで送り直す
+            val net = generateSequence(e) { it.cause }.any { it is java.net.ConnectException || it is java.net.SocketTimeoutException || it is java.net.NoRouteToHostException }
+            if (net && attempt < 3) {
+                addMessage("${r.name}: ${e.message} — retrying (${attempt + 1}/3)")
+                delay(2500L * (attempt + 1))
+                return castStart(r, track, startMs, attempt + 1)
+            }
             _state.update { it.copy(playState = PlayState.IDLE, route = "Cannot play on ${r.name}", routeOk = false) }
             addMessage("${r.name}: ${e.message}. The amp may not support this format or may be in standby.", banner = true)
             return
@@ -1156,6 +1173,13 @@ class PlayerEngine private constructor(private val app: Application) {
                     if (((waited == 6 && !fetched) || waited == 15) && !castPcm && castRetryPcm != track.uri) {
                         addMessage("${r.name} did not start with the original file (state: $ts${if (fetched) ", file was requested" else ", file never requested"}). Resending as decoded WAV.")
                         castRetryPcm = track.uri
+                        playIndex(_state.value.index, startMs)
+                        return@launch
+                    }
+                    // 取りに来たのに「メディアなし」「停止」のまま：アンプが読み込みに失敗した。1 回だけ送り直す
+                    if (waited == 5 && fetched && (ts == "NO_MEDIA_PRESENT" || ts == "STOPPED") && castResent != track.uri) {
+                        castResent = track.uri
+                        addMessage("${r.name} fetched the file but did not start (state: $ts). Sending it again.")
                         playIndex(_state.value.index, startMs)
                         return@launch
                     }

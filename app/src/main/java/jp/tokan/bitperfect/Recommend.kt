@@ -375,7 +375,8 @@ object Recommend {
         val total = out.size + todo.size
         progress.value = I18n.f("Analysing key and tempo ({0}) {1}/{2}", tr(label), out.size, total)
         if (todo.isEmpty()) return out
-        val pool = Executors.newFixedThreadPool(4)
+        // 解析は裏の処理：再生・アンプへの送り出しの邪魔をしないよう優先度を下げる（版179）
+        val pool = Executors.newFixedThreadPool(4) { r -> Thread { runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }; r.run() }.apply { isDaemon = true } }
         val done = java.util.concurrent.atomic.AtomicInteger(out.size)
         val fs = todo.map { t -> t to pool.submit<MusicProfile.Profile?> {
             runCatching { MusicProfile.of(ctx, t) }.getOrNull().also { progress.value = I18n.f("Analysing key and tempo ({0}) {1}/{2}", tr(label), done.incrementAndGet(), total) } } }

@@ -374,7 +374,7 @@ object LyricsFetch {
     private val cands = HashMap<String, List<String>>()
     fun candidates(t: Track): List<String> = synchronized(cands) { cands[t.uri.toString()].orEmpty() }
 
-    // 同じ曲を同時に探さない（今の曲と次の曲の先読みが重なったとき）。見つかった結果は 10 分だけ覚える（見つからなかったときは覚えない）
+    // 同じ曲を同時に探さない（今の曲と次の曲の先読みが重なったとき）。結果は 10 分だけ覚える（通信が失敗したときの「見つからない」は覚えない）
     private val finding = HashMap<String, Any>()
     private val found = HashMap<String, Pair<Long, String?>>()
     fun find(t: Track): String? {
@@ -382,9 +382,18 @@ object LyricsFetch {
         val lock = synchronized(finding) { finding.getOrPut(k) { Any() } }
         return synchronized(lock) {
             val hit = synchronized(found) { found[k]?.takeIf { System.currentTimeMillis() - it.first < 600_000 } }
-            hit?.second ?: findNow(t)?.also { r -> synchronized(found) { if (found.size > 40) found.clear(); found[k] = System.currentTimeMillis() to r } }
+            if (hit != null) return@synchronized hit.second
+            failed = false
+            val r = findNow(t)
+            // 見つからなかったときも、通信の失敗がなければ覚える（先読みと画面の2回目で同じ曲を探し直さない）
+            if (r != null || !failed) synchronized(found) { if (found.size > 40) found.clear(); found[k] = System.currentTimeMillis() to r }
+            else DiagLog.add("lyrics", "LRCLIB: not cached (request failed)")
+            r
         }
     }
+
+    // findNow の中で通信が失敗したか（find の曲ごとの lock の中でだけ使う。別の曲と同時に動いても、失敗側に倒れるだけ）
+    @Volatile private var failed = false
 
     private fun findNow(t: Track): String? {
         val titles = titleVariants(t); val artists = artistVariants(t)
@@ -406,7 +415,7 @@ object LyricsFetch {
         }
         fun search(q: String, needArtist: Boolean): String? {
             val arr = runCatching { get("https://lrclib.net/api/search?$q")?.let { JSONArray(it) } }
-                .onFailure { DiagLog.add("lyrics", "LRCLIB search failed: ${it.message}") }.getOrNull() ?: return null
+                .onFailure { failed = true; DiagLog.add("lyrics", "LRCLIB search failed: ${it.message}") }.getOrNull() ?: return null
             DiagLog.add("lyrics", "LRCLIB search ${java.net.URLDecoder.decode(q, "UTF-8")} → ${arr.length()} results")
             val list = (0 until arr.length()).map { arr.getJSONObject(it) }.sortedBy { abs(it.optDouble("duration", 1e9) - durS) }
             var first: String? = null
@@ -418,7 +427,7 @@ object LyricsFetch {
         if (t.durationMs > 0) for (ti in titles) for (ar in artists.take(4)) {
             val q = "track_name=${enc(ti)}&artist_name=${enc(ar)}&duration=${durS.toLong()}" + (t.album?.let { "&album_name=${enc(it)}" } ?: "")
             val o = runCatching { get("https://lrclib.net/api/get?$q")?.let { JSONObject(it) } }
-                .onFailure { DiagLog.add("lyrics", "LRCLIB get failed: ${it.message}") }.getOrNull()
+                .onFailure { failed = true; DiagLog.add("lyrics", "LRCLIB get failed: ${it.message}") }.getOrNull()
             DiagLog.add("lyrics", "LRCLIB get “$ti” / “$ar” → ${if (o == null) "none" else if (synced(o)) "timed" else "plain"}")
             // 見つかっても、同じ曲の別の登録（別の版の時刻）も集めておく
             if (o != null) consider(o, false)?.let { search("track_name=${enc(ti)}&artist_name=${enc(ar)}", false); return done(it) }

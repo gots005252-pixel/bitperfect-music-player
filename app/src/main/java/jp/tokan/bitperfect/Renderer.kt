@@ -206,10 +206,21 @@ object Renderers {
     }
 
     /** 再生位置と曲の長さ（ms）。 */
-    fun position(r: DlnaRenderer): Pair<Long, Long> {
+    fun position(r: DlnaRenderer): Pair<Long, Long> = positionInfo(r).let { it.first to it.second }
+
+    /** 再生位置・曲の長さ（ms）・いま鳴っている URL（TrackURI。返さない機器は空）。 */
+    fun positionInfo(r: DlnaRenderer): Triple<Long, Long, String> {
         val x = soap(r.avTransport, AVT, "GetPositionInfo", "<InstanceID>0</InstanceID>")
-        return parseHms(value(x, "RelTime")) to parseHms(value(x, "TrackDuration"))
+        return Triple(parseHms(value(x, "RelTime")), parseHms(value(x, "TrackDuration")), unesc(value(x, "TrackURI") ?: ""))
     }
+
+    /** 次の曲を先に知らせる（対応機器は今の曲が終わるとすぐ続ける）。url を空にすると取り消し。非対応の機器は例外。 */
+    fun setNextUri(r: DlnaRenderer, url: String, t: Track?, f: CastFormat?) {
+        val meta = if (t != null && f != null && url.isNotEmpty()) esc(didl(url, t, f)) else ""
+        soap(r.avTransport, AVT, "SetNextAVTransportURI", "<InstanceID>0</InstanceID><NextURI>${esc(url)}</NextURI><NextURIMetaData>$meta</NextURIMetaData>")
+    }
+
+    private fun unesc(s: String) = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 
     /** PLAYING / PAUSED_PLAYBACK / STOPPED / TRANSITIONING / NO_MEDIA_PRESENT。 */
     fun state(r: DlnaRenderer): String =

@@ -137,6 +137,9 @@ class PlayerEngine private constructor(private val app: Application) {
     private var castBaseMs = 0L                    // WAV で途中から送ったときの開始位置
     private var castSetAt = 0L                      // アンプに曲を指示した時刻
     private var castResent: android.net.Uri? = null    // アンプが取りに来たのに始めなかった曲：1 回だけ送り直した（版179）
+    private class CastNext(val uri: android.net.Uri, val url: String)
+    @Volatile private var castNext: CastNext? = null       // アンプへ先に知らせた次の曲（SetNextAVTransportURI、版181）
+    private val castNoNext = java.util.Collections.synchronizedSet(HashSet<String>()) // 次の曲の先送りに対応しないアンプ（avTransport）
     private var castRecovered: android.net.Uri? = null // 途中で止まって再開を 1 回試した曲
     private var castNoSeek: DlnaRenderer? = null    // シークを受け付けないアンプ（途中からの再生は WAV で送る）          // 最後まで再生し終えた曲（停止時に再生位置で上書きしない）
 
@@ -1064,17 +1067,13 @@ class PlayerEngine private constructor(private val app: Application) {
         val mime = withContext(castIo) {
             runCatching {
                 // 形式はファイルの中身で判定（Android の登録情報や拡張子は誤っていることがある）
-                val head = runCatching {
-                    if (track.isRemote) LocalServer.openRemote(track.uri.toString(), "bytes=0-63").let { c ->
-                        try { c.inputStream.use { inp -> ByteArray(64).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } } } finally { c.disconnect() }
-                    } else ctx.contentResolver.openInputStream(track.uri)?.use { inp -> ByteArray(256).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } }
-                }.getOrNull()
+                val head = castHead(track)
                 val m = head?.let(Renderers::sniffMime) ?: Renderers.mimeOf(track, if (track.isRemote) null else ctx.contentResolver.getType(track.uri))
                 // アンプが受け付ける形式の表記に合わせる（古い機器は表記違いを拒否する）
                 val sinks = runCatching { Renderers.sinkProtocols(r) }.getOrDefault(emptyList())
                 // シーク非対応のアンプで途中から始めるときは、その位置からデコードした WAV で送る
                 // 古い版のこのアプリで取り込んだ FLAC（32bit で復号できない係数を含むことがある）は、最初から WAV で送る（待ち時間なし）
-                val oldOwnFlac = head?.let { h -> val t = String(h, Charsets.ISO_8859_1); t.startsWith("fLaC") && t.contains("Tokan Player") && !t.contains(FlacEncoder.VENDOR) } == true
+                val oldOwnFlac = isOldOwnFlac(head)
                 // 音色（カセット等）を使うときは、スマホで音色をかけた WAV で送る
                 // （終わりのない生放送は長さが決まらず WAV にできないので、元のまま送る）
                 val toneOn = !_state.value.tone.isFlat && !track.live
@@ -1109,6 +1108,8 @@ class PlayerEngine private constructor(private val app: Application) {
                 kotlin.coroutines.coroutineContext.ensureActive() // 別の曲が選ばれていたら送らない
                 if (runCatching { Renderers.state(r) }.getOrNull().let { it == "PLAYING" || it == "PAUSED_PLAYBACK" }) runCatching { Renderers.stop(r) }
                 kotlin.coroutines.coroutineContext.ensureActive()
+                // 先に知らせてあった次の曲は取り消す（曲を選び直したとき、古い次の曲が続けて鳴らないように）
+                if (castNext != null) { castNext = null; runCatching { Renderers.setNextUri(r, "", null, null) } }
                 castSetAt = SystemClock.elapsedRealtime()
                 Renderers.setUri(r, url, track, ff)
                 // すぐ再生を指示（多くの機器はこのまま読み込みを始める）。準備中で断られたときだけ待って再指示
@@ -1146,9 +1147,14 @@ class PlayerEngine private constructor(private val app: Application) {
             for (i in 0 until 20) { if (runCatching { Renderers.state(r) }.getOrNull() == "PLAYING") break; delay(250) }
             runCatching { Renderers.seek(r, startMs) }
         }
+        castWatch(r, track, startMs)
+    }
+
+    /** アンプの状態を 1 秒ごとに見る：位置の表示・曲の終わり・止まったときの立て直し・次の曲の先送り。 */
+    private fun castWatch(r: DlnaRenderer, track: Track, startMs: Long, alreadyPlaying: Boolean = false) {
         positionJob?.cancel()
         positionJob = scope.launch {
-            var sawPlaying = false; var lastPos = 0L; var lastDur = 0L; var tick = 0; var waited = 0; var lastTs = ""
+            var sawPlaying = alreadyPlaying; var nextTried = false; var endWait = 0; var lastPos = 0L; var lastDur = 0L; var tick = 0; var waited = 0; var lastTs = ""
             var playedSec = 0          // アンプが「再生中」だった秒数（アンプが位置を返さない機種でも曲の終わりを判断できるように）
             var still = 0; var prevAmpPos = -1L
             // 曲の長さ：端末が知っている長さを優先（WAV で送るとアンプが長さを返さない機種がある）
@@ -1170,9 +1176,18 @@ class PlayerEngine private constructor(private val app: Application) {
                 delay(1000)
                 // アンプ側（リモコン・本体のつまみ）で音量を変えたときも画面に合わせる
                 if (++ampTick % 3 == 0) ampRefresh(r)
-                val st = withContext(castIo) { runCatching { Renderers.state(r) to Renderers.position(r) }.getOrNull() } ?: continue
+                val st = withContext(castIo) { runCatching { Renderers.state(r) to Renderers.positionInfo(r) }.getOrNull() } ?: continue
                 val (ts, pd) = st
                 if (ts != lastTs) { addMessage("${r.name}: $ts"); lastTs = ts }
+                // アンプが先に知らせた次の曲へ自分で進んだ：送り直さず、表示だけ次の曲にする
+                castNext?.let { n ->
+                    if (pd.third.isNotEmpty() && (pd.third == n.url || pd.third.endsWith(n.url.substringAfterLast('/')))) {
+                        castNext = null
+                        val i = _state.value.queue.indexOfFirst { it.uri == n.uri }
+                        if (i >= 0) castAdopt(r, i) else advanceAfterEnd()
+                        return@launch
+                    }
+                }
                 // 再生が始まらない
                 if (!sawPlaying && ts != "PLAYING") {
                     waited++
@@ -1200,6 +1215,8 @@ class PlayerEngine private constructor(private val app: Application) {
                 }
                 if (ts == "PLAYING") {
                     sawPlaying = true; playedSec++
+                    // 終わりの 20 秒前に、次の曲をアンプへ先に知らせる（曲間の 1〜2 秒の無音をなくす）
+                    if (!nextTried && dur() > 30_000 && pos() >= dur() - 20_000) { nextTried = true; castQueueNext(r, track) }
                     if (pd.first > 0) lastPos = pd.first
                     if (pd.second > 0) lastDur = pd.second
                     // 位置が進まない（音が止まった）・曲の長さを過ぎても終わらない → 立て直す
@@ -1213,7 +1230,11 @@ class PlayerEngine private constructor(private val app: Application) {
                 }
                 if (sawPlaying && (ts == "STOPPED" || ts == "NO_MEDIA_PRESENT") && _state.value.playState == PlayState.PLAYING) {
                     // アンプが止まった：曲の終わりなら次へ。途中なら 1 回だけ再開（2 回目はアンプ側で止めたとみなす）
-                    if (nearEnd()) { advanceAfterEnd(); return@launch }
+                    if (nearEnd()) {
+                        // 次の曲を知らせてあるなら、アンプが切り替える間の「停止」を数秒待つ
+                        if (castNext != null && ++endWait < 4) continue
+                        advanceAfterEnd(); return@launch
+                    }
                     if (recover("stopped")) return@launch
                     _state.update { it.copy(playState = PlayState.PAUSED) } // アンプ側で止められた
                     continue
@@ -1228,6 +1249,58 @@ class PlayerEngine private constructor(private val app: Application) {
                 if (track.podcast && ++tick % 5 == 0 && ts == "PLAYING") Podcasts.savePosition(track.uri.toString(), pos())
             }
         }
+    }
+
+    private fun castHead(track: Track): ByteArray? = runCatching {
+        if (track.isRemote) LocalServer.openRemote(track.uri.toString(), "bytes=0-63").let { c ->
+            try { c.inputStream.use { inp -> ByteArray(64).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } } } finally { c.disconnect() }
+        } else ctx.contentResolver.openInputStream(track.uri)?.use { inp -> ByteArray(256).let { b -> b.copyOf(inp.read(b).coerceAtLeast(0)) } }
+    }.getOrNull()
+
+    private fun isOldOwnFlac(head: ByteArray?) =
+        head?.let { h -> val t = String(h, Charsets.ISO_8859_1); t.startsWith("fLaC") && t.contains("Tokan Player") && !t.contains(FlacEncoder.VENDOR) } == true
+
+    /**
+     * 次の曲を SetNextAVTransportURI で先に知らせる。元のファイルのまま送れる曲だけ（WAV に変換して送る曲・音色あり・
+     * 生放送・ポッドキャスト・一曲リピート・最後の曲は、これまでどおり曲が終わってから送る）。非対応のアンプは覚えて以後試さない。
+     */
+    private fun castQueueNext(r: DlnaRenderer, track: Track) {
+        val s = _state.value
+        if (r.avTransport in castNoNext || s.repeat == Repeat.ONE || s.index >= s.queue.lastIndex || s.current?.uri != track.uri) return
+        val nt = s.queue[s.index + 1]
+        if (nt.live || nt.podcast || !s.tone.isFlat || castRetryPcm == nt.uri || castNoSeek?.avTransport == r.avTransport && startFor(s.index + 1) > 0) return
+        if (nt.isRemote && nt.uri.scheme == "https") return
+        scope.launch(castIo) {
+            runCatching {
+                val head = castHead(nt)
+                if (isOldOwnFlac(head)) return@runCatching
+                val m = head?.let(Renderers::sniffMime) ?: Renderers.mimeOf(nt, if (nt.isRemote) null else ctx.contentResolver.getType(nt.uri))
+                val f = Renderers.chooseFormat(runCatching { Renderers.sinkProtocols(r) }.getOrDefault(emptyList()), m) ?: return@runCatching
+                val url = if (nt.isRemote) nt.uri.toString() else LocalServer.urlFor(ctx, nt.uri, f, nt.ext)
+                if (_state.value.current?.uri != track.uri) return@runCatching // その間に曲が変わった
+                Renderers.setNextUri(r, url, nt, f)
+                castNext = CastNext(nt.uri, url)
+                DiagLog.add("cast", "next song sent ahead: ${nt.displayTitle}")
+            }.onFailure { e ->
+                castNoNext += r.avTransport
+                addMessage("${r.name} does not accept the next song in advance (${e.message}). Songs will change the usual way.")
+            }
+        }
+    }
+
+    /** アンプが自分で次の曲へ進んだ：表示と記録だけ次の曲にして、見張りを続ける。 */
+    private fun castAdopt(r: DlnaRenderer, i: Int) {
+        val track = _state.value.queue[i]
+        addMessage("${r.name}: moved on to the next song without a gap")
+        castPcm = false; castToneOn = false; castBaseMs = 0; castSetAt = SystemClock.elapsedRealtime(); castRecovered = null
+        _artwork.value = null
+        scope.launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
+        if (!track.live && !track.podcast) scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, track) } }
+        _state.update {
+            it.copy(index = i, playState = PlayState.PLAYING, positionMs = 0, durationMs = maxOf(0, track.durationMs), seekMark = SystemClock.elapsedRealtime(),
+                banner = null, sourceShort = track.ext.ifEmpty { it.sourceShort })
+        }
+        castWatch(r, track, 0, alreadyPlaying = true)
     }
 
     // ---------- スピーカー再生の確認 ----------

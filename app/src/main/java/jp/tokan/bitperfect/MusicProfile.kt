@@ -63,9 +63,9 @@ object MusicProfile {
         synchronized(memo) { if (memo.containsKey(t.uri.toString())) return memo[t.uri.toString()] }
         if (t.isRemote || t.live || t.podcast) return null
         val t0 = System.currentTimeMillis()
-        val p = runCatching { analyse(ctx, t) }.onFailure { DiagLog.add("lyrics", "music profile failed: ${it.message}") }.getOrNull()
+        val p = runCatching { analyse(ctx, t) }.onFailure { DiagLog.add("profile", "music profile failed: ${it.message}") }.getOrNull()
         synchronized(memo) { memo[t.uri.toString()] = p }
-        p?.let { DiagLog.add("lyrics", "music profile: ${it.describe()}, ${System.currentTimeMillis() - t0} ms") }
+        p?.let { DiagLog.add("profile", "music profile: ${it.describe()}, ${System.currentTimeMillis() - t0} ms") }
         return p
     }
 

@@ -1,4 +1,4 @@
-# Tuneingam 引き継ぎメモ（版181 = build-223、2026-12-12）
+# Tuneingam 引き継ぎメモ（版182 = build-224、2026-12-19）
 
 詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜181 の差分と次の一手だけ。
 
@@ -16,6 +16,13 @@
 
 - 版181：曲間の無音対策。終わり20秒前に次の曲を SetNextAVTransportURI で先送り（castQueueNext。元ファイルのまま送れる曲だけ。WAV・音色あり・生放送・ポッドキャスト・一曲リピート・https は対象外）。アンプの TrackURI が次の URL に変わったら送り直さず表示だけ切替（castAdopt → castWatch）。非対応のアンプは castNoNext に覚える。castStart は新しい曲を送る前に先送り分を取り消す。曲の終わりの STOPPED は先送り中なら3秒待つ。見張りは castStart から castWatch に分離。
   - 歌詞：LyricsFetch.find は通信失敗がなければ「見つからない」も10分覚える（先読みと画面で2回探していた）。MusicProfile のログは [profile]。
+
+- 版182：起動時の広告（AdMob、AdGate.kt）を削除。play-services-ads を外し、TextScan の ModuleInstall 用に play-services-base を明示。CI の ADMOB_* 変数も削除。
+  - カラオケに「ガイドボーカル」（ToneSettings.karaokeGuide、Karaoke.depth = GUIDE_DEPTH 0.6 → 歌声 約 −8 dB）。ウォークマンの効果強／効果弱に相当。prefs "toneKaraokeGuide"。
+
+## カラオケの次の段階（方針のみ、未着手）
+- キー変更（±半音、テンポそのまま）。ウォークマンのカラオケの柱。ステムがあれば伴奏だけに位相ボコーダーをかけられ、音質が良い。
+- ステム分離：HT-Demucs（MIT）の ONNX を ONNX Runtime Android で実行。充電中・待機中に WorkManager で1曲ずつ解析し、歌声ステムだけ FLAC で保存（伴奏 = 原音 − 歌声×深さ）。モデルは初回だけ別途ダウンロード。まず Pixel 9a で1曲の処理時間と電池を測る試作から。
 
 ## 未確認（実機待ち）
 - 版181：VSX-S510 が SetNext に対応するか（ログに「next song sent ahead」→「moved on to the next song without a gap」が出れば成功。「does not accept」なら非対応）。

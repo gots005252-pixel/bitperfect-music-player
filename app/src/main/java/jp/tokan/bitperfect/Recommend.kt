@@ -25,7 +25,12 @@ import kotlin.math.sqrt
  *  版 184：所持している曲の分類（地域・声・長さ）に引っ張られすぎていたのを直した。
  *   - 聴いたアーティストは 1 組 6 曲までなので、200 曲の大半は大まかな分類だけで選ばれ、ライブラリの縮図になっていた
  *   - 再生履歴とのつながりを加えた：よく聴くアーティストに「似ているアーティスト」（Deezer）、よく聴くアルバムの別の曲
- *   - 分類だけの点（長さ・地域・声・年）を下げ、つながりの点を上げた。ログに「履歴とつながる曲」の数を出す
+ *   - ログに「履歴とつながる曲」の数を出す
+ *  版 184（続き）：アーティストのつながりが強すぎて盲点の曲が出なかったので見直した。
+ *   - 調・テンポの解析は各グループの上位 10 曲だけで、結果もメモリだけだった → 結果をファイルに覚え、作り直すたびに広げる
+ *     （聴いたことのないアーティストの曲・未解析の曲も毎回解析）。裏でも少しずつ解析する（warm）
+ *   - ビートの強さ（拍の規則性と強さ）を追加。点数の配分：つながり 約 25%、時代・声・テンポ・ビート・調・勢い・知名度が残り
+ *   - 各グループの 3 分の 1 は「聴いたことのないアーティスト」の枠。つながりの点を除き、曲の中身だけで選ぶ
  * 調・テンポの解析結果はメモリ上だけ。最近 2 日に聴いた曲・最近 7 日に飛ばした曲は外す。
  */
 object Recommend {
@@ -58,6 +63,7 @@ object Recommend {
         var relFrom: Map<String, String> = emptyMap()     // 似ているアーティスト → 元のアーティスト名（理由の表示用）
         var energy: String? = null                       // 全体より勢いがある／落ち着いている（ラベル用）
         var famMean: Double? = null; var famSd = 0.15     // 知名度（0〜1）
+        var beatMean: Double? = null; var beatSd = 0.1    // ビートの強さ（0〜1、版184）
         fun label(): String = listOfNotNull(
             area.maxByOrNull { it.value }?.key?.let { areaName(it) },
             voice.maxByOrNull { it.value }?.takeIf { it.value >= 0.5 }?.key?.let { voiceName(it) },
@@ -68,7 +74,8 @@ object Recommend {
         ).joinToString(" ")
     }
 
-    private class Cand(val t: Track, val s: Double, val why: List<String>)
+    private class Cand(val t: Track, val s: Double, val why: List<String>, val link: Double = 0.0)
+    private class Meta(val link: Double, val prof: Double, val why: List<String>)
 
     private fun areaName(a: String) = when (a) { "JP" -> tr("Japanese"); "ASIA" -> tr("Asian"); else -> tr("Western") }
     private fun voiceName(v: String) = when (v) { "M" -> tr("male vocals"); "F" -> tr("female vocals"); "X" -> tr("mixed vocals"); else -> tr("instrumental") }
@@ -191,76 +198,98 @@ object Recommend {
             return 0.08 * minOf(own, 3) + 0.03 * minOf(qskips[t.uri.toString()]?.first ?: 0, 3) + 0.15 * ar
         }
 
-        val metaTop = clusters.map { c -> cands.map { t -> val u = t.uri.toString()
-            val (s0, why0) = metaScore(t, c, baseArea, baseVoice, areaOf[u]!!, voiceOfT[u]!!, counts[u] ?: 0)
-            val why = why0.toMutableList()
+        // 4b. 調・テンポ・ビートの解析（版184）：結果はファイルに覚えるので、作り直すたびに解析済みの曲が増える。
+        //     つながりの点が高い曲だけでなく、聴いたことのないアーティストの曲・まだ解析していない曲も解析する（盲点を見つけるため）
+        val metaAll = clusters.map { c -> cands.map { t -> val u = t.uri.toString()
+            val m = metaScore(t, c, baseArea, baseVoice, areaOf[u]!!, voiceOfT[u]!!, counts[u] ?: 0)
+            val why = m.why.toMutableList()
             val lf = lift(c.lang, baseLang, langOfT[u]!!) ?: 0.5
-            val s = s0 + 0.08 * lf
             if (lf > 0.8 && langOfT[u] != (if (areaOf[u] == "JP") "ja" else "en")) why += langName(langOfT[u]!!) // 地域から思うのと違う言語のときだけ理由に出す
-            Cand(t, s - skipPenalty(t), why) }.sortedByDescending { it.s } }
-        val cprof = analyse(ctx, metaTop.flatMap { l -> l.take(PER_CLUSTER_AUDIO).map { it.t } }, 25_000, "candidates")
+            Cand(t, m.link + m.prof + 0.07 * lf - skipPenalty(t), why, m.link) } }
+        fun unheard(t: Track) = (aPlays[ArtistRegion.key(t.displayArtist)] ?: 0) == 0
+        val toAnalyse = LinkedHashSet<Track>()
+        for (l in metaAll) l.sortedByDescending { it.s }.take(PER_CLUSTER_AUDIO).forEach { toAnalyse += it.t }
+        for (l in metaAll) l.filter { unheard(it.t) }.sortedByDescending { it.s - it.link }.take(PER_CLUSTER_AUDIO).forEach { toAnalyse += it.t }
+        cands.filter { !MusicProfile.known(it) }.shuffled(java.util.Random(now / DAY)).take(40).forEach { toAnalyse += it }
+        val cprof = analyse(ctx, toAnalyse.toList(), 35_000, "candidates")
         progress.value = tr("Looking up how well-known the songs are…")
-        val famC = MusicWeb.lookup(ctx, metaTop.flatMap { l -> l.take(40).map { it.t } }, 20_000)
-        PlaylistLog.line("fame: $famC candidates looked up now")
-        PlaylistLog.line("audio: ${cprof.size} candidates analysed")
+        val famC = MusicWeb.lookup(ctx, toAnalyse.toList(), 20_000)
+        val profKnown = cands.count { MusicProfile.cached(it) != null }
+        PlaylistLog.line("audio: ${cprof.size} analysed now; key/tempo/beat known for $profKnown/${cands.size} candidates · fame: $famC looked up now")
 
-        // 5. グループごとに調・テンポを足して並べ直す（解析していない曲は中くらいの点）
-        val lists = clusters.mapIndexed { i, c ->
-            metaTop[i].map { m ->
-                val p = cprof[m.t.uri.toString()] ?: prof[m.t.uri.toString()]
-                var s = m.s; val why = m.why.toMutableList()
-                if (c.minor != null) {
-                    val mo = minorOf(p)
-                    val fit = if (mo == null) 0.5 else if (mo) c.minor else 1 - c.minor
-                    s += 0.12 * fit; if (mo != null && fit >= 0.65) why += if (mo) tr("minor key") else tr("major key")
-                }
-                if (c.bpmMean != null) {
-                    val fit = if (p == null || p.bpm <= 0) 0.5 else { val z = (p.bpm - c.bpmMean) / c.bpmSd; exp(-0.5 * z * z) }
-                    s += 0.12 * fit; if (p != null && fit > 0.6) why += I18n.f("about {0} BPM", p.bpm)
-                }
-                // 曲の勢い（音の大きさ・明るさ）。解析していない曲は中くらい
-                if (c.loudMean != null) {
-                    val fl = if (p == null || p.loud == 0.0) 0.5 else { val z = (p.loud - c.loudMean) / c.loudSd; exp(-0.5 * z * z) }
-                    val fb = if (p == null || p.bright <= 0 || c.brightMean == null) 0.5 else { val z = (p.bright - c.brightMean) / c.brightSd; exp(-0.5 * z * z) }
-                    s += 0.06 * fl + 0.06 * fb
-                    if (p != null && fl > 0.7 && fb > 0.7 && c.energy != null) why += c.energy!!
-                }
-                // 知名度：グループでふだん聴く曲の知名度に近いほど高い点（調べていない曲は中くらい）
-                c.famMean?.let { fm ->
-                    val f = MusicWeb.fame(ctx, m.t)
-                    val fit = if (f == null) 0.5 else { val z = (f - fm) / c.famSd; exp(-0.5 * z * z) }
-                    s += 0.10 * fit
-                    if (f != null && fit > 0.7) { if (f >= 0.85) why += tr("well-known song") else if (f < 0.55) why += tr("lesser-known song") }
-                }
-                Cand(m.t, s, why)
-            }.sortedByDescending { it.s }.take(120)
+        // 5. グループごとに、時代・声・調・テンポ・ビート・勢い・知名度を足す（解析していない曲は中くらいの点）
+        fun full(c: Taste, m: Cand): Cand {
+            val p = cprof[m.t.uri.toString()] ?: MusicProfile.cached(m.t)
+            var sc = m.s; val why = m.why.toMutableList()
+            if (c.minor != null) {
+                val mo = minorOf(p)
+                val fit = if (mo == null) 0.5 else if (mo) c.minor else 1 - c.minor
+                sc += 0.08 * fit; if (mo != null && fit >= 0.65) why += if (mo) tr("minor key") else tr("major key")
+            }
+            if (c.bpmMean != null) {
+                val fit = if (p == null || p.bpm <= 0) 0.5 else { val z = (p.bpm - c.bpmMean) / c.bpmSd; exp(-0.5 * z * z) }
+                sc += 0.14 * fit; if (p != null && fit > 0.6) why += I18n.f("about {0} BPM", p.bpm)
+            }
+            if (c.beatMean != null) {
+                val fit = if (p == null || p.beat < 0) 0.5 else { val z = (p.beat - c.beatMean!!) / c.beatSd; exp(-0.5 * z * z) }
+                sc += 0.08 * fit
+                if (p != null && p.beat >= 0 && fit > 0.7) { if (p.beat >= 0.5) why += tr("strong beat") else if (p.beat < 0.25) why += tr("gentle rhythm") }
+            }
+            // 曲の勢い（音の大きさ・明るさ）。解析していない曲は中くらい
+            if (c.loudMean != null) {
+                val fl = if (p == null || p.loud == 0.0) 0.5 else { val z = (p.loud - c.loudMean) / c.loudSd; exp(-0.5 * z * z) }
+                val fb = if (p == null || p.bright <= 0 || c.brightMean == null) 0.5 else { val z = (p.bright - c.brightMean) / c.brightSd; exp(-0.5 * z * z) }
+                sc += 0.05 * fl + 0.05 * fb
+                if (p != null && fl > 0.7 && fb > 0.7 && c.energy != null) why += c.energy!!
+            }
+            // 知名度：グループでふだん聴く曲の知名度に近いほど高い点（調べていない曲は中くらい）
+            c.famMean?.let { fm ->
+                val fa = MusicWeb.fame(ctx, m.t)
+                val fit = if (fa == null) 0.5 else { val z = (fa - fm) / c.famSd; exp(-0.5 * z * z) }
+                sc += 0.08 * fit
+                if (fa != null && fit > 0.7) { if (fa >= 0.85) why += tr("well-known song") else if (fa < 0.55) why += tr("lesser-known song") }
+            }
+            return Cand(m.t, sc, why.filter { it.isNotEmpty() }, m.link)
         }
+        val lists = clusters.mapIndexed { i, c -> metaAll[i].map { full(c, it) }.sortedByDescending { it.s }.take(120) }
+        // 盲点の枠：聴いたことのないアーティストの曲を、つながりの点を除いた「曲の中身」の点だけで選ぶ。
+        // 時代か調・テンポのどちらかが分かっている曲に限る（何も分からない曲を当てずっぽうで入れない）
+        val disc = clusters.mapIndexed { i, c -> metaAll[i].filter { unheard(it.t) && (it.t.year > 0 || MusicProfile.cached(it.t) != null) }
+            .map { full(c, it).let { x -> Cand(x.t, x.s - x.link, listOf(tr("new to you")) + x.why.filter { w -> w != tr("artist you play") }, x.link) } }
+            .sortedByDescending { it.s }.take(80) }
 
-        // 6. 聴いた量に応じた数（最低 3 曲）を、グループを順にまわって選ぶ。同じアーティストは全体で 5 曲・グループ内で 3 曲まで
+        // 6. 聴いた量に応じた数（最低 3 曲）を、グループを順にまわって選ぶ。3 分の 1 は盲点の枠。同じアーティストは全体で 6 曲・グループ内で 3 曲まで
         val quota = quotas(clusters.mapIndexed { i, c -> c.share * slotBoost[i] })
         PlaylistLog.line("quota: " + quota.joinToString())
         val out = ArrayList<Track>(); val reasons = HashMap<String, String>(); val chosen = HashSet<String>(); val chosenSongs = HashSet<String>()
         val perA = HashMap<String, Int>(); val perCA = HashMap<String, Int>()
-        fun pick(ci: Int, c: Cand, cap2: Boolean): Boolean {
-            // 同じ曲（別ファイル）は 1 つだけ。アーティストの上限は feat.・& の前の主なアーティストで数える
+        var nDisc = 0; val pickedPer = IntArray(clusters.size)
+        fun pick(ci: Int, c: Cand, cap2: Boolean, discovery: Boolean = false): Boolean {
+            // 同じ曲（別ファイル）は 1 つだけ。アーティストの上限は feat.・& の前の主なアーティストで数える。盲点の枠は 1 アーティスト 2 曲まで
             val u = c.t.uri.toString(); val a = ShuffleOrder.artistKey(c.t.displayArtist); val sk = ShuffleOrder.songKey(c.t)
-            if (u in chosen || sk in chosenSongs || (perA[a] ?: 0) >= ARTIST_MAX || (cap2 && (perCA["$ci/$a"] ?: 0) >= ARTIST_GROUP_MAX)) return false
+            if (u in chosen || sk in chosenSongs || (perA[a] ?: 0) >= (if (discovery) 2 else ARTIST_MAX) || (cap2 && (perCA["$ci/$a"] ?: 0) >= ARTIST_GROUP_MAX)) return false
             chosen += u; chosenSongs += sk; perA[a] = (perA[a] ?: 0) + 1; perCA["$ci/$a"] = (perCA["$ci/$a"] ?: 0) + 1; out += c.t
+            if (discovery) nDisc++; pickedPer[ci]++
             reasons[u] = (listOf(I18n.f("Group {0}", ci + 1)) + c.why).take(4).joinToString(" · ")
-            PlaylistLog.line("  %.3f  g%d  %s / %s [%s %s]  %s".format(c.s, ci + 1, c.t.displayTitle, c.t.displayArtist, areaOf[u], voiceOfT[u]!!.ifEmpty { "?" }, c.why.joinToString(", ")))
+            PlaylistLog.line("  %.3f  g%d%s  %s / %s [%s %s]  %s".format(c.s, ci + 1, if (discovery) " new" else "", c.t.displayTitle, c.t.displayArtist, areaOf[u], voiceOfT[u]!!.ifEmpty { "?" }, c.why.joinToString(", ")))
             return true
         }
-        val left = quota.toIntArray(); val pos = IntArray(clusters.size)
-        var moved = true
-        while (moved && out.size < SIZE) {
-            moved = false
-            for (ci in clusters.indices) {
-                if (left[ci] <= 0 || out.size >= SIZE) continue
-                while (pos[ci] < lists[ci].size) { if (pick(ci, lists[ci][pos[ci]++], true)) { left[ci]--; moved = true; break } }
-                if (pos[ci] >= lists[ci].size) left[ci] = 0
+        fun roundRobin(src: List<List<Cand>>, want: IntArray, discovery: Boolean) {
+            val pos = IntArray(clusters.size); var moved = true
+            while (moved && out.size < SIZE) {
+                moved = false
+                for (ci in clusters.indices) {
+                    if (want[ci] <= 0 || out.size >= SIZE) continue
+                    while (pos[ci] < src[ci].size) { if (pick(ci, src[ci][pos[ci]++], true, discovery)) { want[ci]--; moved = true; break } }
+                    if (pos[ci] >= src[ci].size) want[ci] = 0
+                }
             }
         }
+        val discWant = IntArray(clusters.size) { Math.round(quota[it] / 3.0).toInt() }
+        roundRobin(disc, discWant.copyOf(), true)
+        roundRobin(lists, IntArray(clusters.size) { (quota[it] - pickedPer[it]).coerceAtLeast(0) }, false)
         if (out.size < SIZE) lists.withIndex().flatMap { (ci, l) -> l.map { ci to it } }.sortedByDescending { it.second.s }.forEach { (ci, c) -> if (out.size < SIZE) pick(ci, c, false) }
+        PlaylistLog.line("new to you (artists you have never played): $nDisc/${out.size}")
 
         progress.value = ""
         // ランダムで聴けるよう、最後に並びを混ぜる（日替わり。グループ順の交互だと同じ傾向が近くに並ぶため）
@@ -275,6 +304,7 @@ object Recommend {
             (if (clusters.size > 4) "\n" + I18n.f("…and {0} more groups (see the log)", clusters.size - 4) else "") + "\n" +
             tr("Compared with your whole library. Songs you skip (under 30 seconds) count against.") + "\n" +
             tr("How well-known a song is (Deezer popularity) is matched to what you play in each group.") + "\n" +
+            tr("About a third are by artists you have never played, matched only by era, voice, key, tempo and beat.") + "\n" +
             (if (useSlot) I18n.f("More of what you usually play in the {0}.", slotName(nowSlot)) + "\n" else "") +
             tr("Songs played in the last 2 days are left out. Changes daily.")
         return SmartLists.Result(out, note, reasons = reasons)
@@ -295,11 +325,12 @@ object Recommend {
             if (s.voice.isEmpty()) nan else if (s.voice == "X") 1.0 else 0.0, if (s.voice.isEmpty()) nan else if (s.voice == "I") 1.0 else 0.0,
             s.prof?.loud?.takeIf { it != 0.0 } ?: nan, s.prof?.bright?.takeIf { it > 0 } ?: nan,
             if (s.lang == "ja") 1.0 else 0.0, if (s.lang == "en") 1.0 else 0.0, if (s.lang != "ja" && s.lang != "en") 1.0 else 0.0,
-            MusicWeb.fame(ctx, s.t) ?: nan,
+            MusicWeb.fame(ctx, s.t) ?: nan, s.prof?.beat?.takeIf { it >= 0 } ?: nan,
         ) }
         // 列：長さ・年・短調・テンポ・地域 3・声 4・音の大きさ・明るさ・歌詞の言語 3（地域と重なりやすいので軽め）
         // 最後の列：知名度（版182）
-        val colW = doubleArrayOf(1.0, 0.8, 0.8, 0.8, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.8, 0.7, 0.4, 0.4, 0.4, 0.7)
+        // 年（時代）・声・テンポ・ビートを重めに（版184）
+        val colW = doubleArrayOf(0.8, 1.0, 0.8, 1.0, 0.6, 0.6, 0.6, 0.8, 0.8, 0.8, 0.8, 0.7, 0.7, 0.4, 0.4, 0.4, 0.7, 0.8)
         val dim = colW.size
         val f = Array(n) { DoubleArray(dim) }
         for (d in 0 until dim) {
@@ -365,10 +396,11 @@ object Recommend {
         }
         val (lm, ls) = stat({ p -> p.loud.takeIf { it != 0.0 } }, 1.5, g?.loudMean, g?.loudSd)
         val (bm2, bs) = stat({ p -> p.bright.takeIf { it > 0 } }, 80.0, g?.brightMean, g?.brightSd)
+        val (btm, bts) = stat({ p -> p.beat.takeIf { it >= 0 } }, 0.06, g?.beatMean, g?.beatSd)
         val slot = DoubleArray(4); for (s in seeds) for (i in 0 until 4) slot[i] += s.slot[i]
         val alb = HashMap<String, Double>(); for (s in seeds) albumKey(s.t)?.let { alb.merge(it, s.w / tot) { a, b -> a + b } }
         return Taste(share, dm, dsd, art, area, if (vw > tot * 0.2) voice else g?.voice ?: emptyMap(), yMean, ySd, yw > tot * 0.3, minor, bMean, bSd,
-            lang, lm, ls, bm2, bs, slot, alb)
+            lang, lm, ls, bm2, bs, slot, alb).also { it.beatMean = btm; it.beatSd = bts }
     }
 
     /**
@@ -383,7 +415,7 @@ object Recommend {
     }
 
     /** タグ・声・地域の点数と理由。 */
-    private fun metaScore(t: Track, c: Taste, baseArea: Map<String, Double>, baseVoice: Map<String, Double>, area: String, voice: String, plays: Int): Pair<Double, List<String>> {
+    private fun metaScore(t: Track, c: Taste, baseArea: Map<String, Double>, baseVoice: Map<String, Double>, area: String, voice: String, plays: Int): Meta {
         val why = ArrayList<String>()
         val z = (ln(t.durationMs / 1000.0) - c.durMean) / c.durSd
         val dur = exp(-0.5 * z * z)
@@ -404,8 +436,11 @@ object Recommend {
         val maxAl = c.album.values.maxOrNull() ?: 1.0
         val al = (albumKey(t)?.let { c.album[it] } ?: 0.0) / maxAl
         if (al > 0) why += tr("album you play")
-        // 分類だけの点（長さ・地域・声・年）は下げ、つながりの点を上げる
-        return (0.07 * dur + 0.30 * sqrt(a) + 0.22 * sqrt(rel) + 0.08 * sqrt(al) + 0.09 * ar + 0.11 * vo + 0.07 * yr + 0.03 * fresh + 0.02 * pseudo(t)) to why
+        // 版184：つながり（アーティスト・似ているアーティスト・アルバム）は全体の 4 分の 1 ほどにとどめ、
+        // 時代・声を重く（曲の中身の点は full() で足す：調・テンポ・ビート・勢い・知名度）
+        val link = 0.16 * sqrt(a) + 0.10 * sqrt(rel) + 0.05 * sqrt(al)
+        val prof = 0.05 * dur + 0.08 * ar + 0.14 * vo + 0.14 * yr + 0.03 * fresh + 0.02 * pseudo(t)
+        return Meta(link, prof, why)
     }
 
     private fun albumKey(t: Track): String? = t.album?.takeIf { it.isNotBlank() }?.let { ArtistRegion.key(t.groupArtist) + "/" + it.lowercase() }
@@ -431,6 +466,22 @@ object Recommend {
         return (h ushr 8) / (1 shl 24).toDouble()
     }
 
+    /** 裏で少しずつ曲を解析しておく（再生していないときだけ。まだ一度も聴いていない曲から）。 */
+    fun warm(ctx: Context, all: List<Track>, budgetMs: Long) {
+        MusicProfile.load(ctx)
+        val counts = PlayHistory.counts(ctx)
+        val todo = all.filter { !it.isRemote && !it.live && !it.podcast && it.durationMs > 45_000 && !MusicProfile.known(it) }
+            .sortedBy { counts[it.uri.toString()] ?: 0 }.take(200)
+        if (todo.isEmpty()) return
+        val deadline = System.currentTimeMillis() + budgetMs
+        for (t in todo) {
+            if (System.currentTimeMillis() > deadline) break
+            if (PlayerEngine.get(ctx.applicationContext as android.app.Application).state.value.playState.let { it == PlayState.PLAYING || it == PlayState.LOADING }) break
+            runCatching { MusicProfile.of(ctx, t) }
+        }
+        MusicProfile.save()
+    }
+
     /** 作成中の進み具合（画面に出す）。 */
     val progress = kotlinx.coroutines.flow.MutableStateFlow("")
 
@@ -439,9 +490,10 @@ object Recommend {
      * 解析済み（メモリ上）の曲は待たずに使う。時計は端末が眠っている間も進むので、裏で止められても長く待たない。
      */
     private fun analyse(ctx: Context, ts: List<Track>, budgetMs: Long, label: String): Map<String, MusicProfile.Profile> {
+        MusicProfile.load(ctx)
         val out = HashMap<String, MusicProfile.Profile>()
         val todo = ArrayList<Track>()
-        for (t in ts.distinctBy { it.uri }) { val c = MusicProfile.cached(t); if (c != null) out[t.uri.toString()] = c else todo += t }
+        for (t in ts.distinctBy { it.uri }) { val c = MusicProfile.cached(t); if (c != null) out[t.uri.toString()] = c else if (!MusicProfile.known(t)) todo += t }
         val total = out.size + todo.size
         progress.value = I18n.f("Analysing key and tempo ({0}) {1}/{2}", tr(label), out.size, total)
         if (todo.isEmpty()) return out
@@ -454,6 +506,7 @@ object Recommend {
         val deadline = System.currentTimeMillis() + budgetMs
         for ((t, f) in fs) runCatching { f.get(max(1L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS) }.getOrNull()?.let { out[t.uri.toString()] = it }
         pool.shutdownNow() // まだ始まっていない曲は取りやめ
+        MusicProfile.save()
         return out
     }
 

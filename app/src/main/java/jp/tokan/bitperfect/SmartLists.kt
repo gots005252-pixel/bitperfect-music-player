@@ -145,6 +145,9 @@ object SmartLists {
             if (k == "recommend" && PlayerEngine.get(ctx.applicationContext as android.app.Application).state.value.playState.let { it == PlayState.PLAYING || it == PlayState.LOADING }) continue // ランキングは開くたびに作るので裏では作らない
             runCatching { ensure(ctx, k, all) }
         }
+        // おすすめ用に、裏で曲の調・テンポ・ビートを少しずつ解析しておく（再生中はしない。版184）
+        if (PlayerEngine.get(ctx.applicationContext as android.app.Application).state.value.playState.let { it != PlayState.PLAYING && it != PlayState.LOADING })
+            runCatching { Recommend.warm(ctx, all, 30_000) }
     }
 
     fun build(ctx: Context, kind: String, all: List<Track>): Result =

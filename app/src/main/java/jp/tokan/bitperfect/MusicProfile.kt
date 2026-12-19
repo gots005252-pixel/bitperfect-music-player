@@ -11,7 +11,8 @@ import kotlin.math.sqrt
 
 /**
  * 曲の調（キー）とテンポ（版 158〜。歌詞の訳を曲の雰囲気とリズムに合わせるため）。
- * 曲の 10〜70 秒（60 秒ぶん）だけをデコードして見る（端末で 1 秒ほど）。結果はメモリにだけ持つ。
+ * 曲の 10〜70 秒（60 秒ぶん）だけをデコードして見る（端末で 1 秒ほど）。
+ * 結果は filesDir/music_profiles.json に覚える（版184〜。それまではメモリだけで、おすすめの解析が毎回やり直しだった）。
  *  - 調：11 kHz に落とした音の短時間フーリエ変換から 12 音の強さ（クロマ）を集め、Krumhansl–Kessler の長調・短調の型と
  *    24 通り比べて一番似ているもの
  *  - テンポ：スペクトルの立ち上がり（フラックス）の自己相関が一番強い間隔（60〜180 BPM、120 付近を少し優先）
@@ -19,16 +20,46 @@ import kotlin.math.sqrt
 object MusicProfile {
     /** loud＝60 秒ぶんの平均の音の大きさ（dBFS）、bright＝音の明るさ（スペクトルの重心、Hz。5 kHz までで見る）。版 172〜。 */
     data class Profile(val key: String, val minor: Boolean, val bpm: Int, val keyConfidence: Double, val relative: String? = null,
-                       val loud: Double = 0.0, val bright: Double = 0.0) {
+                       val loud: Double = 0.0, val bright: Double = 0.0,
+                       /** ビートの強さ（0〜1。拍の立ち上がりがどれだけ規則的で強いか。版184〜。分からなければ −1）。 */
+                       val beat: Double = -1.0) {
         fun describe(): String = "key " + key + (if (minor) " minor" else " major") + (relative?.let { " or its relative $it (same notes; judge the mood from the lyrics)" } ?: "") +
             (if (keyConfidence < 0.5) " (uncertain)" else "") +
             ", about $bpm BPM (" + (if (bpm < 85) "slow" else if (bpm < 125) "medium" else "fast") + ")"
     }
 
-    private val memo = object : LinkedHashMap<String, Profile?>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Profile?>?) = size > 300
+    private val memo = HashMap<String, Profile?>()
+    private var loaded = false
+    private var dirty = 0
+    private var file: java.io.File? = null
+
+    /** 覚えている解析結果（曲の長さが変わったファイルは別の曲とみなす）。 */
+    private fun mkey(t: Track) = t.uri.toString() + "|" + t.durationMs / 1000
+
+    fun load(ctx: Context) = synchronized(memo) {
+        if (loaded) return@synchronized
+        loaded = true
+        val f = java.io.File(ctx.filesDir, "music_profiles.json"); file = f
+        runCatching {
+            val o = org.json.JSONObject(f.readText())
+            o.keys().forEach { k -> val a = o.getJSONArray(k)
+                memo[k] = if (a.length() == 0) null else Profile(a.getString(0), a.getBoolean(1), a.getInt(2), a.getDouble(3),
+                    a.optString(4).ifEmpty { null }, a.getDouble(5), a.getDouble(6), a.optDouble(7, -1.0)) }
+        }
     }
-    fun cached(t: Track): Profile? = synchronized(memo) { memo[t.uri.toString()] }
+
+    /** 新しく解析した結果をファイルへ書く。 */
+    fun save() = synchronized(memo) {
+        if (dirty == 0) return@synchronized
+        val f = file ?: return@synchronized
+        val o = org.json.JSONObject()
+        memo.forEach { (k, p) -> o.put(k, if (p == null) org.json.JSONArray() else org.json.JSONArray().put(p.key).put(p.minor).put(p.bpm).put(p.keyConfidence)
+            .put(p.relative ?: "").put(p.loud).put(p.bright).put(p.beat)) }
+        runCatching { f.writeText(o.toString()) }; dirty = 0
+    }
+
+    fun cached(t: Track): Profile? = synchronized(memo) { memo[mkey(t)] }
+    fun known(t: Track): Boolean = synchronized(memo) { memo.containsKey(mkey(t)) }
 
     private val names = arrayOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
     private val major = doubleArrayOf(6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
@@ -60,11 +91,13 @@ object MusicProfile {
         return synchronized(lock) { ofNow(ctx, t) }
     }
     private fun ofNow(ctx: Context, t: Track): Profile? {
-        synchronized(memo) { if (memo.containsKey(t.uri.toString())) return memo[t.uri.toString()] }
+        load(ctx)
+        synchronized(memo) { if (memo.containsKey(mkey(t))) return memo[mkey(t)] }
         if (t.isRemote || t.live || t.podcast) return null
         val t0 = System.currentTimeMillis()
         val p = runCatching { analyse(ctx, t) }.onFailure { DiagLog.add("profile", "music profile failed: ${it.message}") }.getOrNull()
-        synchronized(memo) { memo[t.uri.toString()] = p }
+        synchronized(memo) { memo[mkey(t)] = p; dirty++ }
+        if (dirty >= 20) save()
         p?.let { DiagLog.add("profile", "music profile: ${it.describe()}, ${System.currentTimeMillis() - t0} ms") }
         return p
     }
@@ -160,8 +193,12 @@ object MusicProfile {
             val den = a0 - 2 * a1 + a2; if (den < 0) lagF = bestLag + 0.5 * (a0 - a2) / den
         }
         val bpm = if (bestLag > 0) Math.round(60 * fr / lagF).toInt() else 0
+        // ビートの強さ：一拍の間隔での自己相関 ÷ ずらさないときの自己相関（拍がはっきり規則的に刻まれているほど 1 に近い）
+        val beat = if (bestLag > 0) { var s0 = 0.0; var s1 = 0.0
+            for (i in f.indices) s0 += f[i] * f[i]; for (i in 0 until f.size - bestLag) s1 += f[i] * f[i + bestLag]
+            (s1 / (s0 + 1e-12)).coerceIn(0.0, 1.0) } else -1.0
         var sq = 0.0; for (i in 0 until n) sq += mono[i] * mono[i]
         val loud = 10 * kotlin.math.log10(sq / n + 1e-12)
-        Profile(names[bk], bm, bpm, ((best - second) * 10).coerceIn(0.0, 1.0), relative, loud, if (cMag > 0) cSum / cMag else 0.0)
+        Profile(names[bk], bm, bpm, ((best - second) * 10).coerceIn(0.0, 1.0), relative, loud, if (cMag > 0) cSum / cMag else 0.0, beat)
     }
 }

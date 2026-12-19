@@ -21,8 +21,6 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - name: Lint (API level check for old Android versions)
         env:
-          ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID }}
-          ADMOB_OPEN_AD_UNIT: ${{ vars.ADMOB_OPEN_AD_UNIT }}
           GENIUS_ACCESS_TOKEN: ${{ secrets.GENIUS_ACCESS_TOKEN }}
           DEEPL_AUTH_KEY: ${{ secrets.DEEPL_AUTH_KEY }}
         run: |
@@ -38,8 +36,6 @@ jobs:
           f=$(ls app/build/reports/lint-results-release.txt 2>/dev/null) && head -80 "$f" | while IFS= read -r line; do echo "::error::${line//%/%25}"; done || true
       - name: Build release APK (R8 minified)
         env:
-          ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID }}
-          ADMOB_OPEN_AD_UNIT: ${{ vars.ADMOB_OPEN_AD_UNIT }}
           GENIUS_ACCESS_TOKEN: ${{ secrets.GENIUS_ACCESS_TOKEN }}
           DEEPL_AUTH_KEY: ${{ secrets.DEEPL_AUTH_KEY }}
         run: |

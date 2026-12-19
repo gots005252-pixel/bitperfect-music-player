@@ -68,8 +68,8 @@ class MainActivity : ComponentActivity() {
         }
         // ほかのアプリから「共有」で曲目（文字・ページ）を受け取ったとき
         val shared = savedInstanceState == null && takeShared(intent)
-        // 起動時に 1 回だけ広告。閉じたら（出せなかったときも）前回の続きから自動で再生する（共有で開いたときは出さない）
-        if (savedInstanceState == null && !shared) AdGate.showOnce(this) { player.resumeLast() }
+        // 起動したら前回の続きから自動で再生する（共有で開いたときは除く。版182で起動時の広告は廃止）
+        if (savedInstanceState == null && !shared) player.resumeLast()
     }
 
     /**

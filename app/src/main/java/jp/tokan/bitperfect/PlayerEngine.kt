@@ -233,6 +233,7 @@ class PlayerEngine private constructor(private val app: Application) {
                         speaker = prefs.getString("toneSpeaker", null)?.takeIf { it in ToneSettings.speakers }
                             ?: if (prefs.getBoolean("toneMono", false)) ToneSettings.MONO else ToneSettings.STEREO,
                         karaoke = prefs.getBoolean("toneKaraoke", false),
+                        karaokeGuide = prefs.getBoolean("toneKaraokeGuide", false),
                     )
                 },
             )
@@ -500,7 +501,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (v == old) return
         LocalServer.castTone = v
         _state.update { it.copy(tone = v) }
-        prefs.edit().putString("toneSource", v.source).putString("toneAmp", v.amp).putString("toneSpeaker", v.speaker).putBoolean("toneKaraoke", v.karaoke)
+        prefs.edit().putString("toneSource", v.source).putString("toneAmp", v.amp).putString("toneSpeaker", v.speaker).putBoolean("toneKaraoke", v.karaoke).putBoolean("toneKaraokeGuide", v.karaokeGuide)
             .remove("toneMono").remove("toneCharacter").remove("toneVocal").remove("toneNoise").remove("toneBass").remove("toneTreble").apply()
         enhancer?.tone = v
         // アンプへ送っている間：音色を付ける／外すときは送り方（元のファイル ⇔ 音色をかけた WAV）が変わるので、今の位置から送り直す。

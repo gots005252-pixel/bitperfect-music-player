@@ -311,7 +311,8 @@ private fun SoundPage(s: UiState, vm: PlayerEngine, onOutput: () -> Unit) {
                 }
                 GridRow("Vocal") {
                     Cell(Icons.Original, "Off", !t.karaoke, help = tone) { vm.setTone(t.copy(karaoke = false)) }
-                    Cell(Icons.Karaoke, "Karaoke", t.karaoke, help = tone) { vm.setTone(t.copy(karaoke = true)) }
+                    Cell(Icons.Karaoke, "Karaoke", t.karaoke && !t.karaokeGuide, help = tone) { vm.setTone(t.copy(karaoke = true, karaokeGuide = false)) }
+                    Cell(Icons.Karaoke, "Guide", t.karaoke && t.karaokeGuide, badge = "½", help = tone) { vm.setTone(t.copy(karaoke = true, karaokeGuide = true)) }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp), color = c.outlineVariant.copy(alpha = 0.5f))
                 // 補正：音量をそろえる（曲ごと／連続。どちらか 1 つかオフ）・帯域・クロスフィード・ラウドネス
@@ -830,7 +831,8 @@ private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) 
                     }
                     ToneRow("Vocal", labelW, gap) {
                         ToneButton(Icons.Original, "Original sound", !t.karaoke, size) { onChange(t.copy(karaoke = false)) }
-                        ToneButton(Icons.Karaoke, "Karaoke", t.karaoke, size) { onChange(t.copy(karaoke = true)) }
+                        ToneButton(Icons.Karaoke, "Karaoke", t.karaoke && !t.karaokeGuide, size) { onChange(t.copy(karaoke = true, karaokeGuide = false)) }
+                        ToneButton(Icons.Karaoke, "Karaoke with guide vocal", t.karaoke && t.karaokeGuide, size, badge = "½") { onChange(t.copy(karaoke = true, karaokeGuide = true)) }
                     }
                 }
             }
@@ -889,7 +891,7 @@ private const val CHARACTER_INFO = "Each button follows the signal path of a typ
     "SPEAKER\nStereo: as it is.\nMono (one speaker): plays the same sound from left and right. Instead of a plain (L+R)/2, the sound is split into five bands and each band is brought back to the loudness it had in stereo, so instruments panned to one side and spacious reverb don't get quieter, and recordings made with spaced microphones lose less treble to cancellation. Sound that was exactly opposite in phase between the channels cannot be recovered.\nEarphones and headphones (no particular model assumed; only corrections that apply to most models): crossfeed, so each ear also hears the other side as it would from speakers (below 700 Hz, 4.5 dB lower, 0.3 ms later, Bauer’s values; centre sounds unchanged; not added on top of Car audio, which already includes it); bass +3 dB (earphones) or +1.5 dB (headphones) below 120 Hz for the bass that leaks out around the ear (it falls below 300 Hz); earphones only, −2.5 dB around 8 kHz, where sealing the ear canal creates a resonance in place of the open ear’s 2.7 kHz one. The Crossfeed switch in sound settings is not applied on top.\n" +
     "\n" +
     "VOCAL\n" +
-    "Karaoke: removes sound placed in the centre (usually the lead vocal) between about 120 Hz and 9 kHz. Instead of plain L−R, it compares left and right for each frequency every 12 ms and subtracts only the centre component, so bass, drums and instruments panned to the sides remain. Reverb on the vocal and backing vocals spread left and right stay. Recordings that are already mono are left untouched. Adds about 46 ms of delay.\n" +
+    "Karaoke: removes sound placed in the centre (usually the lead vocal) between about 120 Hz and 9 kHz. Instead of plain L−R, it compares left and right for each frequency every 12 ms and subtracts only the centre component, so bass, drums and instruments panned to the sides remain. Reverb on the vocal and backing vocals spread left and right stay. Recordings that are already mono are left untouched. Adds about 46 ms of delay. Karaoke ½ (guide vocal): the same, but leaves the vocal about 8 dB quieter instead of removing it, so you can still follow the melody.\n" +
     ""
 
 /**
@@ -1013,7 +1015,7 @@ private fun DetailsSheet(s: UiState) {
                     ToneSettings.HEADPHONES -> "Headphones: crossfeed, bass +1.5 dB"
                     else -> "Stereo"
                 })
-                Item("Vocal", if (s.tone.karaoke) "Karaoke: centre vocals removed (about 120 Hz–9 kHz)" else "Original sound")
+                Item("Vocal", if (!s.tone.karaoke) "Original sound" else if (s.tone.karaokeGuide) "Karaoke (guide vocal): centre vocals about 8 dB quieter" else "Karaoke: centre vocals removed (about 120 Hz–9 kHz)")
                 Item("Status", s.fxInfo?.ifEmpty { null } ?: "No processing")
                 Item("In-app volume", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")
             }

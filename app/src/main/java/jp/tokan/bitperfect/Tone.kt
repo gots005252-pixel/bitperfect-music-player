@@ -17,7 +17,7 @@ import kotlin.math.tanh
  *  - 音源：原音・AM ラジオ・FM ラジオ・カセットテープ・レコード（音が「どこから来たか」）
  *  - アンプ：原音・ラジカセ・カーオーディオ・真空管アンプ（音を「何で鳴らしたか」）
  *  - スピーカー：ステレオ・モノラル・イヤホン・ヘッドホン（何で聴くか）
- *  - ボーカル：原音・カラオケ（中央の歌声を消す）
+ *  - ボーカル：原音・カラオケ（中央の歌声を消す）・ガイド（歌声を約 8 dB だけ残す。ウォークマンの「効果弱」に相当、版182〜）
  * 初期値はすべて原音。原音のままなら処理系は何もしない（加工なしの判定にも含まれる）。
  */
 data class ToneSettings(
@@ -25,6 +25,8 @@ data class ToneSettings(
     val amp: String = ORIGINAL,
     val speaker: String = STEREO,
     val karaoke: Boolean = false,
+    /** カラオケのとき、歌声を聞き取れる程度に残す（ガイドボーカル）。karaoke が false なら意味を持たない。 */
+    val karaokeGuide: Boolean = false,
 ) {
     val mono: Boolean get() = speaker == MONO
     val phones: Boolean get() = speaker == EARPHONES || speaker == HEADPHONES
@@ -35,7 +37,7 @@ data class ToneSettings(
         sourceLabel(source)?.let(::add)
         ampLabel(amp)?.let(::add)
         speakerLabel(speaker)?.let(::add)
-        if (karaoke) add("Karaoke")
+        if (karaoke) add(if (karaokeGuide) "Karaoke (guide vocal)" else "Karaoke")
     }
 
     companion object {
@@ -561,6 +563,7 @@ class ToneShaper(private val fs: Int, private val ch: Int) {
         cur = t
         if (changed) { applySource(); reset() }
         if (kChanged) karaoke.reset()
+        karaoke.depth = if (t.karaokeGuide) GUIDE_DEPTH else 1.0
     }
 
     fun reset() {
@@ -667,7 +670,13 @@ fun softClip(x: Double, k: Double, c: Double): Double {
  * 中央のピアノ −16.3 → −7.8 dB、左に振ったギター −2.5 → −1.0 dB。
  * もともとモノラルの曲（左右がほぼ同じ）は全部消えてしまうので、自動で効かせない。窓の長さぶん（約 46 ms）音が遅れる。
  */
+/** ガイドボーカルで中央の成分を差し引く割合（0.6 → 残りは 1−0.6 = 0.4 倍、約 −8 dB）。 */
+const val GUIDE_DEPTH = 0.6
+
 class Karaoke(fs: Int, private val ch: Int) {
+    /** 差し引く深さ（1 = 全部、GUIDE_DEPTH = 歌声を少し残す）。再生中に切り替えてもよい（なめらかにするので途切れない）。 */
+    @Volatile var depth = 1.0
+    private var depthS = 1.0
     private val n = Integer.highestOneBit((fs * 0.03).toInt().coerceAtLeast(256)) * 2
     private val hop = n / 4
     private val half = n / 2
@@ -750,6 +759,7 @@ class Karaoke(fs: Int, private val ch: Int) {
             pm += mr * mr + mi * mi; ps += dr * dr + di * di
             mag[k] = 0.5 * sqrt(mr * mr + mi * mi)
         }
+        depthS += (depth - depthS) * 0.3
         val ratio = ps / (pm + 1e-20)
         val gWant = ((ratio - 0.0005) / 0.0045).coerceIn(0.0, 1.0)
         guard += (gWant - guard) * 0.2
@@ -771,7 +781,7 @@ class Karaoke(fs: Int, private val ch: Int) {
                 }
             }
             mS[k] += (target - mS[k]) * (if (target > mS[k]) 0.6 else 0.3)
-            val m = mS[k]
+            val m = mS[k] * depthS
             if (m <= 1e-4) continue
             val cr = m * (lr + rr) * 0.5; val ci = m * (li + ri) * 0.5
             re[0][k] = lr - cr; im[0][k] = li - ci; re[1][k] = rr - cr; im[1][k] = ri - ci

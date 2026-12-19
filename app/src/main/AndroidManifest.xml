@@ -75,10 +75,6 @@
             android:name=".RipService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|dataSync" />
-        <!-- AdMob のアプリ ID（ビルド時に差し込む） -->
-        <meta-data
-            android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="${admobAppId}" />
         <!-- ジャケット・歌詞カードの撮影（カメラアプリに写真の保存先を渡す） -->
         <provider
             android:name="androidx.core.content.FileProvider"

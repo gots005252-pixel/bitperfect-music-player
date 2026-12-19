@@ -22,6 +22,10 @@ import kotlin.math.sqrt
  *   - 曲の知名度（Deezer の人気度、MusicWeb）をグループ分けの項目と点数に加えた。グループごとに「ふだん聴く曲の知名度」に近い曲ほど高い点
  *     （ヒット曲をよく聴くグループにはヒット曲、隠れた名曲を聴くグループには知名度の低い曲）。調べていない曲は中くらいの点
  *   - 5 秒未満で送った曲（素早いスキップ）も軽く減点（それまでは見回りの間隔のせいで記録から抜けていた）
+ *  版 184：所持している曲の分類（地域・声・長さ）に引っ張られすぎていたのを直した。
+ *   - 聴いたアーティストは 1 組 6 曲までなので、200 曲の大半は大まかな分類だけで選ばれ、ライブラリの縮図になっていた
+ *   - 再生履歴とのつながりを加えた：よく聴くアーティストに「似ているアーティスト」（Deezer）、よく聴くアルバムの別の曲
+ *   - 分類だけの点（長さ・地域・声・年）を下げ、つながりの点を上げた。ログに「履歴とつながる曲」の数を出す
  * 調・テンポの解析結果はメモリ上だけ。最近 2 日に聴いた曲・最近 7 日に飛ばした曲は外す。
  */
 object Recommend {
@@ -48,7 +52,10 @@ object Recommend {
         val loudMean: Double?, val loudSd: Double,       // 音の大きさ（dBFS）
         val brightMean: Double?, val brightSd: Double,   // 音の明るさ（Hz）
         val slot: DoubleArray,                           // 時間帯ごとの再生の割合（朝・昼・夜・深夜）
+        val album: Map<String, Double> = emptyMap(),     // アルバム → 割合
     ) {
+        var related: Map<String, Double> = emptyMap()     // 似ているアーティスト → 0〜1（よく聴くアーティストからの近さ）
+        var relFrom: Map<String, String> = emptyMap()     // 似ているアーティスト → 元のアーティスト名（理由の表示用）
         var energy: String? = null                       // 全体より勢いがある／落ち着いている（ラベル用）
         var famMean: Double? = null; var famSd = 0.15     // 知名度（0〜1）
         fun label(): String = listOfNotNull(
@@ -145,6 +152,13 @@ object Recommend {
         }
         famStat(seeds, g, null)
         val clusters = cluster(ctx, seeds).map { grp -> tasteOf(grp, grp.sumOf { s -> s.w } / totW, g).also { famStat(grp, it, g) } }.sortedByDescending { it.share }
+        // よく聴くアーティストの「似ているアーティスト」（版184）
+        val artistName = HashMap<String, String>(); for (s in seeds) artistName.putIfAbsent(ArtistRegion.key(s.t.displayArtist), ShuffleOrder.mainArtist(s.t.displayArtist))
+        val topArtists = g.artist.entries.sortedByDescending { it.value }.take(30).map { artistName[it.key] ?: it.key }
+        progress.value = tr("Looking up similar artists…")
+        val relNew = MusicWeb.lookupRelated(ctx, topArtists, 15_000)
+        clusters.forEach { relatedFor(ctx, it, artistName) }
+        PlaylistLog.line("similar artists: known for ${topArtists.count { MusicWeb.relatedOf(ctx, it) != null }}/${topArtists.size} of your top artists (looked up $relNew now)")
         for (c in clusters) if (c.loudMean != null && g.loudMean != null) c.energy = when {
             c.loudMean - g.loudMean > 1.5 || (c.brightMean != null && g.brightMean != null && c.brightMean - g.brightMean > g.brightSd) -> tr("energetic")
             c.loudMean - g.loudMean < -1.5 -> tr("calm"); else -> null }
@@ -253,6 +267,8 @@ object Recommend {
         out.shuffle(java.util.Random(java.util.Calendar.getInstance().let { it.get(java.util.Calendar.YEAR) * 1000L + it.get(java.util.Calendar.DAY_OF_YEAR) }))
         ShuffleOrder.spread(out.toList()).let { out.clear(); out.addAll(it) } // 同じアーティストが続かないように
         val vOut = out.mapNotNull { voiceOfT[it.uri.toString()]?.takeIf { v -> v.isNotEmpty() } }.groupingBy { it }.eachCount()
+        val linked = out.count { t -> val k = ArtistRegion.key(t.displayArtist); clusters.any { c -> k in c.artist || (c.related[k] ?: 0.0) > 0.15 || albumKey(t)?.let { it in c.album } == true } }
+        PlaylistLog.line("linked to your history (artist you play, similar artist, album you play): $linked/${out.size}")
         PlaylistLog.line("picked voice: " + vOut.entries.joinToString { "${it.key} ${it.value}" })
         val note = I18n.f("Your listening falls into {0} groups; songs are picked from each", clusters.size) + "\n" +
             clusters.take(4).mapIndexed { i, c -> I18n.f("Group {0}", i + 1) + " " + pct(c.share) + ": " + c.label() }.joinToString("\n") +
@@ -350,8 +366,9 @@ object Recommend {
         val (lm, ls) = stat({ p -> p.loud.takeIf { it != 0.0 } }, 1.5, g?.loudMean, g?.loudSd)
         val (bm2, bs) = stat({ p -> p.bright.takeIf { it > 0 } }, 80.0, g?.brightMean, g?.brightSd)
         val slot = DoubleArray(4); for (s in seeds) for (i in 0 until 4) slot[i] += s.slot[i]
+        val alb = HashMap<String, Double>(); for (s in seeds) albumKey(s.t)?.let { alb.merge(it, s.w / tot) { a, b -> a + b } }
         return Taste(share, dm, dsd, art, area, if (vw > tot * 0.2) voice else g?.voice ?: emptyMap(), yMean, ySd, yw > tot * 0.3, minor, bMean, bSd,
-            lang, lm, ls, bm2, bs, slot)
+            lang, lm, ls, bm2, bs, slot, alb)
     }
 
     /**
@@ -380,7 +397,29 @@ object Recommend {
         val yr = if (c.yearKnown && t.year > 0) { val zy = (t.year - c.yearMean) / c.yearSd; exp(-0.5 * zy * zy) } else 0.5
         if (c.yearKnown && t.year > 0 && yr > 0.7) why += I18n.f("{0}s", t.year / 10 * 10)
         val fresh = if (plays == 0) 1.0 else 1.0 / (1 + plays)
-        return (0.18 * dur + 0.22 * sqrt(a) + 0.15 * ar + 0.18 * vo + 0.10 * yr + 0.04 * fresh + 0.02 * pseudo(t)) to why
+        // 再生履歴とのつながり（版184）：似ているアーティスト・よく聴くアルバム
+        val rk = ArtistRegion.key(t.displayArtist)
+        val rel = if (a > 0) 0.0 else (c.related[rk] ?: t.albumArtist?.let { c.related[ArtistRegion.key(it)] } ?: 0.0)
+        if (rel > 0.15) c.relFrom[rk]?.let { why.add(0, I18n.f("Similar to {0}", it)) }
+        val maxAl = c.album.values.maxOrNull() ?: 1.0
+        val al = (albumKey(t)?.let { c.album[it] } ?: 0.0) / maxAl
+        if (al > 0) why += tr("album you play")
+        // 分類だけの点（長さ・地域・声・年）は下げ、つながりの点を上げる
+        return (0.07 * dur + 0.30 * sqrt(a) + 0.22 * sqrt(rel) + 0.08 * sqrt(al) + 0.09 * ar + 0.11 * vo + 0.07 * yr + 0.03 * fresh + 0.02 * pseudo(t)) to why
+    }
+
+    private fun albumKey(t: Track): String? = t.album?.takeIf { it.isNotBlank() }?.let { ArtistRegion.key(t.groupArtist) + "/" + it.lowercase() }
+
+    /** グループの「似ているアーティスト」：聴いたアーティストの割合 × 似ている順位で重み（1 / (1 + 0.15·順位)）、一番を 1 にそろえる。 */
+    private fun relatedFor(ctx: Context, c: Taste, names: Map<String, String>) {
+        val r = HashMap<String, Double>(); val from = HashMap<String, String>()
+        for ((a, share) in c.artist) {
+            val list = MusicWeb.relatedOf(ctx, names[a] ?: a) ?: continue
+            list.forEachIndexed { i, n -> val k = ArtistRegion.key(n); if (k.isEmpty() || k in c.artist) return@forEachIndexed
+                val x = share / (1.0 + 0.15 * i); if (x > (r[k] ?: 0.0)) from[k] = names[a] ?: a; r[k] = (r[k] ?: 0.0) + x }
+        }
+        val mx = r.values.maxOrNull() ?: return
+        c.related = r.mapValues { it.value / mx }; c.relFrom = from
     }
 
     private fun Map<String, Double>.fmt() = entries.sortedByDescending { it.value }.joinToString(" ") { "${it.key.ifEmpty { "?" }} ${pct(it.value)}" }

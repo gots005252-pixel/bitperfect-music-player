@@ -123,6 +123,38 @@ object MusicWeb {
         return best
     }
 
+    // ------------------------------------------------ 似ているアーティスト（版184）
+
+    private val related = HashMap<String, Pair<List<String>, Long>>()
+    private var relLoaded = false
+    private fun relFile(ctx: Context) = java.io.File(ctx.filesDir, "related_artists.json")
+
+    /** 覚えている「似ているアーティスト」（似ている順の名前）。調べていなければ null。 */
+    fun relatedOf(ctx: Context, artist: String): List<String>? = synchronized(related) {
+        if (!relLoaded) { relLoaded = true; runCatching { val o = JSONObject(relFile(ctx).readText())
+            o.keys().forEach { k -> val a = o.getJSONArray(k); val l = a.getJSONArray(0); related[k] = (0 until l.length()).map { l.getString(it) } to a.getLong(1) } } }
+        related[norm(artist)]?.first
+    }
+
+    /** よく聴くアーティストの「似ているアーティスト」を調べて覚える（30 日。見つからなくても 7 日）。budgetMs で打ち切り。 */
+    fun lookupRelated(ctx: Context, artists: List<String>, budgetMs: Long): Int {
+        relatedOf(ctx, "")
+        val now = System.currentTimeMillis(); val deadline = now + budgetMs; var n = 0
+        for (a in artists.distinctBy(::norm)) {
+            if (System.currentTimeMillis() > deadline) break
+            val have = synchronized(related) { related[norm(a)] }
+            if (have != null && now - have.second < (if (have.first.isEmpty()) 7 else 30) * DAY) continue
+            val names = try {
+                artistId(a)?.let { id -> get("https://api.deezer.com/artist/$id/related?limit=20")?.optJSONArray("data")
+                    ?.let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).optString("name") }.filter { it.isNotBlank() } } } ?: emptyList()
+            } catch (_: Exception) { break }
+            synchronized(related) { related[norm(a)] = names to System.currentTimeMillis() }; n++
+        }
+        if (n > 0) synchronized(related) { val o = JSONObject()
+            related.forEach { (k, v) -> o.put(k, JSONArray().put(JSONArray(v.first)).put(v.second)) }; runCatching { relFile(ctx).writeText(o.toString()) } }
+        return n
+    }
+
     // ------------------------------------------------ 持っていない曲
 
     /** 試聴の曲かどうか（キューの中で見分ける）。uri は https://api.deezer.com/track/<id>。 */

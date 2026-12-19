@@ -1,4 +1,4 @@
-# Tuneingam 引き継ぎメモ（版183 = build-225、2026-12-19）
+# Tuneingam 引き継ぎメモ（版184 = build-226、2026-12-19）
 
 詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜181 の差分と次の一手だけ。
 
@@ -26,6 +26,10 @@
   - 曲を素早く送ると、止めた前の AudioTrack の routing 通知（routed to unknown）が後から届いていた → PcmPlayer で今の track のものだけ伝える。
   - 知名度：MusicWeb.kt（Deezer の rank → 0〜1、filesDir/popularity.json に30日）。Recommend のグループ分けの列と点数（0.10、グループの知名度に近いほど高い）に追加。
   - 持っていない曲のおすすめ（SmartLists "discover"）：よく聴くアーティスト12組 → Deezer の人気曲（持っていない曲）と似たアーティストの人気曲。uri は https://api.deezer.com/track/<id>、再生直前に試聴 URL を取り直す（時間で切れる。無ければ iTunes JP）。保存は "x" 配列に曲情報。
+
+- 版184：おすすめが所持曲の分類（地域・声・長さ）に引っ張られていた（聴いたアーティストは1組6曲までなので、200曲の大半が分類だけで決まっていた）。
+  似ているアーティスト（MusicWeb.lookupRelated、filesDir/related_artists.json）とよく聴くアルバムを点数に追加し、分類だけの点を下げた。
+  PlaylistLog に「linked to your history: N/200」を出す。
 
 ## 未確認（実機待ち）
 - 版183：日本から Deezer の検索・試聴が使えるか（使えなければ知名度は全部「中くらい」になり、未所持の一覧は「つながりませんでした」になる。その場合は iTunes を主にする）。

@@ -17,7 +17,7 @@ import java.util.Calendar
  * （端末内で決まった手順で選ぶ方式。文章を作る生成 AI は使っていない）。
  */
 object SmartLists {
-    val kinds = listOf("recommend", "ranking", "shuffle", "recent", "season", "news", "anime", "drama", "film", "cm")
+    val kinds = listOf("recommend", "discover", "ranking", "shuffle", "recent", "season", "news", "anime", "drama", "film", "cm")
 
     fun title(kind: String) = when (kind) {
         "anime" -> "Anime theme songs"
@@ -25,6 +25,7 @@ object SmartLists {
         "film" -> "Movie theme songs"
         "cm" -> "CM songs"
         "recommend" -> "Recommended for you"
+        "discover" -> "Songs you don’t have yet"
         "ranking" -> "Your most played"
         "shuffle" -> "All songs, shuffled"
         "recent" -> "Recently released"
@@ -85,10 +86,11 @@ object SmartLists {
     private fun today(): Int { val c = Calendar.getInstance(); return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR) }
 
     /** 日替わりの一覧（その日のうちは同じ、日が変わると作り直す）。 */
-    private fun daily(kind: String) = kind in setOf("recommend", "shuffle", "season", "news", "anime", "drama", "film", "cm")
+    private fun daily(kind: String) = kind in setOf("recommend", "discover", "shuffle", "season", "news", "anime", "drama", "film", "cm")
 
     private fun stamp(ctx: Context, kind: String) =
         if (kind == "recommend") PlayHistory.total(ctx) / 5L + ArtistRegion.version.value / 20L * 100_000L + Recommend.slotOf(System.currentTimeMillis()) * 1_000_000_000L // 時間帯が変わったら作り直す // 5 回聴くごとに作り直す
+        else if (kind == "discover") PlayHistory.total(ctx) / 20L // 20 回聴くごとに作り直す
         else if (kind == "shuffle") ShuffleOrder.version(ctx) // 曲をかけるたびに並べ直す（もう一度開いても、かけた曲から始まらない）
         else if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) ThemeSongs.dataStamp(ctx)
         else if (kind.startsWith("theme:") && ThemeLists.usesRegion(kind.removePrefix("theme:"))) ArtistRegion.version.value / 5L // 国が分かったアーティストが増えたら作り直す
@@ -99,7 +101,12 @@ object SmartLists {
         val o = org.json.JSONObject(file(ctx, kind).readText())
         val byUri = all.associateBy { it.uri.toString() }
         val arr = o.getJSONArray("u")
-        val tracks = (0 until arr.length()).mapNotNull { byUri[arr.getString(it)] }
+        // 持っていない曲の試聴（ライブラリに無い）は、保存した曲の情報から戻す（版182）
+        val ext = HashMap<String, Track>()
+        o.optJSONArray("x")?.let { xa -> for (i in 0 until xa.length()) { val x = xa.getJSONObject(i)
+            ext[x.getString("u")] = Track(uri = android.net.Uri.parse(x.getString("u")), fileName = "preview.mp3", title = x.optString("t").ifEmpty { null },
+                artist = x.optString("a").ifEmpty { null }, album = x.optString("l").ifEmpty { null }, durationMs = 30_000, artUrl = x.optString("c").ifEmpty { null }) } }
+        val tracks = (0 until arr.length()).mapNotNull { byUri[arr.getString(it)] ?: ext[arr.getString(it)] }
         val rs = o.optJSONObject("r"); val reasons = HashMap<String, String>()
         rs?.keys()?.forEach { k -> reasons[k] = rs.getString(k) }
         val counts = if (kind == "ranking") PlayHistory.counts(ctx) else emptyMap()
@@ -120,6 +127,8 @@ object SmartLists {
         val o = org.json.JSONObject().put("sig", signature(all)).put("app", appVersion(ctx)).put("day", today()).put("st", stamp(ctx, kind)).put("n", r.note)
             .put("u", org.json.JSONArray().apply { r.tracks.forEach { put(it.uri.toString()) } })
             .put("r", org.json.JSONObject().apply { r.reasons.forEach { (k, v) -> put(k, v) } })
+            .put("x", org.json.JSONArray().apply { r.tracks.filter(MusicWeb::isPreview).forEach { t ->
+                put(org.json.JSONObject().put("u", t.uri.toString()).put("t", t.title ?: "").put("a", t.artist ?: "").put("l", t.album ?: "").put("c", t.artUrl ?: "")) } })
         runCatching { file(ctx, kind).writeText(o.toString()) }
     }
 
@@ -148,7 +157,7 @@ object SmartLists {
     /** 同じ曲の別ファイル（アルバムとベスト盤など）が一覧に二度出ないようにする（先に出た方を残す）。 */
     private fun dedupe(r: Result): Result {
         val seen = HashSet<String>()
-        val l = r.tracks.filter { it.live || it.podcast || seen.add(ShuffleOrder.songKey(it)) }
+        val l = r.tracks.filter { it.live || it.podcast || MusicWeb.isPreview(it) || seen.add(ShuffleOrder.songKey(it)) }
         return if (l.size == r.tracks.size) r else r.copy(tracks = l)
     }
 
@@ -159,6 +168,7 @@ object SmartLists {
             Result(l, if (l.isEmpty()) tr("Songs you play for 30 seconds or more are counted.") else tr("Counted when you play a song for 30 seconds or more."), c)
         }
         "recommend" -> try { Recommend.build(ctx, all) } finally { Recommend.progress.value = "" }
+        "discover" -> MusicWeb.discover(ctx, all)
         "shuffle" -> {
             // 一巡するまで同じ曲をかけない：まだかけていない曲を先に、かけた曲は後ろへ（ShuffleOrder）。ラジオ・ポッドキャストは入れない
             val pool = all.filter { !it.live && !it.podcast }

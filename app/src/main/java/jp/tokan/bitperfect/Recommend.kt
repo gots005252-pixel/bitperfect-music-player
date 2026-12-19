@@ -18,6 +18,10 @@ import kotlin.math.sqrt
  *   - 30 秒未満で飛ばした曲（スキップ）を減点。よく飛ばすアーティストも減点
  *   - 聴いた曲 60 曲はすべて調・テンポを解析。グループ分けは各項目を標準化して効き方をそろえる
  *   - 調・テンポを解析しなかった候補は「中くらい」の点にする（解析した曲だけが得をしないように）
+ *  版 182：
+ *   - 曲の知名度（Deezer の人気度、MusicWeb）をグループ分けの項目と点数に加えた。グループごとに「ふだん聴く曲の知名度」に近い曲ほど高い点
+ *     （ヒット曲をよく聴くグループにはヒット曲、隠れた名曲を聴くグループには知名度の低い曲）。調べていない曲は中くらいの点
+ *   - 5 秒未満で送った曲（素早いスキップ）も軽く減点（それまでは見回りの間隔のせいで記録から抜けていた）
  * 調・テンポの解析結果はメモリ上だけ。最近 2 日に聴いた曲・最近 7 日に飛ばした曲は外す。
  */
 object Recommend {
@@ -46,6 +50,7 @@ object Recommend {
         val slot: DoubleArray,                           // 時間帯ごとの再生の割合（朝・昼・夜・深夜）
     ) {
         var energy: String? = null                       // 全体より勢いがある／落ち着いている（ラベル用）
+        var famMean: Double? = null; var famSd = 0.15     // 知名度（0〜1）
         fun label(): String = listOfNotNull(
             area.maxByOrNull { it.value }?.key?.let { areaName(it) },
             voice.maxByOrNull { it.value }?.takeIf { it.value >= 0.5 }?.key?.let { voiceName(it) },
@@ -96,6 +101,7 @@ object Recommend {
         val counts = PlayHistory.counts(ctx)
         val plays = PlayHistory.recent(ctx) // 新しい順 (uri, 時刻)
         val skips = PlayHistory.skips(ctx)
+        val qskips = PlayHistory.quickSkips(ctx)
         val now = System.currentTimeMillis()
 
         // 1. 聴いた曲の重み：最近の再生（半減期 14 日）＋ 回数（対数で頭打ち）。よく飛ばす曲は軽く
@@ -109,9 +115,10 @@ object Recommend {
         }
         for ((u, c) in counts) if (u in byUri) w[u] = (w[u] ?: 0.0) + 0.3 * ln(1.0 + c)
         for ((u, sk) in skips) w[u]?.let { w[u] = it / (1 + 0.5 * sk.first) }
+        for ((u, sk) in qskips) w[u]?.let { w[u] = it / (1 + 0.15 * sk.first) }
         if (w.isEmpty()) return SmartLists.Result(emptyList(), tr("Play some songs first. Recommendations follow the songs you listen to (30 seconds or more)."))
         progress.value = tr("Collecting what you play…")
-        PlaylistLog.line("seeds: ${w.size} songs (recent plays ${plays.size}, counted ${counts.size}, skipped ${skips.size})")
+        PlaylistLog.line("seeds: ${w.size} songs (recent plays ${plays.size}, counted ${counts.size}, skipped ${skips.size}, quick-skipped ${qskips.size})")
 
         // 2. ライブラリ全体の割合（比べる基準）
         val areaOf = HashMap<String, String>(); val voiceOfT = HashMap<String, String>(); val langOfT = HashMap<String, String>()
@@ -125,10 +132,19 @@ object Recommend {
         // 3. よく聴いた 60 曲をすべて解析してから、グループ分け
         val top = w.entries.sortedByDescending { it.value }.take(SEEDS)
         val prof = analyse(ctx, top.mapNotNull { byUri[it.key] }, 30_000, "songs you play")
+        progress.value = tr("Looking up how well-known the songs are…")
+        val famNew = MusicWeb.lookup(ctx, top.mapNotNull { byUri[it.key] }, 15_000)
         val seeds = top.map { (u, x) -> val t = byUri[u]!!; Seed(t, x, areaOf[u]!!, voiceOfT[u]!!, langOfT[u]!!, ln(t.durationMs / 1000.0), prof[u], slotPlays[u] ?: DoubleArray(4)) }
         val g = tasteOf(seeds, 1.0, null)
         val totW = seeds.sumOf { it.w }
-        val clusters = cluster(seeds).map { tasteOf(it, it.sumOf { s -> s.w } / totW, g) }.sortedByDescending { it.share }
+        fun famStat(grp: List<Seed>, t: Taste, fb: Taste?) {
+            val v = grp.mapNotNull { sd -> MusicWeb.fame(ctx, sd.t)?.let { sd.w to it } }; val vw = v.sumOf { it.first }
+            if (v.size >= 3 && vw > 0) { val m = v.sumOf { it.first * it.second } / vw
+                t.famMean = m; t.famSd = sqrt(v.sumOf { it.first * (it.second - m) * (it.second - m) } / vw).coerceAtLeast(0.06) }
+            else if (fb != null) { t.famMean = fb.famMean; t.famSd = fb.famSd }
+        }
+        famStat(seeds, g, null)
+        val clusters = cluster(ctx, seeds).map { grp -> tasteOf(grp, grp.sumOf { s -> s.w } / totW, g).also { famStat(grp, it, g) } }.sortedByDescending { it.share }
         for (c in clusters) if (c.loudMean != null && g.loudMean != null) c.energy = when {
             c.loudMean - g.loudMean > 1.5 || (c.brightMean != null && g.brightMean != null && c.brightMean - g.brightMean > g.brightSd) -> tr("energetic")
             c.loudMean - g.loudMean < -1.5 -> tr("calm"); else -> null }
@@ -140,7 +156,8 @@ object Recommend {
         PlaylistLog.line("listened: area ${g.area.fmt()}; voice ${g.voice.fmt()}; lyrics ${g.lang.fmt()}; analysed ${prof.size}/${seeds.size}" +
             (g.loudMean?.let { "; loudness %.1f dB ±%.1f".format(it, g.loudSd) } ?: "") + (g.brightMean?.let { "; brightness %.0f Hz ±%.0f".format(it, g.brightSd) } ?: ""))
         PlaylistLog.line("library: lyrics ${baseLang.fmt()}")
-        clusters.forEachIndexed { i, c -> PlaylistLog.line("group ${i + 1} (${pct(c.share)}): ${c.label()}; voice ${c.voice.fmt()}; artists ${c.artist.entries.sortedByDescending { it.value }.take(3).joinToString { "${it.key} ${pct(it.value)}" }}") }
+        PlaylistLog.line("fame: known for ${seeds.count { MusicWeb.fame(ctx, it.t) != null }}/${seeds.size} (looked up $famNew now)" + (g.famMean?.let { "; songs you play %.2f ±%.2f".format(it, g.famSd) } ?: ""))
+        clusters.forEachIndexed { i, c -> PlaylistLog.line("group ${i + 1} (${pct(c.share)}): ${c.label()}; fame ${c.famMean?.let { "%.2f".format(it) } ?: "?"}; voice ${c.voice.fmt()}; artists ${c.artist.entries.sortedByDescending { it.value }.take(3).joinToString { "${it.key} ${pct(it.value)}" }}") }
 
         // 4. 候補：最近 2 日に聴いた曲・7 日以内に飛ばした曲は外す
         // 同じ曲の別ファイル（アルバムとベスト盤など）も外す。30 秒未満でも、かけ始めた曲は「聴いた」とみなす（ShuffleOrder の記録）
@@ -152,11 +169,12 @@ object Recommend {
         val aPlays = HashMap<String, Int>(); val aSkips = HashMap<String, Int>()
         for ((u, c) in counts) byUri[u]?.let { aPlays.merge(ArtistRegion.key(it.displayArtist), c) { a, b -> a + b } }
         for ((u, sk) in skips) byUri[u]?.let { aSkips.merge(ArtistRegion.key(it.displayArtist), sk.first) { a, b -> a + b } }
+        for ((u, sk) in qskips) byUri[u]?.let { aSkips.merge(ArtistRegion.key(it.displayArtist), (sk.first + 1) / 3) { a, b -> a + b } } // 素早いスキップは 3 回で 1 回分
         fun skipPenalty(t: Track): Double {
             val own = skips[t.uri.toString()]?.first ?: 0
             val a = ArtistRegion.key(t.displayArtist); val sk = aSkips[a] ?: 0
             val ar = if (sk >= 3) sk.toDouble() / (sk + (aPlays[a] ?: 0)) else 0.0
-            return 0.08 * minOf(own, 3) + 0.15 * ar
+            return 0.08 * minOf(own, 3) + 0.03 * minOf(qskips[t.uri.toString()]?.first ?: 0, 3) + 0.15 * ar
         }
 
         val metaTop = clusters.map { c -> cands.map { t -> val u = t.uri.toString()
@@ -167,6 +185,9 @@ object Recommend {
             if (lf > 0.8 && langOfT[u] != (if (areaOf[u] == "JP") "ja" else "en")) why += langName(langOfT[u]!!) // 地域から思うのと違う言語のときだけ理由に出す
             Cand(t, s - skipPenalty(t), why) }.sortedByDescending { it.s } }
         val cprof = analyse(ctx, metaTop.flatMap { l -> l.take(PER_CLUSTER_AUDIO).map { it.t } }, 25_000, "candidates")
+        progress.value = tr("Looking up how well-known the songs are…")
+        val famC = MusicWeb.lookup(ctx, metaTop.flatMap { l -> l.take(40).map { it.t } }, 20_000)
+        PlaylistLog.line("fame: $famC candidates looked up now")
         PlaylistLog.line("audio: ${cprof.size} candidates analysed")
 
         // 5. グループごとに調・テンポを足して並べ直す（解析していない曲は中くらいの点）
@@ -189,6 +210,13 @@ object Recommend {
                     val fb = if (p == null || p.bright <= 0 || c.brightMean == null) 0.5 else { val z = (p.bright - c.brightMean) / c.brightSd; exp(-0.5 * z * z) }
                     s += 0.06 * fl + 0.06 * fb
                     if (p != null && fl > 0.7 && fb > 0.7 && c.energy != null) why += c.energy!!
+                }
+                // 知名度：グループでふだん聴く曲の知名度に近いほど高い点（調べていない曲は中くらい）
+                c.famMean?.let { fm ->
+                    val f = MusicWeb.fame(ctx, m.t)
+                    val fit = if (f == null) 0.5 else { val z = (f - fm) / c.famSd; exp(-0.5 * z * z) }
+                    s += 0.10 * fit
+                    if (f != null && fit > 0.7) { if (f >= 0.85) why += tr("well-known song") else if (f < 0.55) why += tr("lesser-known song") }
                 }
                 Cand(m.t, s, why)
             }.sortedByDescending { it.s }.take(120)
@@ -230,13 +258,14 @@ object Recommend {
             clusters.take(4).mapIndexed { i, c -> I18n.f("Group {0}", i + 1) + " " + pct(c.share) + ": " + c.label() }.joinToString("\n") +
             (if (clusters.size > 4) "\n" + I18n.f("…and {0} more groups (see the log)", clusters.size - 4) else "") + "\n" +
             tr("Compared with your whole library. Songs you skip (under 30 seconds) count against.") + "\n" +
+            tr("How well-known a song is (Deezer popularity) is matched to what you play in each group.") + "\n" +
             (if (useSlot) I18n.f("More of what you usually play in the {0}.", slotName(nowSlot)) + "\n" else "") +
             tr("Songs played in the last 2 days are left out. Changes daily.")
         return SmartLists.Result(out, note, reasons = reasons)
     }
 
     /** 聴いた曲の傾向でグループ分け（重み付き k-means）。各項目は標準化し、効き方の重みをそろえる。分からない値は平均（0）。 */
-    private fun cluster(seeds: List<Seed>): List<List<Seed>> {
+    private fun cluster(ctx: Context, seeds: List<Seed>): List<List<Seed>> {
         val n = seeds.size
         val k = Math.round(n / 10.0).toInt().coerceIn(1, MAX_K) // 聴いた曲 10 曲ごとに 1 グループが目安
         if (k == 1) return listOf(seeds)
@@ -250,9 +279,11 @@ object Recommend {
             if (s.voice.isEmpty()) nan else if (s.voice == "X") 1.0 else 0.0, if (s.voice.isEmpty()) nan else if (s.voice == "I") 1.0 else 0.0,
             s.prof?.loud?.takeIf { it != 0.0 } ?: nan, s.prof?.bright?.takeIf { it > 0 } ?: nan,
             if (s.lang == "ja") 1.0 else 0.0, if (s.lang == "en") 1.0 else 0.0, if (s.lang != "ja" && s.lang != "en") 1.0 else 0.0,
+            MusicWeb.fame(ctx, s.t) ?: nan,
         ) }
         // 列：長さ・年・短調・テンポ・地域 3・声 4・音の大きさ・明るさ・歌詞の言語 3（地域と重なりやすいので軽め）
-        val colW = doubleArrayOf(1.0, 0.8, 0.8, 0.8, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.8, 0.7, 0.4, 0.4, 0.4)
+        // 最後の列：知名度（版182）
+        val colW = doubleArrayOf(1.0, 0.8, 0.8, 0.8, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.8, 0.7, 0.4, 0.4, 0.4, 0.7)
         val dim = colW.size
         val f = Array(n) { DoubleArray(dim) }
         for (d in 0 until dim) {

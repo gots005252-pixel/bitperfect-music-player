@@ -47,6 +47,9 @@ object ShuffleOrder {
     private val artistSplit = Regex("(?i)\\s+(feat\\.?|ft\\.?|featuring|with|vs\\.?)\\s+|\\s*[×,、/／&＆;]\\s*|\\s+and\\s+")
 
     /** 主なアーティスト（feat.・& などの後ろは外す）の鍵。 */
+    /** 主なアーティスト名（feat.・& などの前）。表示・検索用。 */
+    fun mainArtist(name: String): String = (name.split(artistSplit).firstOrNull { it.isNotBlank() } ?: name).trim()
+
     fun artistKey(name: String): String {
         val first = name.split(artistSplit).firstOrNull { it.isNotBlank() } ?: name
         return ArtistRegion.key(first).ifEmpty { ArtistRegion.key(name) }

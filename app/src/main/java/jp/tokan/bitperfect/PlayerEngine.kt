@@ -249,8 +249,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 val cur = st.current ?: continue
                 if (st.playState == PlayState.PLAYING || st.playState == PlayState.PAUSED) runCatching { PlayHistory.saveLast(ctx, st.queue, st.index, st.positionMs, st.shuffle) }
                 if (cur.uri != lastUri) {
-                    // 前の曲を 30 秒未満で離れた（曲の終わりまで聴いたのではない）＝スキップ。おすすめで減点に使う
-                    lastTrack?.let { lt -> if (heard in 5..25 && !counted && !lt.podcast && !lt.live && !lt.isRemote && lt.durationMs > 45_000) runCatching { PlayHistory.skip(ctx, lt.uri) } }
+                    // スキップの記録は曲を送った瞬間に行う（noteLeave。版182）。5 秒ごとの見回りでは、素早く送った曲が抜け落ちていた
                     lastUri = cur.uri; heard = 0; counted = false
                 }
                 lastTrack = cur
@@ -392,7 +391,7 @@ class PlayerEngine private constructor(private val app: Application) {
     fun playEpisodes(list: List<Track>, i: Int) = playList(list, i, startMs = Podcasts.resumeAt(list[i]))
 
     /** キューの i 番目を再生（ポッドキャストは続きから）。 */
-    fun playAt(i: Int) = playIndex(i, startFor(i))
+    fun playAt(i: Int) { if (i != _state.value.index) noteLeave("picked another song"); playIndex(i, startFor(i)) }
 
     /** キューの i 番目を始める位置（ポッドキャストは続きから、曲は頭から）。 */
     private fun startFor(i: Int): Long = _state.value.queue.getOrNull(i)?.takeIf { it.podcast }?.let(Podcasts::resumeAt) ?: 0
@@ -580,8 +579,25 @@ class PlayerEngine private constructor(private val app: Application) {
         _state.update { it.copy(playState = PlayState.PLAYING) }
     }
 
+    /** 再生中の曲を何秒聴いたかの起点（playIndex の開始位置）。 */
+    private var leaveBase = 0L
+
+    /**
+     * 利用者が曲を送った・選び直した（next・previous・一覧から選ぶ）ときに呼ぶ。30 秒未満ならスキップとして記録
+     * （5 秒未満は「素早いスキップ」として別に数える）。曲の終わりで次へ進んだときは呼ばない。
+     */
+    private fun noteLeave(how: String) {
+        val s = _state.value; val t = s.current ?: return
+        if (s.playState != PlayState.PLAYING && s.playState != PlayState.PAUSED && s.playState != PlayState.LOADING) return
+        val heard = (s.positionMs - leaveBase).coerceAtLeast(0)
+        DiagLog.add("control", "$how after ${heard / 1000}s")
+        if (heard < 30_000 && !t.podcast && !t.live && !t.isRemote && t.durationMs > 45_000)
+            runCatching { PlayHistory.skip(ctx, t.uri, quick = heard < 5_000) }
+    }
+
     fun next() {
         val s = _state.value
+        noteLeave("next")
         if (s.index < s.queue.lastIndex) playIndex(s.index + 1, startFor(s.index + 1))
         else if (s.repeat == Repeat.ALL && s.queue.isNotEmpty()) { reshuffleForRepeat(); playIndex(0, startFor(0)) }
     }
@@ -598,7 +614,7 @@ class PlayerEngine private constructor(private val app: Application) {
     /** 3 秒以上再生していれば曲の頭へ、そうでなければ前の曲へ。 */
     fun previous() {
         val s = _state.value
-        if (s.positionMs > 3000 || s.index <= 0) seekTo(0) else playIndex(s.index - 1, startFor(s.index - 1))
+        if (s.positionMs > 3000 || s.index <= 0) seekTo(0) else { noteLeave("previous"); playIndex(s.index - 1, startFor(s.index - 1)) }
     }
 
     fun seekTo(ms: Long) {
@@ -631,8 +647,32 @@ class PlayerEngine private constructor(private val app: Application) {
     }
 
     /** キューの i 番目を startMs から開く。paused = true なら、準備だけして一時停止の状態で止めておく。 */
-    fun playIndex(i: Int, startMs: Long = 0, paused: Boolean = false) {
-        val track = _state.value.queue.getOrNull(i) ?: return
+    fun playIndex(i: Int, startMs: Long = 0, paused: Boolean = false) = playIndex(i, startMs, paused, false)
+
+    /** 試聴の URL（鳴らせる形）→ キューに入れたときの試聴の曲。もう一度かけるときは URL を取り直す。 */
+    private val previewOf = java.util.concurrent.ConcurrentHashMap<String, Track>()
+
+    private fun playIndex(i: Int, startMs: Long, paused: Boolean, resolved: Boolean) {
+        val track = _state.value.queue.getOrNull(i)?.let { if (resolved) it else previewOf[it.uri.toString()] ?: it } ?: return
+        // 持っていない曲の試聴：鳴らす直前に試聴の URL を取り直す（時間で切れるため。版182）
+        if (!resolved && MusicWeb.isPreview(track)) {
+            stop(); loadJob?.cancel()
+            _state.update { it.copy(index = i, playState = PlayState.LOADING, positionMs = 0, durationMs = 30_000, route = "Loading", routeOk = null) }
+            loadJob = scope.launch {
+                val u = withContext(Dispatchers.IO) { MusicWeb.resolvePreview(track) }
+                if (_state.value.index != i) return@launch
+                if (u == null) {
+                    addMessage("No preview for “${track.displayTitle}”. Skipping to the next song.")
+                    if (i < _state.value.queue.lastIndex) playIndex(i + 1) else _state.update { it.copy(playState = PlayState.IDLE, route = "Cannot play", routeOk = false) }
+                    return@launch
+                }
+                previewOf[u.toString()] = track
+                _state.update { st -> st.copy(queue = st.queue.toMutableList().also { q -> q[i] = track.copy(uri = u) }) }
+                playIndex(i, 0, paused, true)
+            }
+            return
+        }
+        leaveBase = startMs
         stop()
         loadJob?.cancel()
         measureJob?.cancel()

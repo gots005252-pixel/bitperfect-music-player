@@ -1,4 +1,4 @@
-# Tuneingam 引き継ぎメモ（版182 = build-224、2026-12-19）
+# Tuneingam 引き継ぎメモ（版183 = build-225、2026-12-19）
 
 詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜181 の差分と次の一手だけ。
 
@@ -20,11 +20,16 @@
 - 版182：起動時の広告（AdMob、AdGate.kt）を削除。play-services-ads を外し、TextScan の ModuleInstall 用に play-services-base を明示。CI の ADMOB_* 変数も削除。
   - カラオケに「ガイドボーカル」（ToneSettings.karaokeGuide、Karaoke.depth = GUIDE_DEPTH 0.6 → 歌声 約 −8 dB）。ウォークマンの効果強／効果弱に相当。prefs "toneKaraokeGuide"。
 
-## カラオケの次の段階（方針のみ、未着手）
-- キー変更（±半音、テンポそのまま）。ウォークマンのカラオケの柱。ステムがあれば伴奏だけに位相ボコーダーをかけられ、音質が良い。
-- ステム分離：HT-Demucs（MIT）の ONNX を ONNX Runtime Android で実行。充電中・待機中に WorkManager で1曲ずつ解析し、歌声ステムだけ FLAC で保存（伴奏 = 原音 − 歌声×深さ）。モデルは初回だけ別途ダウンロード。まず Pixel 9a で1曲の処理時間と電池を測る試作から。
+- カラオケは強・弱（½）の2段階で現状維持。ステム分離は断念（ユーザー判断）。
+- 版183（ログの 12:41・12:45 に数秒おきの曲送りが連続していた件から）：
+  - スキップは5秒ごとの見回りで判定していたため、5秒未満で送った曲が記録から抜けていた → next・previous・一覧から選ぶ瞬間に記録（PlayerEngine.noteLeave、DiagLog に「next after Ns」）。5秒未満は PlayHistory "qskips"（素早いスキップ、軽く減点）。
+  - 曲を素早く送ると、止めた前の AudioTrack の routing 通知（routed to unknown）が後から届いていた → PcmPlayer で今の track のものだけ伝える。
+  - 知名度：MusicWeb.kt（Deezer の rank → 0〜1、filesDir/popularity.json に30日）。Recommend のグループ分けの列と点数（0.10、グループの知名度に近いほど高い）に追加。
+  - 持っていない曲のおすすめ（SmartLists "discover"）：よく聴くアーティスト12組 → Deezer の人気曲（持っていない曲）と似たアーティストの人気曲。uri は https://api.deezer.com/track/<id>、再生直前に試聴 URL を取り直す（時間で切れる。無ければ iTunes JP）。保存は "x" 配列に曲情報。
 
 ## 未確認（実機待ち）
+- 版183：日本から Deezer の検索・試聴が使えるか（使えなければ知名度は全部「中くらい」になり、未所持の一覧は「つながりませんでした」になる。その場合は iTunes を主にする）。
+- 版183：前回の続きの再生で試聴の曲が先頭だと、URL が切れていて次の曲へ進む（既知の小さな問題）。
 - 版181：VSX-S510 が SetNext に対応するか（ログに「next song sent ahead」→「moved on to the next song without a gap」が出れば成功。「does not accept」なら非対応）。
 - 版178〜180 はどれも実機で試していない。特に DLNA（VSX-S510、192.168.0.13:8080）の途切れが減ったか。
 - 12/12 16:40 の main スレッドの NPE（state=LOADING、出力なし）は原因不明。版179から [crash] に実際のクラス名・行番号が出るので、再発したらそこから直す。

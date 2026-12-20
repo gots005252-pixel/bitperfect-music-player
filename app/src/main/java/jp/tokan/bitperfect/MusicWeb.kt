@@ -25,7 +25,7 @@ object MusicWeb {
     private val gate = Any()
     private var lastCall = 0L
 
-    private fun get(url: String): JSONObject? {
+    private fun get(url: String, lang: String = "en"): JSONObject? {
         Lan.require(url)
         if (url.startsWith("https://api.deezer.com")) synchronized(gate) {
             val wait = lastCall + 110 - System.currentTimeMillis()
@@ -35,7 +35,7 @@ object MusicWeb {
         val c = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 6000; readTimeout = 10000
             setRequestProperty("User-Agent", UA); setRequestProperty("Accept", "application/json")
-            setRequestProperty("Accept-Language", "en") // 洋楽の名前をカタカナにされないように（版186）
+            setRequestProperty("Accept-Language", lang) // Deezer は言語で名前を変える（ja：洋楽はカタカナ、en：邦楽はローマ字）。版187
         }
         try {
             if (c.responseCode != 200) return null
@@ -130,8 +130,10 @@ object MusicWeb {
             }
             return b ?: if (strict) a.getJSONObject(0) else null
         }
-        get("https://api.deezer.com/search?q=" + enc("artist:\"$artist\" track:\"$title\"") + "&limit=5")?.let { o -> best(o.optJSONArray("data"), true)?.let { return it } }
-        return get("https://api.deezer.com/search?q=" + enc("$artist $title") + "&limit=5")?.let { o -> best(o.optJSONArray("data"), false) }
+        val strict = "https://api.deezer.com/search?q=" + enc("artist:\"$artist\" track:\"$title\"") + "&limit=5"
+        get(strict, "ja")?.let { o -> best(o.optJSONArray("data"), true)?.let { return it } }
+        get(strict, "en")?.let { o -> best(o.optJSONArray("data"), true)?.let { return it } }
+        return get("https://api.deezer.com/search?q=" + enc("$artist $title") + "&limit=5", "ja")?.let { o -> best(o.optJSONArray("data"), false) }
     }
 
     /** 持っている曲の Deezer の ID と（アーティスト ID → 曲名）。調べ終えた曲だけ。 */
@@ -222,16 +224,32 @@ object MusicWeb {
     private fun artistId(name: String): Long? {
         val n = norm(name)
         synchronized(artistIds) { if (artistIds.containsKey(n)) return artistIds[n] }
-        val a = get("https://api.deezer.com/search/artist?q=" + enc(name) + "&limit=3")?.optJSONArray("data")
         var id: Long? = null
-        if (a != null) {
+        for (lang in listOf("ja", "en")) { // 日本語の名前は ja でないと一致しない（版187）
+            val a = get("https://api.deezer.com/search/artist?q=" + enc(name) + "&limit=3", lang)?.optJSONArray("data") ?: continue
             val list = (0 until a.length()).map { a.getJSONObject(it) }
             id = list.firstOrNull { norm(it.optString("name")) == n }?.optLong("id")
                 ?: list.firstOrNull()?.takeIf { norm(it.optString("name")).let { x -> x.isNotEmpty() && (x.contains(n) || n.contains(x)) } }?.optLong("id")
+            if (id != null) break
         }
         synchronized(artistIds) { artistIds[n] = id }
         return id
     }
+
+    /** 同じ一覧を日本語で取り直した名前（曲 ID → 曲名・アーティスト名）。持っている曲の見分けと表示に使う（版187）。 */
+    private fun jaNames(url: String): Map<Long, Pair<String, String>> {
+        val arr = runCatching { get(url, "ja") }.getOrNull()?.optJSONArray("data") ?: return emptyMap()
+        return (0 until arr.length()).map { arr.getJSONObject(it) }.filter { it.optLong("id") > 0 }
+            .associate { it.optLong("id") to (it.optString("title") to it.optJSONObject("artist")?.optString("name").orEmpty()) }
+    }
+
+    /**
+     * 表示する曲：邦楽は日本語の名前で（ローマ字にならないように）。邦楽かどうかは、よく聴くアーティストの名前が日本語か、
+     * 日本語の名前にひらがな・漢字があるかで見る（洋楽のカタカナ表記はカタカナだけなので英語のまま）。
+     */
+    private fun shownTrack(t: Track, ja: Pair<String, String>?, preferJa: Boolean = false): Track =
+        if (ja != null && ja.first.isNotBlank() && (preferJa || (ja.first + ja.second).any { it in '\u3040'..'\u309F' || it in '\u4E00'..'\u9FFF' }))
+            t.copy(title = ja.first, artist = ja.second.ifEmpty { t.artist }) else t
 
     /** アーティストのアルバムの発売年（アルバム ID → 年）と、新しい順のアルバム（ID・年）。 */
     private fun albumsOf(id: Long): Pair<Map<Long, Int>, List<Pair<Long, Int>>> {
@@ -249,7 +267,7 @@ object MusicWeb {
      * 点 = アーティストの重み ＋ 年代（ふだん聴く曲の発売年に近いほど高い）＋ そのアーティストの中での知名度
      *    ＋ 知名度の好み（知名度の分かる曲が 30 曲以上のときだけ）。
      * 持っている曲は Deezer の曲 ID、Deezer のアーティスト ID と曲名、ライブラリの曲名で外す（Deezer は洋楽名をカタカナで返すことがある）。
-     * 一つのアーティストから広がる曲は全体の 1/5 まで。
+     * 一つのアーティストから広がる曲は 4〜12 曲（よく聴くアーティストほど多く）。日本語・英語の両方の名前で照合する（版187）。
      */
     fun discover(ctx: Context, all: List<Track>): SmartLists.Result {
         val local = all.filter { !it.isRemote && !it.live && !it.podcast }
@@ -270,18 +288,20 @@ object MusicWeb {
         val fav = w.entries.filter { it.value > 0 }.sortedByDescending { it.value }.take(12)
         if (fav.isEmpty()) return SmartLists.Result(emptyList(), tr("Play some songs first. Recommendations follow the songs you listen to (30 seconds or more)."))
         val wMax = fav.first().value
-        val deadline = now + 55_000
+        val deadline = now + 60_000
 
         // 持っている曲を Deezer で照合しておく（よく聴くアーティストの曲から。15 秒まで）
         val favKeys = fav.map { it.key }.toSet()
         val mine = local.filter { ShuffleOrder.artistKey(it.displayArtist) in favKeys }.sortedByDescending { w[ShuffleOrder.artistKey(it.displayArtist)] ?: 0.0 }
-        val looked = runCatching { lookup(ctx, mine, 15_000) }.getOrDefault(0)
+        val looked = runCatching { lookup(ctx, mine, 6_000) }.getOrDefault(0)
         val (ownIds, ownByA) = ownedDeezer(ctx, local)
         val owned = local.mapTo(HashSet()) { ShuffleOrder.songKey(it) }
         val ownTitles = HashMap<String, HashSet<String>>() // アーティスト → 曲名
         for (t in local) ownTitles.getOrPut(ShuffleOrder.artistKey(t.displayArtist)) { HashSet() } += core(t.displayTitle)
-        fun isOwned(d: JSONObject, t: Track, vararg keys: String): Boolean {
+        fun isOwned(d: JSONObject, t: Track, ja: Pair<String, String>?, vararg keys: String): Boolean {
             if (d.optLong("id") in ownIds) return true
+            if (ja != null) { val jt = core(ja.first); val jk = ShuffleOrder.artistKey(ja.second)
+                if (ownTitles[jk]?.contains(jt) == true || keys.any { ownTitles[it]?.contains(jt) == true } || ownTitles[ShuffleOrder.artistKey(t.displayArtist)]?.contains(jt) == true) return true }
             val ct = coreTitle(d)
             if (ownByA[d.optJSONObject("artist")?.optLong("id") ?: 0L]?.contains(ct) == true) return true
             if (ShuffleOrder.songKey(t) in owned) return true
@@ -316,30 +336,32 @@ object MusicWeb {
         fun score(aw: Double, y: Int, rank: Int, top: Int, i: Int, step: Double) =
             0.40 * aw + 0.35 * era(y) + 0.10 * famRel(rank, top) + 0.10 * famLike(rank) - step * i
         val relScore = HashMap<Long, Double>(); val relName = HashMap<Long, String>(); val relFrom = HashMap<Long, String>()
-        var reached = false
+        var reached = false; val missing = ArrayList<String>()
         for ((a, wa) in fav) {
             if (System.currentTimeMillis() > deadline) break
-            val id = runCatching { artistId(shown[a] ?: a) }.getOrNull() ?: continue
+            val id = runCatching { artistId(shown[a] ?: a) }.getOrNull() ?: run { missing += shown[a] ?: a; null } ?: continue
             reached = true
             val aw = wa / wMax
             val (years, albums) = albumsOf(id)
             // ② よく聴くアーティストの持っていない人気曲
-            runCatching { get("https://api.deezer.com/artist/$id/top?limit=20") }.getOrNull()?.optJSONArray("data")?.let { arr ->
+            val topUrl = "https://api.deezer.com/artist/$id/top?limit=20"; val jaTop = jaNames(topUrl)
+            runCatching { get(topUrl) }.getOrNull()?.optJSONArray("data")?.let { arr ->
                 val top = (0 until arr.length()).maxOfOrNull { arr.getJSONObject(it).optInt("rank") } ?: 0
                 for (i in 0 until arr.length()) { val d = arr.getJSONObject(i)
                     val y = years[d.optJSONObject("album")?.optLong("id") ?: 0L] ?: 0
-                    val t = previewTrack(d, shown[a], y) ?: continue; if (isOwned(d, t, a)) continue
-                    cands += C(t, score(aw, y, d.optInt("rank"), top, i, 0.008), I18n.f("{0}: a song you don’t have", shown[a] ?: ""), a) }
+                    val t = previewTrack(d, shown[a], y) ?: continue; val ja = jaTop[d.optLong("id")]; if (isOwned(d, t, ja, a)) continue
+                    cands += C(shownTrack(t, ja, SmartLists.hasJa(shown[a] ?: "")), score(aw, y, d.optInt("rank"), top, i, 0.008), I18n.f("{0}: a song you don’t have", shown[a] ?: ""), a) }
             }
             // ③ 新しいアルバム（3 年以内、新しい順に 2 枚）。新しい曲をよく聴く人ほど高い点
             for ((alb, y) in albums.filter { it.second >= thisYear - 3 }.take(2)) {
                 if (System.currentTimeMillis() > deadline) break
-                runCatching { get("https://api.deezer.com/album/$alb/tracks?limit=25") }.getOrNull()?.optJSONArray("data")?.let { arr ->
+                val albUrl = "https://api.deezer.com/album/$alb/tracks?limit=25"; val jaAlb = jaNames(albUrl)
+                runCatching { get(albUrl) }.getOrNull()?.optJSONArray("data")?.let { arr ->
                     val top = (0 until arr.length()).maxOfOrNull { arr.getJSONObject(it).optInt("rank") } ?: 0
                     val order = (0 until arr.length()).map { arr.getJSONObject(it) }.sortedByDescending { it.optInt("rank") }
                     for ((i, d) in order.withIndex()) {
-                        val t = previewTrack(d, shown[a], y) ?: continue; if (isOwned(d, t, a)) continue
-                        cands += C(t, score(aw, y, d.optInt("rank"), top, i, 0.015) + 0.05 + 0.15 * (newShare * 3).coerceAtMost(1.0),
+                        val t = previewTrack(d, shown[a], y) ?: continue; val ja = jaAlb[d.optLong("id")]; if (isOwned(d, t, ja, a)) continue
+                        cands += C(shownTrack(t, ja, SmartLists.hasJa(shown[a] ?: "")), score(aw, y, d.optInt("rank"), top, i, 0.015) + 0.05 + 0.15 * (newShare * 3).coerceAtMost(1.0),
                             I18n.f("{0}: new release", shown[a] ?: ""), a) }
                 }
             }
@@ -351,6 +373,7 @@ object MusicWeb {
                     relScore[rid] = (relScore[rid] ?: 0.0) + inc; relName[rid] = d.optString("name") }
             }
         }
+        if (missing.isNotEmpty()) PlaylistLog.line("not found on Deezer: " + missing.joinToString())
         if (!reached) return SmartLists.Result(emptyList(), tr("Couldn’t reach the music service. Check the connection and try again."))
         val favIds = fav.mapNotNull { synchronized(artistIds) { artistIds[norm(shown[it.key] ?: it.key)] } }.toSet()
         val rel = relScore.entries.filter { it.key !in favIds }.sortedByDescending { it.value }.take(16)
@@ -359,26 +382,30 @@ object MusicWeb {
             if (System.currentTimeMillis() > deadline) break
             val name = relName[rid] ?: continue
             val rk = ShuffleOrder.artistKey(name)
-            val known = rk in ownTitles
+            val rUrl = "https://api.deezer.com/artist/$rid/top?limit=8"; val jaR = jaNames(rUrl)
+            val known = rk in ownTitles || ShuffleOrder.artistKey(jaR.values.firstOrNull()?.second ?: "") in ownTitles
             val root = relFrom[rid] ?: ""
             val years = albumsOf(rid).first
-            runCatching { get("https://api.deezer.com/artist/$rid/top?limit=8") }.getOrNull()?.optJSONArray("data")?.let { arr ->
+            runCatching { get(rUrl) }.getOrNull()?.optJSONArray("data")?.let { arr ->
                 val top = (0 until arr.length()).maxOfOrNull { arr.getJSONObject(it).optInt("rank") } ?: 0
                 for (i in 0 until arr.length()) { val d = arr.getJSONObject(i)
                     val y = years[d.optJSONObject("album")?.optLong("id") ?: 0L] ?: 0
-                    val t = previewTrack(d, name, y) ?: continue; if (isOwned(d, t, rk)) continue
+                    val ja = jaR[d.optLong("id")]
+                    val t = previewTrack(d, name, y) ?: continue; if (isOwned(d, t, ja, rk, ShuffleOrder.artistKey(ja?.second ?: ""))) continue
                     val why = if (known) I18n.f("{0}: a song you don’t have", name) else I18n.f("Similar to {0}", shown[root] ?: root)
-                    cands += C(t, score(rs / rMax, y, d.optInt("rank"), top, i, 0.012) + (if (known) 0.0 else 0.05), why, root) }
+                    cands += C(shownTrack(t, ja), score(rs / rMax, y, d.optInt("rank"), top, i, 0.012) + (if (known) 0.0 else 0.05), why, root) }
             }
         }
-        // 同じ曲の重なりを外し、アーティストごとに 3 曲まで、一つのアーティストから広がる曲は 12 曲まで、全部で 60 曲
+        // 同じ曲の重なりを外し、アーティストごとに 3 曲まで、一つのアーティストから広がる曲は 4〜12 曲まで（よく聴くほど多く）、全部で 60 曲
         val out = ArrayList<Track>(); val reasons = HashMap<String, String>(); val seen = HashSet<String>()
         val perA = HashMap<String, Int>(); val perRoot = HashMap<String, Int>()
+        // よく聴くアーティストほど多く（4〜12 曲）。偏り（声・年代）が一つのアーティストから広がらないように
+        fun rootCap(r: String) = 4 + Math.round(8 * ((w[r] ?: 0.0) / wMax).coerceIn(0.0, 1.0)).toInt()
         for (c in cands.sortedByDescending { it.s }) {
             if (out.size >= 60) break
             val k = ShuffleOrder.songKey(c.t); val ck = norm(c.t.displayArtist) + "|" + core(c.t.displayTitle)
             if (k in seen || ck in seen) continue
-            val a = ShuffleOrder.artistKey(c.t.displayArtist); if ((perA[a] ?: 0) >= 3 || (perRoot[c.root] ?: 0) >= 12) continue
+            val a = ShuffleOrder.artistKey(c.t.displayArtist); if ((perA[a] ?: 0) >= 3 || (perRoot[c.root] ?: 0) >= rootCap(c.root)) continue
             seen += k; seen += ck
             perA[a] = (perA[a] ?: 0) + 1; perRoot[c.root] = (perRoot[c.root] ?: 0) + 1; out += c.t; reasons[c.t.uri.toString()] = c.why
             PlaylistLog.line("  %.3f  %s / %s [%s]  %s".format(c.s, c.t.displayTitle, c.t.displayArtist, if (c.t.year > 0) c.t.year.toString() else "?", c.why))

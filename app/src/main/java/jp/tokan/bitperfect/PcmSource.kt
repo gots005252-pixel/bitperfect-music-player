@@ -132,6 +132,9 @@ private class WavSource(context: Context, uri: Uri, private val wav: WavInfo, st
 private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource {
     private val extractor = MediaExtractor()
     private lateinit var codec: MediaCodec
+    /** ALAC はデコーダーが無い機種（Pixel など）があるので、アプリ内で復号する。 */
+    private var alac: AlacDecoder? = null
+    private var packet = java.nio.ByteBuffer.allocate(0)
     private val bufInfo = MediaCodec.BufferInfo()
     private var inputDone = false
     private var outputDone = false
@@ -173,16 +176,36 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource
             if (lossless && (bits == null || bits > 16)) {
                 fmt.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
             }
-            codec = MediaCodec.createDecoderByType(mime)
-            decoderName = codec.name
-            codec.configure(fmt, null, null, 0)
-            codec.start()
+            if (mime == "audio/alac" || mime == "audio/x-alac") openAlac(fmt) else {
+                codec = MediaCodec.createDecoderByType(mime)
+                decoderName = codec.name
+                codec.configure(fmt, null, null, 0)
+                codec.start()
+            }
             while (!this::output.isInitialized && !outputDone) pump()
             if (!this::output.isInitialized) throw IOException("Decoder did not report an output format")
         } catch (e: Exception) {
             close()
             throw if (e is IOException) e else IOException("Cannot decode: ${e.message}", e)
         }
+    }
+
+    private fun openAlac(fmt: MediaFormat) {
+        val csd = fmt.getByteBuffer("csd-0")?.duplicate() ?: throw IOException("ALAC header is missing")
+        val d = AlacDecoder(ByteArray(csd.remaining()).also { csd.get(it) })
+        alac = d
+        decoderName = "Built-in ALAC decoder"
+        source = source.copy(sampleRate = d.sampleRate, channels = d.channels, bits = d.bits)
+        output = PcmFormat(
+            when (d.outBytes) {
+                2 -> AudioFormat.ENCODING_PCM_16BIT
+                3 -> AudioFormat.ENCODING_PCM_24BIT_PACKED
+                else -> AudioFormat.ENCODING_PCM_32BIT
+            }, d.sampleRate, d.channels,
+        )
+        ensure(d.maxOutput)
+        val max = if (fmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 0
+        packet = java.nio.ByteBuffer.allocate(maxOf(max, d.maxOutput + 1024)) // 圧縮できないパケットでも元の大きさ＋見出し程度
     }
 
     // デコーダーが止まったときの見張り：最後に音が出てきた時刻
@@ -217,6 +240,14 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long) : PcmSource
 
     /** 入力を1つ送り、出力を1つ受け取る（どちらも無ければ短時間待つ）。 */
     private fun pump() {
+        alac?.let { d ->
+            val size = extractor.readSampleData(packet, 0)
+            if (size < 0) { inputDone = true; outputDone = true; return }
+            pendLen = d.decode(packet.array(), size, pend)
+            pendPos = 0
+            extractor.advance()
+            return
+        }
         if (!inputDone) {
             val i = codec.dequeueInputBuffer(5_000)
             if (i >= 0) {

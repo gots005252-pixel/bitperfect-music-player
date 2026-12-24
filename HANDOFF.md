@@ -1,4 +1,4 @@
-# Tuneingam 引き継ぎメモ（版187 = build-229、2026-12-20）
+# Tuneingam 引き継ぎメモ（版188、2026-12-24）
 
 詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜181 の差分と次の一手だけ。
 
@@ -55,3 +55,7 @@
 - 版187：版186の Accept-Language: en で邦楽がローマ字になり、日本語名のアーティストが artistId で一致せず脱落（サカナクション等→洋楽の女性歌手に偏り）、所有曲の照合も外れた。
   - get(url, lang)。artistId・searchRank は ja→en の順。一覧（top・アルバム曲）は ja でも取り直し（jaNames）、所有判定は日英両方の曲名で。邦楽の表示は日本語（shownTrack）。
   - よく聴くアーティストから広がる曲の上限は重みに応じて 4〜12 曲。ログに "not found on Deezer"。lookup は 6 秒、全体の締め切り 60 秒。
+- 版188：ALAC（m4a）が再生できない件（ザ・ハイロウズなど）。Pixel 9a / Android 17 に audio/alac のデコーダーが無く createDecoderByType が NAME_NOT_FOUND。
+  - AlacDecoder.java（新規、Android API 不使用）で常にアプリ内復号。MediaExtractor は従来どおり。CodecSource の openAlac／pump の先頭で分岐。csd-0 = ALACSpecificConfig。
+  - PC で Apple 公式エンコーダー・ffmpeg 製の 16/24/32bit、1/2/6ch を元音源とビット一致で確認。実機は未確認（ログの decoder が "Built-in ALAC decoder" になれば成功）。
+  - MusicProfile：解析失敗（空）の保存分は起動ごとに1回やり直す。

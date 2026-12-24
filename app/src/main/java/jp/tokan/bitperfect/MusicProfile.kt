@@ -43,7 +43,8 @@ object MusicProfile {
         runCatching {
             val o = org.json.JSONObject(f.readText())
             o.keys().forEach { k -> val a = o.getJSONArray(k)
-                memo[k] = if (a.length() == 0) null else Profile(a.getString(0), a.getBoolean(1), a.getInt(2), a.getDouble(3),
+                // 前に解析できなかった曲（空）は起動ごとに 1 回やり直す（ALAC は版188 から読める）
+                if (a.length() > 0) memo[k] = Profile(a.getString(0), a.getBoolean(1), a.getInt(2), a.getDouble(3),
                     a.optString(4).ifEmpty { null }, a.getDouble(5), a.getDouble(6), a.optDouble(7, -1.0)) }
         }
     }

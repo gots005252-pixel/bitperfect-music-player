@@ -1,4 +1,4 @@
-# Tuneingam 引き継ぎメモ（版188、2026-12-24）
+# Tuneingam 引き継ぎメモ（版189、2026-12-24）
 
 詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜181 の差分と次の一手だけ。
 
@@ -59,3 +59,9 @@
   - AlacDecoder.java（新規、Android API 不使用）で常にアプリ内復号。MediaExtractor は従来どおり。CodecSource の openAlac／pump の先頭で分岐。csd-0 = ALACSpecificConfig。
   - PC で Apple 公式エンコーダー・ffmpeg 製の 16/24/32bit、1/2/6ch を元音源とビット一致で確認。実機は未確認（ログの decoder が "Built-in ALAC decoder" になれば成功）。
   - MusicProfile：解析失敗（空）の保存分は起動ごとに1回やり直す。
+- 版189 デコーダーの音質（PC で測定。誤差は float の基準デコーダーとの差）：
+  - MP3：OS（pvmp3）は 16bit 出力で −101 dB、0 dBFS 超えは切り落とし → minimp3（CC0）を JNI で内蔵（cpp/mp3.c、Decoders.kt の Mp3Decoder）。−131 dB 以下、超えた波形も残る（音量そろえ・リミッターが先に効く）。頭 529+delay・終わり padding−529 を切るので OS の経路と同じ位置。
+  - AAC：DRC（既定で目標 −16 dB・圧縮あり、情報入りファイルだけ効く）を切る。Android 17 は c2.android.inproc.aac.decoder に float を要求（同系の公開ソースで −159 dB）、開けなければ標準へ。FDK 内蔵のピークリミッターは OS 側で外せない。
+  - ラジオは標準デコーダー＋DRC オフのみ。Opus・Vorbis は OS が 16bit しか出さないので未対応。FLAC・WAV・ALAC は元から欠落なし（32bit FLAC だけ 24bit まで）。
+  - DLNA：圧縮音源の WAV 送りは従来どおり 16bit（ディザ付き）、音色ありは 24bit。
+  - 実機で未確認：ログの start 行が MP3・AAC とも「PCM float」になるか（AAC が 16bit のままなら新デコーダーが float を受け付けていない）。

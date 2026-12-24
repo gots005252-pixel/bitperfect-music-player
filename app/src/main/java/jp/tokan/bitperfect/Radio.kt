@@ -215,10 +215,8 @@ class LiveSource(private val url: String) : PcmSource {
             val fmt = MediaFormat.createAudioFormat(mime, frames.sampleRate, frames.channels)
             if (frames.kind == StreamFrames.Kind.AAC) fmt.setByteBuffer("csd-0", ByteBuffer.wrap(frames.aacConfig()))
             source = SourceInfo(if (frames.kind == StreamFrames.Kind.AAC) "AAC" else "MP3", false, frames.sampleRate, frames.channels, null, 0)
-            codec = MediaCodec.createDecoderByType(mime)
+            codec = Decoders.start(mime, fmt, basic = true)
             decoderName = codec.name
-            codec.configure(fmt, null, null, 0)
-            codec.start()
             var guard = 0
             while (!this::output.isInitialized) { pump(); if (++guard > 2000) throw IOException("Decoder did not start") }
         } catch (e: Exception) {

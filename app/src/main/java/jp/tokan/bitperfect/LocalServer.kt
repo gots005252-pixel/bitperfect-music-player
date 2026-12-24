@@ -287,7 +287,9 @@ object LocalServer {
         PcmSources.open(appCtx, e.uri, e.startMs).use { src ->
             val f = src.output
             // 音色をかけるときは 24bit で送る（加工した値を 16bit に丸めない）
-            val bits = if (f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT && !e.tone) 16 else 24
+            val bits = if ((f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT || !src.source.lossless) && !e.tone) 16 else 24
+            val sendFmt = PcmFormat(if (bits == 16) android.media.AudioFormat.ENCODING_PCM_16BIT else android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED, f.sampleRate, f.channels)
+            val quant = Quantizer16(f.channels, f.sampleRate)
             val shaper = if (e.tone) ToneShaper(f.sampleRate, f.channels).apply { vary(toneKey(e.uri)) } else null
             val frameOut = bits / 8 * f.channels
             val frames = (e.durationMs - e.startMs).coerceAtLeast(1000) * f.sampleRate / 1000
@@ -311,17 +313,12 @@ object LocalServer {
                 val n = src.read(inBuf)
                 if (n <= 0) break
                 val chunk: ByteArray; val len: Int
-                if (shaper == null && (f.encoding == android.media.AudioFormat.ENCODING_PCM_16BIT || f.encoding == android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED)) {
+                if (shaper == null && f.encoding == sendFmt.encoding) {
                     chunk = inBuf; len = n
-                } else { // 32bit 整数 / float、または音色をかけるとき → 24bit 整数
+                } else { // 32bit 整数 / float、または音色をかけるとき → 24bit 整数（圧縮音源で音色なしなら 16bit、ディザ付き）
                     val c = PcmCodec.toFloat(inBuf, n, f, fl)
                     shaper?.processBlock(fl, c / f.channels, castTone)
-                    var p = 0
-                    for (i in 0 until c) {
-                        val v = (fl[i].coerceIn(-1f, 1f) * 8388607f).toInt()
-                        outBuf[p++] = v.toByte(); outBuf[p++] = (v shr 8).toByte(); outBuf[p++] = (v shr 16).toByte()
-                    }
-                    chunk = outBuf; len = p
+                    chunk = outBuf; len = PcmCodec.fromFloat(fl, c, sendFmt, outBuf, q = quant)
                 }
                 val w = minOf(len.toLong(), left).toInt()
                 out.write(chunk, 0, w); left -= w

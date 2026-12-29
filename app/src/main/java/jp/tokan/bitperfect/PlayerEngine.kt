@@ -277,6 +277,7 @@ class PlayerEngine private constructor(private val app: Application) {
     /** 外れて止めた機器（30 秒以内に戻れば、止めた位置から自動で続ける。版180） */
     private class Stopped(val device: AudioDeviceInfo, val index: Int, val posMs: Long, val at: Long)
     private var stoppedLost: Stopped? = null
+    private var backJob: Job? = null
     private var noisyJob: Job? = null
 
     private fun onBecomingNoisy() {
@@ -320,9 +321,16 @@ class PlayerEngine private constructor(private val app: Application) {
         } else if (device != null && renderer == null && _state.value.playState == PlayState.IDLE &&
             stoppedLost?.let { x -> UsbAudioMonitor.same(device, x.device) && SystemClock.elapsedRealtime() - x.at < 30_000 && _state.value.index == x.index } == true) {
             // 外れて止めた機器が 30 秒以内に戻った（車・イヤホンの一時的な切断）：止めた位置から続ける
-            val x = stoppedLost!!; stoppedLost = null
-            DiagLog.add("device", "${device.productName} came back after ${(SystemClock.elapsedRealtime() - x.at) / 1000}s — resuming at ${x.posMs / 1000}s")
-            playIndex(x.index, x.posMs)
+            // つながった直後にまた切れることがある（車の電源を切るとき）：1.5 秒つながったままなら続ける（版190）
+            val x = stoppedLost!!
+            backJob?.cancel()
+            backJob = scope.launch {
+                delay(1500)
+                if (usb?.id != device.id || stoppedLost !== x || _state.value.playState != PlayState.IDLE || _state.value.index != x.index) return@launch
+                stoppedLost = null
+                DiagLog.add("device", "${device.productName} came back after ${(SystemClock.elapsedRealtime() - x.at) / 1000}s — resuming at ${x.posMs / 1000}s")
+                playIndex(x.index, x.posMs)
+            }
         } else if (previous == null && device != null && onSpeaker && isActive() && renderer == null) {
             // スピーカーで再生中にイヤホン等をつないだら、そちらへ切り替えて続きから（一時停止中なら一時停止のまま）
             reopen()
@@ -355,6 +363,7 @@ class PlayerEngine private constructor(private val app: Application) {
                         addMessage(I18n.f("{0} disconnected, so playback stopped. Reconnect and press play.", tr(what)), banner = true)
                     }
                     stop(clearFor = previous)
+                    audioManager.abandonAudioFocusRequest(focusRequest) // 止めたあとも他のアプリの音の通知を受け続けていた（版190）
                     _state.update { it.copy(positionMs = lo.posMs) }
                     if (!wasPaused) stoppedLost = Stopped(previous, lo.index, lo.posMs, SystemClock.elapsedRealtime())
                 }
@@ -1213,12 +1222,17 @@ class PlayerEngine private constructor(private val app: Application) {
                 return false
             }
             var ampTick = 0
+            val began = SystemClock.elapsedRealtime(); val mark = _state.value.seekMark
             while (true) {
                 delay(1000)
                 // アンプ側（リモコン・本体のつまみ）で音量を変えたときも画面に合わせる
                 if (++ampTick % 3 == 0) ampRefresh(r)
                 val st = withContext(castIo) { runCatching { Renderers.state(r) to Renderers.positionInfo(r) }.getOrNull() } ?: continue
-                val (ts, pd) = st
+                val (ts, pd0) = st
+                // 曲を替えた直後、アンプが前の曲の位置を返すことがある（「113 秒聴いた」と誤って記録されていた）：始めてからの時間より先の位置は使わない（版190）
+                val since = SystemClock.elapsedRealtime() - began
+                val old = !alreadyPlaying && (castPcm || startMs == 0L) && since < 10_000 && _state.value.seekMark == mark && pd0.first > since + 3_000
+                val pd = if (old) pd0.copy(first = 0L) else pd0
                 if (ts != lastTs) { addMessage("${r.name}: $ts"); lastTs = ts }
                 // アンプが先に知らせた次の曲へ自分で進んだ：送り直さず、表示だけ次の曲にする
                 castNext?.let { n ->

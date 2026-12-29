@@ -109,6 +109,20 @@ object Recommend {
     private fun voiceOf(ctx: Context, t: Track): String =
         ArtistRegion.voice(ctx, t.displayArtist)?.takeIf { it.isNotEmpty() } ?: t.albumArtist?.let { ArtistRegion.voice(ctx, it) }?.takeIf { it.isNotEmpty() } ?: ""
 
+    /**
+     * 再生の記録が少ない端末（入れたばかりなど）で、記録の代わりに使う「手元の曲の傾向」（版190）。
+     * その端末に曲の多いアーティスト 30 組から 5 曲ずつ。再生 30 回に向けて薄れ、あとは再生の記録だけで選ぶ。
+     */
+    fun starter(ctx: Context, local: List<Track>): Map<String, Double> {
+        val fade = 1 - PlayHistory.total(ctx) / 30.0
+        if (fade <= 0) return emptyMap()
+        val out = HashMap<String, Double>()
+        local.filter { it.displayArtist != Track.UNKNOWN_ARTIST && it.durationMs > 45_000 }.groupBy { ShuffleOrder.artistKey(it.displayArtist) }
+            .filterKeys { it.isNotEmpty() }.values.sortedByDescending { it.size }.take(30)
+            .forEach { ts -> ts.shuffled(java.util.Random(ts.size.toLong())).take(5).forEach { out[it.uri.toString()] = 0.1 * fade * ln(1.0 + ts.size) } }
+        return out
+    }
+
     fun build(ctx: Context, all: List<Track>): SmartLists.Result {
         val local = all.filter { !it.isRemote && !it.live && !it.podcast && it.durationMs > 0 }
         val byUri = local.associateBy { it.uri.toString() }
@@ -130,6 +144,8 @@ object Recommend {
         for ((u, c) in counts) if (u in byUri) w[u] = (w[u] ?: 0.0) + 0.3 * ln(1.0 + c)
         for ((u, sk) in skips) w[u]?.let { w[u] = it / (1 + 0.5 * sk.first) }
         for ((u, sk) in qskips) w[u]?.let { w[u] = it / (1 + 0.15 * sk.first) }
+        val start = starter(ctx, local)
+        for ((u, x) in start) w[u] = (w[u] ?: 0.0) + x
         if (w.isEmpty()) return SmartLists.Result(emptyList(), tr("Play some songs first. Recommendations follow the songs you listen to (30 seconds or more)."))
         progress.value = tr("Collecting what you play…")
         PlaylistLog.line("seeds: ${w.size} songs (recent plays ${plays.size}, counted ${counts.size}, skipped ${skips.size}, quick-skipped ${qskips.size})")
@@ -299,7 +315,8 @@ object Recommend {
         val linked = out.count { t -> val k = ArtistRegion.key(t.displayArtist); clusters.any { c -> k in c.artist || (c.related[k] ?: 0.0) > 0.15 || albumKey(t)?.let { it in c.album } == true } }
         PlaylistLog.line("linked to your history (artist you play, similar artist, album you play): $linked/${out.size}")
         PlaylistLog.line("picked voice: " + vOut.entries.joinToString { "${it.key} ${it.value}" })
-        val note = I18n.f("Your listening falls into {0} groups; songs are picked from each", clusters.size) + "\n" +
+        val note = (if (start.isEmpty()) "" else tr("Until you have played about 30 songs on this device, the artists you have most songs by are used too.") + "\n") +
+            I18n.f("Your listening falls into {0} groups; songs are picked from each", clusters.size) + "\n" +
             clusters.take(4).mapIndexed { i, c -> I18n.f("Group {0}", i + 1) + " " + pct(c.share) + ": " + c.label() }.joinToString("\n") +
             (if (clusters.size > 4) "\n" + I18n.f("…and {0} more groups (see the log)", clusters.size - 4) else "") + "\n" +
             tr("Compared with your whole library. Songs you skip (under 30 seconds) count against.") + "\n" +
@@ -493,13 +510,13 @@ object Recommend {
         MusicProfile.load(ctx)
         val out = HashMap<String, MusicProfile.Profile>()
         val todo = ArrayList<Track>()
-        for (t in ts.distinctBy { it.uri }) { val c = MusicProfile.cached(t); if (c != null) out[t.uri.toString()] = c else if (!MusicProfile.known(t)) todo += t }
-        val total = out.size + todo.size
-        progress.value = I18n.f("Analysing key and tempo ({0}) {1}/{2}", tr(label), out.size, total)
+        for (t in ts.distinctBy { it.uri }) { MusicProfile.cached(t)?.let { out[t.uri.toString()] = it }; if (!MusicProfile.known(t)) todo += t }
+        val total = ts.distinctBy { it.uri }.size
+        progress.value = I18n.f("Analysing key and tempo ({0}) {1}/{2}", tr(label), total - todo.size, total)
         if (todo.isEmpty()) return out
         // 解析は裏の処理：再生・アンプへの送り出しの邪魔をしないよう優先度を下げる（版179）
         val pool = Executors.newFixedThreadPool(4) { r -> Thread { runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }; r.run() }.apply { isDaemon = true } }
-        val done = java.util.concurrent.atomic.AtomicInteger(out.size)
+        val done = java.util.concurrent.atomic.AtomicInteger(total - todo.size)
         val fs = todo.map { t -> t to pool.submit<MusicProfile.Profile?> {
             runCatching { MusicProfile.of(ctx, t) }.getOrNull().also { progress.value = I18n.f("Analysing key and tempo ({0}) {1}/{2}", tr(label), done.incrementAndGet(), total) } } }
         pool.shutdown()

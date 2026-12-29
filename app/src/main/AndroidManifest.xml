@@ -6,8 +6,6 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- 端末内の音楽一覧（MediaStore）を読むため。初回に利用者へ許可を求める -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <!-- 「季節・天気のおすすめ」で今いる場所の天気を調べるとき（おおよその位置だけ。断っても季節だけで選ぶ） -->
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Android 12 以前は音楽専用の権限がないため、ストレージ読み取りで代用 -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
@@ -46,6 +44,7 @@
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"

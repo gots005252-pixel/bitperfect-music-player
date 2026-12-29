@@ -1,4 +1,4 @@
-# Tuneingam 引き継ぎメモ（版189、2026-12-24）
+# Tuneingam 引き継ぎメモ（版190、2026-12-29）
 
 詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜181 の差分と次の一手だけ。
 
@@ -65,3 +65,13 @@
   - ラジオは標準デコーダー＋DRC オフのみ。Opus・Vorbis は OS が 16bit しか出さないので未対応。FLAC・WAV・ALAC は元から欠落なし（32bit FLAC だけ 24bit まで）。
   - DLNA：圧縮音源の WAV 送りは従来どおり 16bit（ディザ付き）、音色ありは 24bit。
   - 実機で未確認：ログの start 行が MP3・AAC とも「PCM float」になるか（AAC が 16bit のままなら新デコーダーが float を受け付けていない）。
+- 版190（12/26〜29 のログから）：
+  - 車でタグが出ない件：MediaSession に setQueue と activeQueueItemId が無く、AOSP の MediaPlayerList.getCurrentMediaId() が空 → device.cc の TrackChangedNotificationResponse が曲変更（CHANGED）を車へ送っていなかった。PlaybackService.sendQueue で 50 曲区切りのキューを渡す。車（CA9K3）で未確認。ログの「song info for car / Bluetooth」に渡した曲名が出る。
+    - まだ出ないとき：他の音楽アプリで車に曲名が出るか、開発者向けオプションの AVRCP バージョンを確認する。
+  - 調の判定：周波数の点を数だけ足していたので E・A♭m・Gm・Am・D に偏っていた（雑音でも A♭m）→ 半音ごとの平均と周りとの差に。music_profiles.json の 9 番目が KEY_VERSION。古い結果はテンポ等だけ使い、少しずつ解析し直す。
+  - DLNA：曲を替えた直後にアンプが前の曲の位置を返し「next after 113s」と誤記録 → 10 秒間はありえない位置を無視（castWatch）。
+  - 機器が戻った直後にまた切れる（16:54）→ 1.5 秒待ってから再開（backJob）。外れて止めたときに音声フォーカスを返す。
+  - 訳：生成 AI が 8 秒返さないとき MyMemory の訳を先に出す（DeepL の鍵が無いときだけ）。
+  - おすすめ：もともと端末内の再生記録だけで選ぶ。入れたばかりの端末は Recommend.starter（曲の多いアーティスト、再生 30 回で消える）。dataExtractionRules で端末間の移行からも除外。
+  - 全曲ランダム・最近のリリース・季節と天気・ニュースの一覧と位置情報の許可を削除。
+  - 利用者側：OpenAI は残高なし（429）、Groq は鍵が無効（401）。鍵の入れ直しが必要。

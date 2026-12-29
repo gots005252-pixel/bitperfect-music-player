@@ -394,15 +394,24 @@ object LyricsTranslate {
                     if (it.isNotEmpty()) partial[key] = it
                 } }
             }
+            // DeepL の鍵が無く生成 AI が 8 秒たっても返さない（混雑・時間切れ）ときは、MyMemory の訳を先に出しておく（版190）
+            val started = java.util.concurrent.atomic.AtomicBoolean()
+            val stopgap = if (fast == null && llms.isNotEmpty()) scope.async {
+                kotlinx.coroutines.delay(8_000); started.set(true)
+                AiClient.attempt(ctx, "MyMemory", "translation") { kotlinx.coroutines.runBlocking { myMemory(texts, target) } }.orEmpty().also { if (it.isNotEmpty() && inflight.containsKey(key)) partial[key] = it }
+            } else null
             for ((name, run) in llms) {
                 val out = AiClient.attempt(ctx, if (name == "Claude" || name == "Gemini") name else "OpenAI", "translation", run)?.takeIf { it.isNotEmpty() }
                     ?.let { plainify(ctx, it, target) } ?: continue
                 DiagLog.add("lyrics", "translated ${out.size} of ${texts.size} lines into $target ($name, ${System.currentTimeMillis() - t0} ms)")
                 synchronized(memo) { memo[key] = out }
+                stopgap?.cancel()
                 return@coroutineScope out
             }
             fast?.await()?.takeIf { it.isNotEmpty() }?.let { plainify(ctx, it, target) }?.let { synchronized(memo) { memo[key] = it }; return@coroutineScope it }
-            val mm = AiClient.attempt(ctx, "MyMemory", "translation") { kotlinx.coroutines.runBlocking { myMemory(texts, target) } }.orEmpty().let { plainify(ctx, it, target) }
+            val wait = started.get(); if (!wait) stopgap?.cancel()
+            val mm = (if (wait && stopgap != null) stopgap.await()
+                else AiClient.attempt(ctx, "MyMemory", "translation") { kotlinx.coroutines.runBlocking { myMemory(texts, target) } }.orEmpty()).let { plainify(ctx, it, target) }
             DiagLog.add("lyrics", "translated ${mm.size} of ${texts.size} lines into $target (MyMemory, ${System.currentTimeMillis() - t0} ms)")
             if (mm.isNotEmpty()) synchronized(memo) { memo[key] = mm }
             else problem = listOf("DeepL", "Claude", "OpenAI", "Gemini", "MyMemory").mapNotNull { n -> AiClient.status(ctx, n)?.let { "$n: $it" } }

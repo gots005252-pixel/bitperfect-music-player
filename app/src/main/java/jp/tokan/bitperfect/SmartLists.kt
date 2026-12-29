@@ -1,23 +1,16 @@
 package jp.tokan.bitperfect
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.location.LocationManager
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Calendar
 
 /**
  * 自動のプレイリスト（編集・CD 書き込みはできない）。作った一覧は端末内に保存し、次に開いたときはすぐ出す。
  * 曲の追加・削除、日付の変わり目（日替わりの一覧）、主題歌の調べた結果が増えたときに作り直す。
- *  ranking：再生回数ランキング / shuffle：全曲ランダム / recent：最近リリースされた曲 /
- *  season：季節・天気のおすすめ / news：ニュースのおすすめ
- * 「おすすめ」は、曲名・アルバム名・ジャンル・アーティスト名と、季節・天気・ニュースの言葉を照らし合わせて選ぶ
- * （端末内で決まった手順で選ぶ方式。文章を作る生成 AI は使っていない）。
+ *  recommend：あなたへのおすすめ / discover：持っていない曲 / ranking：再生回数ランキング / anime・drama・film・cm：主題歌など
+ * 全曲ランダム・最近のリリース・季節と天気・ニュースは版190で廃止。おすすめはその端末の再生の記録と曲から選ぶ。
  */
 object SmartLists {
-    val kinds = listOf("recommend", "discover", "ranking", "shuffle", "recent", "season", "news", "anime", "drama", "film", "cm")
+    val kinds = listOf("recommend", "discover", "ranking", "anime", "drama", "film", "cm")
 
     fun title(kind: String) = when (kind) {
         "anime" -> "Anime theme songs"
@@ -27,21 +20,13 @@ object SmartLists {
         "recommend" -> "Recommended for you"
         "discover" -> "Songs you don’t have yet"
         "ranking" -> "Your most played"
-        "shuffle" -> "All songs, shuffled"
-        "recent" -> "Recently released"
-        "season" -> "For the season & weather"
-        in themeKinds -> kind.removePrefix("theme:")
-        else -> "Picks from the news"
+        else -> kind.removePrefix("theme:")
     }
 
     data class Result(val tracks: List<Track>, val note: String, val counts: Map<String, Int> = emptyMap(), val reasons: Map<String, String> = emptyMap())
 
     /** 一覧を作る（通信することがあるので UI スレッド外で呼ぶ）。 */
     // ------------------------------------------------ 保存（次に開いたときすぐ出す）
-
-    /** 好きなテーマのプレイリスト（「theme:雨」など）。 */
-    private object ThemeKinds { operator fun contains(k: String) = k.startsWith("theme:") }
-    private val themeKinds = ThemeKinds
 
     private fun file(ctx: Context, kind: String) = java.io.File(java.io.File(ctx.filesDir, "smart").apply { mkdirs() },
         if (kind.startsWith("theme:")) "theme_" + Integer.toHexString(kind.hashCode()) + ".json" else "$kind.json")
@@ -86,12 +71,11 @@ object SmartLists {
     private fun today(): Int { val c = Calendar.getInstance(); return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR) }
 
     /** 日替わりの一覧（その日のうちは同じ、日が変わると作り直す）。 */
-    private fun daily(kind: String) = kind in setOf("recommend", "discover", "shuffle", "season", "news", "anime", "drama", "film", "cm")
+    private fun daily(kind: String) = kind in setOf("recommend", "discover", "anime", "drama", "film", "cm")
 
     private fun stamp(ctx: Context, kind: String) =
         if (kind == "recommend") PlayHistory.total(ctx) / 5L + ArtistRegion.version.value / 20L * 100_000L + Recommend.slotOf(System.currentTimeMillis()) * 1_000_000_000L // 時間帯が変わったら作り直す // 5 回聴くごとに作り直す
         else if (kind == "discover") PlayHistory.total(ctx) / 20L // 20 回聴くごとに作り直す
-        else if (kind == "shuffle") ShuffleOrder.version(ctx) // 曲をかけるたびに並べ直す（もう一度開いても、かけた曲から始まらない）
         else if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) ThemeSongs.dataStamp(ctx)
         else if (kind.startsWith("theme:") && ThemeLists.usesRegion(kind.removePrefix("theme:"))) ArtistRegion.version.value / 5L // 国が分かったアーティストが増えたら作り直す
         else 0L
@@ -138,6 +122,7 @@ object SmartLists {
     /** 曲の追加・削除や Wikipedia の結果が増えたとき、一度開いたことのある一覧を裏で作り直しておく。 */
     fun refreshStale(ctx: Context, all: List<Track>, only: Set<String>? = null) {
         if (all.isEmpty()) return
+        for (k in listOf("shuffle", "recent", "season", "news")) file(ctx, k).delete() // 廃止した一覧の保存分（版190）
         for (k in kinds + (only?.filter { it.startsWith("theme:") } ?: emptyList())) {
             if (only != null && k !in only) continue
             if (!file(ctx, k).exists() || k == "ranking") continue
@@ -172,12 +157,6 @@ object SmartLists {
         }
         "recommend" -> try { Recommend.build(ctx, all) } finally { Recommend.progress.value = "" }
         "discover" -> MusicWeb.discover(ctx, all)
-        "shuffle" -> {
-            // 一巡するまで同じ曲をかけない：まだかけていない曲を先に、かけた曲は後ろへ（ShuffleOrder）。ラジオ・ポッドキャストは入れない
-            val pool = all.filter { !it.live && !it.podcast }
-            Result(ShuffleOrder.order(ctx, pool), I18n.f("{0} in random order", countLabel(pool.distinctBy(ShuffleOrder::songKey).size, "song")) + "\n" +
-                tr("Songs you have already played come last until every song has played once."))
-        }
         "anime", "drama", "film", "cm" -> {
             val (found0, fromWiki) = ThemeSongs.find(ctx, kind, all)
             val found = LinkedHashMap(found0)
@@ -193,34 +172,8 @@ object SmartLists {
             ThemeSongs.problem().takeIf { it.isNotEmpty() }?.let { lines += tr("Couldn’t check Wikipedia:") + " " + it }
             Result(l, lines.joinToString("\n"), reasons = found.filterValues { it.isNotEmpty() }.mapKeys { it.key.uri.toString() })
         }
-        "recent" -> {
-            val l = all.filter { it.year > 0 }.sortedWith(compareByDescending<Track> { it.year }.thenByDescending { it.added }.thenBy { it.discNo }.thenBy { it.trackNo }).take(100)
-            Result(l, tr("By release year (newest first)"))
-        }
-        "season" -> season(ctx, all)
-        in themeKinds -> ThemeLists.build(ctx, kind.removePrefix("theme:"), all)
-        else -> news(ctx, all)
+        else -> ThemeLists.build(ctx, kind.removePrefix("theme:"), all)
     }
-
-    // ------------------------------------------------ 季節・天気
-
-    // 季節・天気・時間帯の言葉（日本語と英語を同じくらいの量で）。英語は単語単位で照合する
-    private val words = mapOf(
-        "spring" to listOf("春", "桜", "さくら", "サクラ", "卒業", "旅立", "花びら", "spring", "cherry", "blossom", "bloom", "april", "may", "garden", "flower", "flowers", "fresh", "new day", "butterfly", "green"),
-        "rainy" to listOf("雨", "梅雨", "紫陽花", "あじさい", "傘", "雫", "rain", "rainy", "raindrops", "umbrella", "drizzle", "puddle", "grey", "gray", "tears", "purple rain"),
-        "summer" to listOf("夏", "海", "花火", "太陽", "夏祭", "ひまわり", "向日葵", "波", "summer", "sun", "sunshine", "beach", "sea", "ocean", "surf", "wave", "waves", "island", "tropical", "hot", "july", "august", "vacation", "holiday"),
-        "autumn" to listOf("秋", "紅葉", "夕焼", "枯葉", "月夜", "autumn", "fall", "leaves", "harvest", "october", "september", "november", "sunset", "golden", "moonlight", "harvest moon"),
-        "winter" to listOf("冬", "雪", "聖夜", "正月", "白い", "クリスマス", "winter", "snow", "snowfall", "christmas", "xmas", "december", "january", "cold", "frozen", "ice", "silent night", "fireplace"),
-        "clear" to listOf("晴", "青空", "太陽", "光", "sun", "sunny", "sunshine", "blue sky", "sky", "shine", "shining", "bright", "light", "daylight", "good day", "beautiful day"),
-        "cloudy" to listOf("曇", "雲", "影", "cloud", "clouds", "cloudy", "grey", "gray", "shadow", "overcast", "fog", "mist"),
-        "snow" to listOf("雪", "白", "snow", "snowflake", "white", "winter", "frozen"),
-        "storm" to listOf("雷", "嵐", "風", "thunder", "storm", "lightning", "wind", "hurricane", "rider on the storm"),
-        "night" to listOf("夜", "星", "月", "真夜中", "night", "midnight", "moon", "star", "stars", "dream", "dreams", "nocturne", "after hours", "late"),
-        "morning" to listOf("朝", "日の出", "始まり", "morning", "sunrise", "dawn", "wake", "wake up", "breakfast", "new day", "good morning"),
-    )
-    // 雰囲気（ジャンル）。英語圏のジャンル名も含める
-    private val upbeat = listOf("pop", "rock", "dance", "reggae", "latin", "electronic", "anime", "disco", "funk", "ska", "edm", "house")
-    private val calm = listOf("jazz", "ballad", "acoustic", "bossa", "soul", "r&b", "ambient", "classical", "piano", "folk", "lounge", "chill")
 
     private val wordRe = HashMap<String, Regex>()
     /** 言葉が含まれるか。英語などは単語単位（「sun」が「Sunday」に当たらないように）、日本語は文字列で。 */
@@ -357,160 +310,5 @@ object SmartLists {
             seq += next; left.remove(next)
         }
         return seq
-    }
-
-    private fun genreHit(t: Track, gs: List<String>) = gs.any { g -> (t.genre ?: "").lowercase().contains(g) }
-
-    /** 現在地の天気（Open-Meteo、登録不要）。おおよその位置の許可がある場合だけ。(説明, 種類, 気温) */
-    private fun weather(ctx: Context): Triple<String, String, Double>? {
-        if (ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
-        val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        val loc = lm.getProviders(true).mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }.maxByOrNull { it.time } ?: return null
-        val url = "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=temperature_2m,weather_code".format(java.util.Locale.US, loc.latitude, loc.longitude)
-        val j = CoverArt.json(url)?.optJSONObject("current") ?: return null
-        val code = j.optInt("weather_code"); val temp = j.optDouble("temperature_2m")
-        val (label, kind) = when (code) {
-            0, 1 -> "Clear" to "clear"
-            2, 3 -> "Cloudy" to "cloudy"
-            45, 48 -> "Fog" to "cloudy"
-            in 51..67, in 80..82 -> "Rain" to "rainy"
-            in 71..77, 85, 86 -> "Snow" to "snow"
-            in 95..99 -> "Thunderstorm" to "storm"
-            else -> "Cloudy" to "cloudy"
-        }
-        return Triple(label, kind, temp)
-    }
-
-    /** 二十四節気（おおよその始まりの日）と、その頃の言葉。 */
-    private val solarTerms = listOf(
-        Triple(1, 6, "小寒") to listOf("寒", "cold", "frost", "ice", "冬"), Triple(1, 20, "大寒") to listOf("寒", "cold", "frozen", "snow", "雪"),
-        Triple(2, 4, "立春") to listOf("春", "spring", "梅", "new", "begin"), Triple(2, 19, "雨水") to listOf("雨", "rain", "melt", "雪解け"),
-        Triple(3, 6, "啓蟄") to listOf("春", "spring", "wake", "目覚め", "life"), Triple(3, 21, "春分") to listOf("春", "spring", "桜", "cherry", "bloom"),
-        Triple(4, 5, "清明") to listOf("花", "flower", "green", "清", "fresh"), Triple(4, 20, "穀雨") to listOf("雨", "rain", "green", "garden"),
-        Triple(5, 6, "立夏") to listOf("夏", "summer", "green", "breeze", "風"), Triple(5, 21, "小満") to listOf("green", "sunshine", "光", "緑"),
-        Triple(6, 6, "芒種") to listOf("雨", "rain", "梅雨", "紫陽花"), Triple(6, 21, "夏至") to listOf("夏", "summer", "sun", "longest day", "光"),
-        Triple(7, 7, "小暑") to listOf("夏", "summer", "hot", "七夕", "star"), Triple(7, 23, "大暑") to listOf("夏", "summer", "heat", "hot", "beach", "海"),
-        Triple(8, 8, "立秋") to listOf("秋", "summer", "夏の終わり", "end of summer", "蝉"), Triple(8, 23, "処暑") to listOf("夏の終わり", "breeze", "風", "evening"),
-        Triple(9, 8, "白露") to listOf("露", "dew", "morning", "朝", "秋"), Triple(9, 23, "秋分") to listOf("秋", "autumn", "moon", "月", "harvest"),
-        Triple(10, 8, "寒露") to listOf("秋", "autumn", "leaves", "紅葉", "cool"), Triple(10, 23, "霜降") to listOf("霜", "frost", "autumn", "leaves", "枯葉"),
-        Triple(11, 7, "立冬") to listOf("冬", "winter", "cold", "寒"), Triple(11, 22, "小雪") to listOf("雪", "snow", "冬", "winter"),
-        Triple(12, 7, "大雪") to listOf("雪", "snow", "white", "冬"), Triple(12, 22, "冬至") to listOf("冬", "winter", "night", "夜", "candle"),
-    )
-
-    /** 日付で決まる行事・季節の話題。 */
-    private val events = listOf(
-        Triple(1, 1..7, "Shogatsu") to listOf("正月", "new year", "新年", "初", "happy new year"),
-        Triple(2, 10..14, "Valentine's Day") to listOf("バレンタイン", "valentine", "love", "愛", "恋", "chocolate", "heart"),
-        Triple(3, 1..3, "Hinamatsuri") to listOf("ひな", "桃", "girl", "princess"),
-        Triple(3, 8..31, "Graduation") to listOf("卒業", "graduation", "goodbye", "さよなら", "旅立", "farewell", "memories"),
-        Triple(4, 1..15, "New beginnings") to listOf("始まり", "新", "begin", "start", "new", "fresh", "桜"),
-        Triple(7, 1..7, "Tanabata") to listOf("七夕", "星", "star", "stars", "milky way", "天の川", "wish"),
-        Triple(8, 10..16, "Obon") to listOf("盆", "祭", "花火", "summer", "home", "故郷", "fireworks"),
-        Triple(10, 20..31, "Halloween") to listOf("halloween", "ハロウィン", "ghost", "monster", "magic", "night", "witch", "thriller"),
-        Triple(12, 15..25, "Christmas") to listOf("クリスマス", "christmas", "xmas", "santa", "silent night", "聖夜", "bell", "snow", "白い"),
-        Triple(12, 26..31, "Year's end") to listOf("年末", "goodbye", "memories", "ありがとう", "thank you", "auld lang syne", "last"),
-    )
-
-    private fun weekday(c: Calendar): Pair<String, List<String>> = when (c.get(Calendar.DAY_OF_WEEK)) {
-        Calendar.MONDAY -> "Monday" to listOf("monday", "月曜", "start", "begin", "manic monday")
-        Calendar.FRIDAY -> "Friday" to listOf("friday", "金曜", "weekend", "週末", "party", "tonight")
-        Calendar.SATURDAY -> "Saturday" to listOf("saturday", "土曜", "weekend", "週末", "holiday", "party", "dance")
-        Calendar.SUNDAY -> "Sunday" to listOf("sunday", "日曜", "lazy", "relax", "holiday", "休日", "morning")
-        else -> "Weekday" to listOf("work", "day", "日々", "everyday")
-    }
-
-    private fun season(ctx: Context, all: List<Track>): Result {
-        val cal = Calendar.getInstance()
-        val month = cal.get(Calendar.MONTH) + 1; val hour = cal.get(Calendar.HOUR_OF_DAY)
-        // 北半球（日本）の季節。6 月は梅雨
-        val season = when (month) { 3, 4, 5 -> "spring"; 6 -> "rainy"; 7, 8 -> "summer"; 9, 10, 11 -> "autumn"; else -> "winter" }
-        val w = runCatching { weather(ctx) }.getOrNull()
-        val time = when (hour) { in 5..9 -> "morning"; in 19..23, in 0..4 -> "night"; else -> null }
-        // 毎日変わる言葉：二十四節気・曜日・行事（＋天気・時間帯）
-        val md = month * 100 + cal.get(Calendar.DAY_OF_MONTH)
-        val term = solarTerms.lastOrNull { (k, _) -> k.first * 100 + k.second <= md } ?: solarTerms.last()
-        val event = events.firstOrNull { (k, _) -> k.first == month && cal.get(Calendar.DAY_OF_MONTH) in k.second }
-        val wd = weekday(cal)
-        val keys = words.getValue(season) + term.second + term.second + (event?.second?.let { it + it } ?: emptyList()) + wd.second +
-            (w?.second?.let { words[it] } ?: emptyList()) + (time?.let { words[it] } ?: emptyList()) +
-            (if ((w?.third ?: 15.0) >= 28) words.getValue("summer") else emptyList()) + (if ((w?.third ?: 15.0) <= 5) words.getValue("winter") else emptyList())
-        // 晴れ・暑い日は明るめのジャンル、雨・曇り・雪・夜は落ち着いたジャンルを足す
-        val gentle = w?.second in setOf("rainy", "cloudy", "snow", "storm") || time == "night" || season == "winter"
-        val genres = if (gentle) calm else upbeat
-        val scored = all.associateWith { hit(it, keys).toDouble() }.filterValues { it > 0 }
-        val list = djSequence(scored, all, { genreHit(it, genres) || (if (gentle) energy(it) <= 0.55 else energy(it) >= 0.55) }, rng = dayRandom("season"))
-        val seasonName = tr(when (season) { "spring" -> "Spring"; "rainy" -> "Rainy season"; "summer" -> "Summer"; "autumn" -> "Autumn"; else -> "Winter" })
-        val note = listOfNotNull(seasonName + "（" + term.first.third + "）", event?.first?.third?.let { tr(it) }, tr(wd.first),
-            w?.let { "${tr(it.first)} ${"%.0f".format(it.third)}℃" }, time?.let { tr(if (it == "night") "Night" else "Morning") }).joinToString(" · ") +
-            "\n" + tr("Today’s words:") + " " + (term.second + (event?.second ?: emptyList()) + wd.second + (w?.second?.let { words[it] } ?: emptyList()) +
-                (time?.let { words[it] } ?: emptyList()) + words.getValue(season)).distinct().take(14).joinToString(" ") +
-            (if (w == null) "\n" + tr("Allow location to also use the weather") else "") +
-            "\n" + I18n.f("{0} matched", scored.size)
-        return Result(list, note)
-    }
-
-    // ------------------------------------------------ ニュース
-
-    /** 国内（NHK）と海外（BBC）の見出し。洋楽のアーティストや英語の曲名にも当たるように両方読む。 */
-    private fun headlines(): List<String> =
-        listOf("https://www3.nhk.or.jp/rss/news/cat0.xml", "https://feeds.bbci.co.uk/news/world/rss.xml", "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml")
-            .flatMap { runCatching { feed(it) }.getOrDefault(emptyList()) }
-
-    private fun feed(url: String): List<String> {
-        Lan.require(url)
-        val c = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 15000; setRequestProperty("User-Agent", "Tuneingam/1.1") }
-        val xml = try { if (c.responseCode == 200) c.inputStream.bufferedReader().readText() else return emptyList() } finally { c.disconnect() }
-        return Regex("<item>.*?<title>(?:<!\\[CDATA\\[)?(.*?)(?:]]>)?</title>(?:.*?<description>(?:<!\\[CDATA\\[)?(.*?)(?:]]>)?</description>)?", RegexOption.DOT_MATCHES_ALL)
-            .findAll(xml).map { (it.groupValues[1] + " " + it.groupValues[2]).replace(Regex("<[^>]+>"), " ").replace("&amp;", "&").trim() }.toList()
-    }
-
-    /** 話題 → 曲を選ぶ言葉。 */
-    private val topics = listOf(
-        listOf("優勝", "勝利", "金メダル", "メダル", "快挙", "win", "wins", "victory", "champion", "champions", "gold medal", "title") to
-            listOf("勝", "夢", "走", "翼", "ヒーロー", "victory", "champion", "champions", "hero", "heroes", "winner", "glory", "dream", "run", "fly", "celebrate", "celebration", "we are the champions", "eye of the tiger"),
-        listOf("台風", "大雨", "豪雨", "storm", "rain", "flood", "floods") to words.getValue("rainy"),
-        listOf("雪", "寒波", "snow", "blizzard", "cold snap") to words.getValue("winter"),
-        listOf("猛暑", "暑さ", "熱中症", "heatwave", "heat wave") to words.getValue("summer"),
-        listOf("桜", "開花", "cherry blossom") to words.getValue("spring"),
-        listOf("紅葉", "autumn") to words.getValue("autumn"),
-        listOf("地震", "災害", "被害", "戦争", "disaster", "earthquake", "war", "conflict", "wildfire") to
-            listOf("希望", "祈", "明日", "光", "愛", "ありがとう", "hope", "pray", "prayer", "tomorrow", "light", "love", "home", "heal", "peace", "imagine", "stand by me", "bridge over troubled water", "together"),
-        listOf("宇宙", "ロケット", "月面", "space", "rocket", "nasa", "moon landing", "astronaut") to
-            listOf("宇宙", "星", "月", "space", "star", "stars", "moon", "galaxy", "rocket", "planet", "starman", "space oddity", "rocket man"),
-        listOf("祭", "花火", "festival", "fireworks", "carnival") to listOf("祭", "花火", "festival", "dance", "party", "fireworks", "carnival", "celebrate"),
-        listOf("選挙", "election", "vote") to listOf("change", "freedom", "people", "revolution", "未来", "時代"),
-        listOf("経済", "株価", "economy", "market", "inflation") to listOf("money", "gold", "rich", "dollar", "cash", "お金"),
-    )
-
-    private fun news(ctx: Context, all: List<Track>): Result {
-        val heads = runCatching { headlines() }.getOrDefault(emptyList())
-        if (heads.isEmpty()) return Result(emptyList(), tr("Couldn’t get the news. Check the connection."))
-        val text = heads.joinToString("\n")
-        val low = text.lowercase()
-        fun mentioned(name: String): Boolean {
-            val n = name.trim(); if (n.isEmpty()) return false
-            val latin = n.all { it.code < 0x2E80 }
-            if (latin && n.length < 4) return false
-            if (!latin && n.length < 2) return false
-            return if (latin) Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(n.lowercase()) + "(?![\\p{L}\\p{N}])").containsMatchIn(low) else text.contains(n)
-        }
-        val reasons = LinkedHashSet<String>()
-        val score = HashMap<Track, Int>()
-        // ニュースに名前が出たアーティストの曲・題名が出た曲
-        val artists = all.flatMap { listOfNotNull(it.artist, it.albumArtist) }.distinct().filter { it != Track.UNKNOWN_ARTIST && mentioned(it) }
-        for (a in artists) {
-            all.filter { it.artist == a || it.albumArtist == a }.forEach { score[it] = (score[it] ?: 0) + 5 }
-            heads.firstOrNull { it.contains(a, true) }?.let { reasons += it.take(60) }
-        }
-        all.filter { t -> t.title?.let { it.length >= 3 && mentioned(it) } == true }.forEach { score[it] = (score[it] ?: 0) + 4 }
-        // 話題に合う言葉の曲
-        for ((trig, keys) in topics) {
-            val h = heads.firstOrNull { line -> val l = line.lowercase(); trig.any { has(l, it.lowercase()) } } ?: continue
-            reasons += h.take(60)
-            all.forEach { t -> val k = hit(t, keys); if (k > 0) score[t] = (score[t] ?: 0) + k }
-        }
-        val picked = if (score.isEmpty()) emptyList() else djSequence(score.mapValues { it.value.toDouble() }, score.keys.toList(), { true }, minOf(50, score.size), dayRandom("news"))
-        val note = if (picked.isEmpty()) tr("No songs matched today’s news.") else tr("From:") + " " + reasons.take(3).joinToString(" / ")
-        return Result(picked, note)
     }
 }

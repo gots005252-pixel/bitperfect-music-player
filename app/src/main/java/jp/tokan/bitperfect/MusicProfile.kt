@@ -45,7 +45,7 @@ object MusicProfile {
             o.keys().forEach { k -> val a = o.getJSONArray(k)
                 // 前に解析できなかった曲（空）は起動ごとに 1 回やり直す（ALAC は版188 から読める）
                 if (a.length() > 0) memo[k] = Profile(a.getString(0), a.getBoolean(1), a.getInt(2), a.getDouble(3),
-                    a.optString(4).ifEmpty { null }, a.getDouble(5), a.getDouble(6), a.optDouble(7, -1.0)) }
+                    a.optString(4).ifEmpty { null }, a.getDouble(5), a.getDouble(6), a.optDouble(7, -1.0)).let { if (a.optInt(8) < KEY_VERSION) it.copy(keyConfidence = OLD_KEY) else it } }
         }
     }
 
@@ -55,12 +55,15 @@ object MusicProfile {
         val f = file ?: return@synchronized
         val o = org.json.JSONObject()
         memo.forEach { (k, p) -> o.put(k, if (p == null) org.json.JSONArray() else org.json.JSONArray().put(p.key).put(p.minor).put(p.bpm).put(p.keyConfidence)
-            .put(p.relative ?: "").put(p.loud).put(p.bright).put(p.beat)) }
+            .put(p.relative ?: "").put(p.loud).put(p.bright).put(p.beat).put(KEY_VERSION)) }
         runCatching { f.writeText(o.toString()) }; dirty = 0
     }
 
     fun cached(t: Track): Profile? = synchronized(memo) { memo[mkey(t)] }
-    fun known(t: Track): Boolean = synchronized(memo) { memo.containsKey(mkey(t)) }
+    /** 解析が済んでいるか（調の求め方が古い結果は、テンポなどを使いながら少しずつ解析し直す）。 */
+    fun known(t: Track): Boolean = synchronized(memo) { memo.containsKey(mkey(t)) && memo[mkey(t)]?.keyConfidence != OLD_KEY }
+    private const val KEY_VERSION = 2   // 版190：調の求め方を直した
+    private const val OLD_KEY = -1.0    // 前の求め方の調（信用しない）
 
     private val names = arrayOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
     private val major = doubleArrayOf(6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
@@ -93,10 +96,10 @@ object MusicProfile {
     }
     private fun ofNow(ctx: Context, t: Track): Profile? {
         load(ctx)
-        synchronized(memo) { if (memo.containsKey(mkey(t))) return memo[mkey(t)] }
+        if (known(t)) return cached(t)
         if (t.isRemote || t.live || t.podcast) return null
         val t0 = System.currentTimeMillis()
-        val p = runCatching { analyse(ctx, t) }.onFailure { DiagLog.add("profile", "music profile failed: ${it.message}") }.getOrNull()
+        val p = runCatching { analyse(ctx, t) }.onFailure { DiagLog.add("profile", "music profile failed: ${it.message}") }.getOrNull() ?: cached(t)?.copy(keyConfidence = 0.0)
         synchronized(memo) { memo[mkey(t)] = p; dirty++ }
         if (dirty >= 20) save()
         p?.let { DiagLog.add("profile", "music profile: ${it.describe()}, ${System.currentTimeMillis() - t0} ms") }
@@ -123,7 +126,7 @@ object MusicProfile {
         if (n < rate * 15) return@use null
         val N = 4096; val hop = 1024
         val win = DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / N) }
-        val chroma = DoubleArray(12)
+        val logSum = DoubleArray(N / 2)
         var cSum = 0.0; var cMag = 0.0
         val flux = ArrayList<Double>()
         var prev = DoubleArray(N / 2)
@@ -139,13 +142,20 @@ object MusicProfile {
                 val lm = ln(1 + 100 * mag[k])
                 fl += max(0.0, lm - ln(1 + 100 * prev[k]))
                 cSum += hz * mag[k]; cMag += mag[k]
-                if (hz in 55.0..2000.0) {
-                    val pc = ((Math.round(12 * ln(hz / 261.6256) / ln(2.0)).toInt() % 12) + 12) % 12
-                    chroma[pc] += lm
-                }
+                logSum[k] += lm
             }
             prev = mag; pos += hop
         }
+        // 12 音の強さ：音の高さ（半音）ごとに平均し、上下 6 半音の平均との差を取ってから 12 音にまとめる（版190）。
+        // それまでは点を足すだけで、含まれる点の数が多い音ほど強く見え、雑音でも「A♭ 短調」になっていた
+        val lowNote = 45; val notes = 96 - lowNote // 110〜2093 Hz（MIDI 45〜95）
+        val nv = DoubleArray(notes); val nc = IntArray(notes)
+        for (k in 1 until N / 2) { val i = Math.round(69 + 12 * ln(k * rate / N / 440.0) / ln(2.0)).toInt() - lowNote; if (i in 0 until notes) { nv[i] += logSum[k]; nc[i]++ } }
+        for (i in 0 until notes) if (nc[i] > 0) nv[i] /= nc[i].toDouble()
+        val chroma = DoubleArray(12); val cc = IntArray(12)
+        for (i in 0 until notes) { val a = max(0, i - 6); val b = min(notes, i + 7); var m = 0.0; for (j in a until b) m += nv[j]
+            val pc = (i + lowNote) % 12; chroma[pc] += nv[i] - m / (b - a); cc[pc]++ }
+        for (i in 0 until 12) chroma[i] /= max(1, cc[i]).toDouble()
         // テンポ用の立ち上がり：細かい刻み（約 23 ms）で別に計算
         run {
             val n2 = 1024; val h2 = 256

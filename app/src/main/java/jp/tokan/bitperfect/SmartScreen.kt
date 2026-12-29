@@ -1,7 +1,5 @@
 package jp.tokan.bitperfect
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,16 +42,6 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
         val t = n.trim()
         if (t.isNotEmpty() && t != kind.removePrefix("theme:")) { ThemeLists.rename(ctx, kind.removePrefix("theme:"), t); nav.back(); nav.go(Route.SmartR("theme:$t")) }
     }, { editTheme = false })
-    // 季節・天気：初めて開いたときだけ、天気のためにおおよその位置の許可を尋ねる（断っても季節だけで選ぶ）
-    val loc = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { reload++ }
-    LaunchedEffect(kind) {
-        val p = ctx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
-        if (kind == "season" && !p.getBoolean("askedLocation", false) &&
-            ctx.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            p.edit().putBoolean("askedLocation", true).apply()
-            loc.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
-    }
     // 前回作った一覧をすぐ出す。曲の追加・削除・日付の変わり目・Wikipedia の結果が増えたときは、裏で作り直して入れ替える
     val themeVer by ThemeSongs.version.collectAsState()
     val regionVer by ArtistRegion.version.collectAsState()

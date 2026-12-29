@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
+import android.media.MediaDescription
 import android.media.MediaMetadata
 import android.media.VolumeProvider
 import android.media.session.MediaSession
@@ -34,6 +35,7 @@ class PlaybackService : Service() {
     companion object {
         private const val CHANNEL = "playback"
         private const val NOTIF_ID = 1
+        private const val QUEUE_BLOCK = 50
         private const val ACTION_TOGGLE = "toggle"
         private const val ACTION_NEXT = "next"
         private const val ACTION_PREV = "prev"
@@ -103,7 +105,26 @@ class PlaybackService : Service() {
     }
 
     /** 通知の作り直しが必要な項目だけ（再生位置の毎秒更新では作り直さない）。 */
-    private data class Key(val track: Track?, val state: PlayState, val art: Bitmap?, val durationMs: Long, val seekMark: Long)
+    private data class Key(val track: Track?, val state: PlayState, val art: Bitmap?, val durationMs: Long, val seekMark: Long,
+                           val queue: List<Track> = emptyList(), val index: Int = -1)
+
+    /**
+     * 車・Bluetooth 機器へ渡すキュー。Android は「再生中の曲の番号（activeQueueItemId）」が無いと、曲が変わったことを
+     * 車へ知らせない（曲名などのタグが表示されない。版190）。50 曲ごとの区切りで渡す（車から見た曲の番号が曲ごとに変わるように）。
+     */
+    private var sentQueue: List<Track> = emptyList()
+    private fun sendQueue(k: Key) {
+        val from = (k.index / QUEUE_BLOCK).coerceAtLeast(0) * QUEUE_BLOCK
+        val part = k.queue.subList(from.coerceAtMost(k.queue.size), (from + QUEUE_BLOCK).coerceAtMost(k.queue.size))
+        if (part == sentQueue && from == sentFrom) return
+        sentQueue = part.toList(); sentFrom = from
+        session.setQueue(part.mapIndexed { i, t ->
+            MediaSession.QueueItem(MediaDescription.Builder().setMediaId((from + i).toString())
+                .setTitle(t.displayTitle).setSubtitle(t.displayArtist).setDescription(t.displayAlbum).build(), (from + i).toLong())
+        })
+    }
+    private var sentFrom = -1
+    private var loggedTrack: Track? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -120,6 +141,10 @@ class PlaybackService : Service() {
                 override fun onPause() { DiagLog.add("control", "pause (headset button / lock screen / car)"); engine.pause() }
                 override fun onSkipToNext() { DiagLog.add("control", "next (headset button / lock screen / car)"); engine.next() }
                 override fun onSkipToPrevious() { DiagLog.add("control", "previous (headset button / lock screen / car)"); engine.previous() }
+                override fun onSkipToQueueItem(id: Long) {
+                    DiagLog.add("control", "picked song ${id + 1} of the queue (car)")
+                    if (id in engine.state.value.queue.indices) engine.playAt(id.toInt())
+                }
                 override fun onStop() { DiagLog.add("control", "stop (headset / lock screen / car)"); engine.stop() }
                 override fun onSeekTo(pos: Long) { DiagLog.add("control", "seek to ${pos / 1000}s (external)"); engine.seekTo(pos) }
             })
@@ -162,7 +187,7 @@ class PlaybackService : Service() {
         scope.launch {
             combine(engine.state, engine.artwork) { s, art ->
                 // シーク時だけ通知の位置を更新するため、位置の「飛び」を検出する目印を作る
-                Key(s.current, s.playState, art, s.durationMs, s.seekMark)
+                Key(s.current, s.playState, art, s.durationMs, s.seekMark, s.queue, s.index)
             }.distinctUntilChanged().collect { update(it) }
         }
     }
@@ -172,7 +197,7 @@ class PlaybackService : Service() {
         // 版 166〜：startForegroundService のたびに startForeground が要る（常駐中でも）。
         // 以前は常駐中なら呼ばず、その後に止めると「startForeground を呼ばなかった」で落ちていた（USB DAC が抜けて戻った直後など）
         foreground = false
-        update(Key(engine.state.value.current, engine.state.value.playState, engine.artwork.value, engine.state.value.durationMs, 0))
+        engine.state.value.let { s -> update(Key(s.current, s.playState, engine.artwork.value, s.durationMs, 0, s.queue, s.index)) }
         intent?.action?.let { DiagLog.add("control", "notification: $it") }
         when (intent?.action) {
             ACTION_TOGGLE -> engine.togglePlay()
@@ -218,6 +243,7 @@ class PlaybackService : Service() {
     }
 
     private fun updateNotification(k: Key, t: Track, playing: Boolean) {
+        sendQueue(k) // キュー → 曲の情報 → 再生中の番号 の順（最後の番号がそろったところで車へ伝わる）
         session.setMetadata(
             MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, t.displayTitle)
@@ -232,11 +258,13 @@ class PlaybackService : Service() {
                 .setActions(
                     PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
                         PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                        PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_STOP
+                        PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_STOP or PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
                 )
+                .setActiveQueueItemId(k.index.toLong())
                 .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, engine.state.value.positionMs, if (playing) 1f else 0f, SystemClock.elapsedRealtime())
                 .build()
         )
+        if (t != loggedTrack) { loggedTrack = t; DiagLog.add("control", "song info for car / Bluetooth: “${t.displayTitle}” / “${t.displayArtist}” / “${t.displayAlbum}” (queue item ${k.index})") }
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_tuneingam)
             .setContentTitle(t.displayTitle)

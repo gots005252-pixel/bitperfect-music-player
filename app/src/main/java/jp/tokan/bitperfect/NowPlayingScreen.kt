@@ -179,6 +179,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
                         AlbumArt(t?.albumId ?: 0, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true), 20.dp, bitmap = art)
                     }
                     TrackInfo(t, big = true, onArtist = onArtist, onAlbum = onAlbum)
+                    TasteAndSleep(s, t, vm)
                 }
                 // ② 音量・音色・出力先
                 1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
@@ -229,6 +230,39 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
     }
     if (showQueue) ModalBottomSheet(onDismissRequest = { showQueue = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         QueueSheet(s, vm)
+    }
+}
+
+/** ①の面の「好き」「今後出さない」「スリープタイマー」（版191）。 */
+@Composable
+private fun TasteAndSleep(s: UiState, t: Track?, vm: PlayerEngine) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (t != null && !t.live && !t.podcast) {
+            val v = Taste.version
+            val liked = remember(v, t) { Taste.liked(ctx, t) }; val blocked = remember(v, t) { Taste.blocked(ctx, t) }
+            ToggleIcon(if (liked) Icons.Heart else Icons.HeartLine, "Like", liked) { Taste.toggle(ctx, t, "liked") }
+            ToggleIcon(Icons.Block, "Don’t recommend again", blocked) {
+                if (Taste.toggle(ctx, t, "blocked")) { vm.notify(tr("This song won’t be recommended again. Tap again to undo.")); }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Box {
+            var open by remember { mutableStateOf(false) }
+            // 残り時間（分）。タイマーが動いている間だけ 10 秒ごとに見直す
+            var left by remember { mutableStateOf(0L) }
+            LaunchedEffect(s.sleepAt) { while (s.sleepAt > 0) { left = s.sleepAt - android.os.SystemClock.elapsedRealtime(); kotlinx.coroutines.delay(10_000) } }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (s.sleepAt > 0) Text(if (left > 0) I18n.f("{0} min", (left + 59_999) / 60_000) else tr("End of song"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                ToggleIcon(Icons.Moon, "Sleep timer", s.sleepAt > 0) { open = true }
+            }
+            DropdownMenu(open, onDismissRequest = { open = false }) {
+                Text("Sleep timer (stops at the end of a song)", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                if (s.sleepAt > 0) DropdownMenuItem(text = { Text("Turn off") }, onClick = { open = false; vm.setSleep(null) })
+                DropdownMenuItem(text = { Text("End of this song") }, onClick = { open = false; vm.setSleep(0) })
+                for (m in listOf(15, 30, 45, 60, 90)) DropdownMenuItem(text = { Text(I18n.f("{0} min", m)) }, onClick = { open = false; vm.setSleep(m) })
+            }
+        }
     }
 }
 

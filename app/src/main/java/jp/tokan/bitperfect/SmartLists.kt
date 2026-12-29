@@ -74,8 +74,8 @@ object SmartLists {
     private fun daily(kind: String) = kind in setOf("recommend", "discover", "anime", "drama", "film", "cm")
 
     private fun stamp(ctx: Context, kind: String) =
-        if (kind == "recommend") PlayHistory.total(ctx) / 5L + ArtistRegion.version.value / 20L * 100_000L + Recommend.slotOf(System.currentTimeMillis()) * 1_000_000_000L // 時間帯が変わったら作り直す // 5 回聴くごとに作り直す
-        else if (kind == "discover") PlayHistory.total(ctx) / 20L // 20 回聴くごとに作り直す
+        if (kind == "recommend") PlayHistory.total(ctx) / 5L + ArtistRegion.version.value / 20L * 100_000L + Recommend.slotOf(System.currentTimeMillis()) * 1_000_000_000L + Taste.stamp(ctx) * 10_000_000_000L // 時間帯が変わったら作り直す // 5 回聴くごとに作り直す
+        else if (kind == "discover") PlayHistory.total(ctx) / 20L + Taste.stamp(ctx) / 5L * 1_000_000_000L // 20 回聴くごとに作り直す
         else if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) ThemeSongs.dataStamp(ctx)
         else if (kind.startsWith("theme:") && ThemeLists.usesRegion(kind.removePrefix("theme:"))) ArtistRegion.version.value / 5L // 国が分かったアーティストが増えたら作り直す
         else 0L
@@ -91,6 +91,7 @@ object SmartLists {
             ext[x.getString("u")] = Track(uri = android.net.Uri.parse(x.getString("u")), fileName = "preview.mp3", title = x.optString("t").ifEmpty { null },
                 artist = x.optString("a").ifEmpty { null }, album = x.optString("l").ifEmpty { null }, durationMs = 30_000, artUrl = x.optString("c").ifEmpty { null }) } }
         val tracks = (0 until arr.length()).mapNotNull { byUri[arr.getString(it)] ?: ext[arr.getString(it)] }
+            .filterNot { kind in setOf("recommend", "discover") && Taste.blocked(ctx, it) }
         val rs = o.optJSONObject("r"); val reasons = HashMap<String, String>()
         rs?.keys()?.forEach { k -> reasons[k] = rs.getString(k) }
         val counts = if (kind == "ranking") PlayHistory.counts(ctx) else emptyMap()
@@ -156,7 +157,7 @@ object SmartLists {
             Result(l, if (l.isEmpty()) tr("Songs you play for 30 seconds or more are counted.") else tr("Counted when you play a song for 30 seconds or more."), c)
         }
         "recommend" -> try { Recommend.build(ctx, all) } finally { Recommend.progress.value = "" }
-        "discover" -> MusicWeb.discover(ctx, all)
+        "discover" -> MusicWeb.discover(ctx, all).let { r -> r.copy(tracks = r.tracks.filterNot { Taste.blocked(ctx, it) }) }
         "anime", "drama", "film", "cm" -> {
             val (found0, fromWiki) = ThemeSongs.find(ctx, kind, all)
             val found = LinkedHashMap(found0)

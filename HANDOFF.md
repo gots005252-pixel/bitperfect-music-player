@@ -1,4 +1,4 @@
-# Tuneingam 引き継ぎメモ（版190、2026-12-29）
+# Tuneingam 引き継ぎメモ（版191、2026-12-29）
 
 詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜181 の差分と次の一手だけ。
 
@@ -75,3 +75,10 @@
   - おすすめ：もともと端末内の再生記録だけで選ぶ。入れたばかりの端末は Recommend.starter（曲の多いアーティスト、再生 30 回で消える）。dataExtractionRules で端末間の移行からも除外。
   - 全曲ランダム・最近のリリース・季節と天気・ニュースの一覧と位置情報の許可を削除。
   - 利用者側：OpenAI は残高なし（429）、Groq は鍵が無効（401）。鍵の入れ直しが必要。
+- 版191（機能追加 5 つ。どれも実機未確認）：
+  - **targetSdk を 37 → 36 に戻した**。37 だと Android 17 の Background audio hardening で、裏から始めた再生（車の接続で自動再生）が例外なしに無音になる。LocalNet.granted は targetSdk 37 未満なら常に許可扱い。Google Play に出すときは対象 OS の条件を確認し、37 に上げるなら自動再生の始め方（CompanionDeviceManager など）を考え直す。
+  - 自動再生：AutoResume.kt。BtConnectReceiver（ACL_CONNECTED・A2DP CONNECTION_STATE_CHANGED、BLUETOOTH_CONNECT が要る）→ PlaybackService.resumeOn → PlayerEngine.resumeOn（出力になるまで最大 20 秒、名前で照合）。ログ「auto-resume: …」。
+  - Android Auto：PlaybackService は MediaBrowserServiceCompat（androidx.media、検索のため）。一覧は CarBrowser.kt、相手は自分と最初から入っているアプリだけ。公開サービスなので操作の命令は KEY 付きだけ受ける。接続中（carAuto）は出力先を指定しない（指定すると車へ流れない）。Play ストア以外から入れたアプリなので、Android Auto の開発者向け設定で「提供元不明のアプリ」をオンにする。
+  - 書き出し・読み込み：Backup.kt（曲名などで照合、足し合わせ、API キーなし）。
+  - 好き・今後出さない：Taste.kt（prefs "taste"、曲の鍵）。
+  - スリープタイマー：PlayerEngine.setSleep（sleepAt を過ぎた曲の終わりで止め、次の曲を頭出し）。ラジオ・ポッドキャストは時間で止める。

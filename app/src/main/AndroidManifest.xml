@@ -16,6 +16,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 選んだ Bluetooth 機器（車など）につながったら続きを再生する（設定で機器を選ぶときに許可を求める） -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
@@ -40,6 +43,8 @@
     <queries>
         <!-- 端末の音声認識サービスを見つけるため（Android 11 以降） -->
         <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <!-- Android Auto につながっているかを知るため -->
+        <provider android:authorities="androidx.car.app.connection" />
     </queries>
 
     <application
@@ -68,8 +73,19 @@
         </activity>
         <service
             android:name=".PlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <!-- Android Auto・車の Bluetooth から曲の一覧を見る（相手の確認は CarBrowser.allowed） -->
+            <intent-filter><action android:name="android.media.browse.MediaBrowserService" /></intent-filter>
+        </service>
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+        <!-- どちらも OS だけが送れる知らせ。Bluetooth は別の利用者番号で動くので exported が要る -->
+        <receiver android:name=".BtConnectReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".RipService"
             android:exported="false"

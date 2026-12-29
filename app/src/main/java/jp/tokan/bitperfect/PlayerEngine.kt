@@ -71,6 +71,7 @@ data class UiState(
     val messages: List<String> = emptyList(),
     val banner: String? = null,
     val toast: String? = null,
+    val sleepAt: Long = 0,               // スリープタイマー：この時刻（elapsedRealtime）を過ぎたら曲の終わりで止める。0＝オフ
     val askSpeaker: Boolean = false,     // 外部機器がないとき「スピーカーで再生するか」を確認する
     // ネットワーク再生機器（AV アンプ等）
     val castName: String? = null,        // 送り先のアンプ名（null = このスマホから出力）
@@ -193,6 +194,13 @@ class PlayerEngine private constructor(private val app: Application) {
     private fun advanceAfterEnd() {
             val s = _state.value
             s.current?.takeIf { it.podcast }?.let { finishedUri = it.uri; Podcasts.markDone(it.uri.toString()) }
+            if (sleepDue()) {
+                DiagLog.add("control", "sleep timer: stopped at the end of the song")
+                setSleep(null); stop()
+                _state.update { it.copy(index = minOf(s.index + 1, s.queue.lastIndex), positionMs = 0) } // 次に再生したら次の曲から
+                _state.value.let { x -> runCatching { PlayHistory.saveLast(ctx, x.queue, x.index, 0, x.shuffle) } }
+                return
+            }
             when {
                 s.repeat == Repeat.ONE -> playIndex(s.index)
                 s.index < s.queue.lastIndex -> playIndex(s.index + 1, startFor(s.index + 1))
@@ -213,6 +221,13 @@ class PlayerEngine private constructor(private val app: Application) {
             val f = android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED) else ctx.registerReceiver(r, f)
         }
+        // Android Auto の接続・切断の知らせ
+        runCatching {
+            val r = object : android.content.BroadcastReceiver() { override fun onReceive(c: Context?, i: Intent?) { refreshCar() } }
+            val f = android.content.IntentFilter("androidx.car.app.connection.action.CAR_CONNECTION_UPDATED")
+            if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(r, f, Context.RECEIVER_EXPORTED) else ctx.registerReceiver(r, f)
+        }
+        refreshCar()
         _state.update {
             it.copy(
                 // 初回は耳を守るため少し下げて始める（目標 −14 LUFS に合わせて −12 dB）
@@ -268,6 +283,64 @@ class PlayerEngine private constructor(private val app: Application) {
 
     private fun isActive() = _state.value.playState.let { it == PlayState.PLAYING || it == PlayState.PAUSED }
 
+    // ---------- スリープタイマー ----------
+
+    private var sleepJob: Job? = null
+    private fun sleepDue(aheadMs: Long = 0) = _state.value.sleepAt.let { it > 0 && it <= SystemClock.elapsedRealtime() + aheadMs }
+
+    /** minutes 分たったら、その時の曲の終わりで止める（0＝今の曲の終わり、null＝取り消し）。ラジオ・ポッドキャストは時間ちょうどで止める。 */
+    fun setSleep(minutes: Int?) {
+        sleepJob?.cancel()
+        _state.update { it.copy(sleepAt = if (minutes == null) 0 else SystemClock.elapsedRealtime() + minutes * 60_000L) }
+        if (minutes == null) return
+        sleepJob = scope.launch {
+            delay(minutes * 60_000L)
+            val c = _state.value.current
+            if (_state.value.playState == PlayState.IDLE || c == null) _state.update { it.copy(sleepAt = 0) }
+            else if (c.live || c.podcast && minutes > 0) { DiagLog.add("control", "sleep timer: stopped"); _state.update { it.copy(sleepAt = 0) }; if (c.live) stop() else pause() }
+        }
+    }
+
+    // ---------- Android Auto・車の Bluetooth ----------
+
+    /** Android Auto で車につながっている（音は OS が車へ流すので、出力先を指定しない）。 */
+    @Volatile private var carAuto = false
+
+    /** Android Auto の接続を調べ直す。つながったら続きを車へ、外れたら（スマホから鳴らないように）一時停止。 */
+    fun refreshCar() {
+        scope.launch {
+            val on = withContext(Dispatchers.IO) {
+                runCatching { ctx.contentResolver.query(Uri.parse("content://androidx.car.app.connection"), arrayOf("CarConnectionState"), null, null, null)
+                    ?.use { c -> c.moveToFirst() && c.getInt(0) == 2 } }.getOrNull() ?: false
+            }
+            if (on == carAuto) return@launch
+            carAuto = on
+            DiagLog.add("device", "Android Auto " + if (on) "connected" else "disconnected")
+            if (!isActive() || renderer != null) return@launch
+            if (on) { lost = null; lostJob?.cancel(); reopen() } else { pause(); stop() } // 位置は残る。一時停止のままだと、再開したときスマホから鳴るため
+        }
+    }
+
+    /** 選んだ Bluetooth 機器が音の出力先になるのを待って（最大 20 秒）、前回の続きを流す。流したら true。 */
+    suspend fun resumeOn(names: List<String>): Boolean {
+        DiagLog.add("device", "auto-resume: waiting for ${names.joinToString("/")}")
+        fun ready() = monitor.currentOutput()?.let { UsbAudioMonitor.isBluetooth(it) && it.productName.toString() in names } == true
+        repeat(40) {
+            delay(500)
+            if (_state.value.playState != PlayState.IDLE) return true
+            if (renderer != null) return false // アンプで聴く設定のまま
+            if (!ready()) return@repeat
+            delay(1500) // つながった直後の切断・切り替えを避ける
+            if (!ready() || _state.value.playState != PlayState.IDLE) return@repeat
+            DiagLog.add("device", "auto-resume: playing on ${monitor.currentOutput()?.productName}")
+            stoppedLost = null; backJob?.cancel()
+            if (!resumeLast()) togglePlay()
+            return _state.value.playState != PlayState.IDLE
+        }
+        DiagLog.add("device", "auto-resume: gave up")
+        return false
+    }
+
     // ---------- USB ----------
 
     /** 再生中に外れた出力機器（Bluetooth は一瞬切れて戻ることがあるので、少し待つ）。 */
@@ -283,7 +356,9 @@ class PlayerEngine private constructor(private val app: Application) {
     private fun onBecomingNoisy() {
         val s = _state.value
         DiagLog.add("device", "becoming noisy (audio about to move to the speaker) · state=${s.playState} · outputs: ${monitor.outputsText()}")
-        if (renderer != null || s.playState != PlayState.PLAYING || onSpeaker) return
+        if (renderer != null || s.playState != PlayState.PLAYING) return
+        if (carAuto) return pause() // Android Auto が外れた
+        if (onSpeaker) return
         player.pause()
         // 機器が外れなかった（一覧に残っている）なら、そのまま続ける
         noisyJob?.cancel()
@@ -318,6 +393,8 @@ class PlayerEngine private constructor(private val app: Application) {
             usb = back
             DiagLog.add("device", "${back.productName} came back — continuing at ${l.posMs / 1000}s")
             if (isActive()) restartOn(l) else { lost = null; lostJob?.cancel() }
+        } else if (carAuto) {
+            // Android Auto の間は、Bluetooth などの付け外しで音を止めたり移したりしない
         } else if (device != null && renderer == null && _state.value.playState == PlayState.IDLE &&
             stoppedLost?.let { x -> UsbAudioMonitor.same(device, x.device) && SystemClock.elapsedRealtime() - x.at < 30_000 && _state.value.index == x.index } == true) {
             // 外れて止めた機器が 30 秒以内に戻った（車・イヤホンの一時的な切断）：止めた位置から続ける
@@ -574,6 +651,7 @@ class PlayerEngine private constructor(private val app: Application) {
 
     fun pause() {
         if (_state.value.playState != PlayState.PLAYING) return
+        if (!pausedByFocus && sleepDue()) setSleep(null) // 自分で止めたので、次に聴くときまでタイマーを残さない
         _state.value.let { s -> runCatching { PlayHistory.saveLast(ctx, s.queue, s.index, s.positionMs, s.shuffle) } }
         renderer?.let { r -> scope.launch(castIo) { runCatching { Renderers.pause(r) } } } ?: player.pause()
         _state.value.let { s -> s.current?.takeIf { it.podcast }?.let { Podcasts.savePosition(it.uri.toString(), s.positionMs) } }
@@ -820,8 +898,8 @@ class PlayerEngine private constructor(private val app: Application) {
         val fmt = pcm ?: return
         val idle = { why: String -> _state.update { it.copy(playState = PlayState.IDLE, positionMs = startMs, route = why, routeOk = false) } }
 
-        val external = usb ?: monitor.currentOutput()
-        val device = external ?: if (speakerOk) speakerDevice() else null
+        val external = if (carAuto) null else usb ?: monitor.currentOutput()
+        val device = external ?: if (speakerOk || carAuto) speakerDevice() else null
         if (device == null) {
             // 外部機器がない：スピーカーから急に音が出ないよう、まず確認する
             _state.update { it.copy(askSpeaker = true) }
@@ -873,7 +951,7 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         val trackFormat = if (direct) match!!.format else outFmt.toAudioFormat()
             ?: return idle("Unsupported format").also { addMessage("This format (${fmt.describe()}) cannot be played.", banner = true) }
-        if (onSpeaker) {
+        if (carAuto) addMessage("Playing through Android Auto.") else if (onSpeaker) {
             addMessage("No external output connected, playing on the phone speaker.")
         } else if (!direct && bt) {
             addMessage("Bluetooth always goes through the system mixer and a wireless codec (SBC / AAC / LDAC, etc.). " +
@@ -892,7 +970,7 @@ class PlayerEngine private constructor(private val app: Application) {
         DiagLog.add("play", "start at ${startMs / 1000}s · ${track.ext.ifEmpty { "?" }} ${fmt.describe()} → ${describeAudioFormat(trackFormat)} · device ${UsbAudioMonitor.short(device)} · " +
             "${if (direct) "direct" else "system mixer"} · bit-exact=${plain && PcmCodec.lossless(fmt, outFmt)} · app volume ${"%.1f".format(_state.value.volumeDb)} dB (loudness comp. ${if (_state.value.loudComp) "bass +" + "%.1f".format(minOf(-_state.value.volumeDb * 0.3f, 12f).coerceAtLeast(0f) + 0f) + " dB" else "off"}) · band=${_state.value.bandOpt} level=${_state.value.normalize} crossfeed=${_state.value.crossfeed} tone=${_state.value.tone.parts().ifEmpty { listOf("off") }.joinToString("/")} · remote=${track.isRemote} · background: themeCheck=${ThemeSongs.busy} cover=${CoverJob.busy} cd=${RipService.driveBusy}")
         // Bluetooth は 0.5 秒分ためてから送る（電波の混雑・他の処理で書き込みが遅れても途切れにくく）
-        if (!player.start({ takeHeld(track.uri, startMs) ?: PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt, bufferMs = if (bt && !direct) 500 else 0)) {
+        if (!player.start({ takeHeld(track.uri, startMs) ?: PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt, bufferMs = if (bt && !direct || carAuto) 500 else 0, prefer = !carAuto)) {
             return stop(clearFor = device)
         }
         if (resumePaused) player.pause() else requestFocus()
@@ -905,7 +983,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 seekMark = SystemClock.elapsedRealtime(),
                 outputFormat = describeAudioFormat(trackFormat),
                 route = if (direct) "${if (bt) "BT" else "DAC"} direct ${bitsLabel(trackFormat.encoding)} / ${khz(trackFormat.sampleRate)}"
-                    else if (bt) "Bluetooth (via system)" else if (onSpeaker) "Phone speaker" else "Via system mixer",
+                    else if (bt) "Bluetooth (via system)" else if (carAuto) "Android Auto" else if (onSpeaker) "Phone speaker" else "Via system mixer",
                 routeOk = direct,
             )
         }
@@ -1321,7 +1399,7 @@ class PlayerEngine private constructor(private val app: Application) {
      */
     private fun castQueueNext(r: DlnaRenderer, track: Track) {
         val s = _state.value
-        if (r.avTransport in castNoNext || s.repeat == Repeat.ONE || s.index >= s.queue.lastIndex || s.current?.uri != track.uri) return
+        if (r.avTransport in castNoNext || s.repeat == Repeat.ONE || sleepDue(30_000) || s.index >= s.queue.lastIndex || s.current?.uri != track.uri) return
         val nt = s.queue[s.index + 1]
         if (nt.live || nt.podcast || !s.tone.isFlat || castRetryPcm == nt.uri || castNoSeek?.avTransport == r.avTransport && startFor(s.index + 1) > 0) return
         if (nt.isRemote && nt.uri.scheme == "https") return
@@ -1345,6 +1423,7 @@ class PlayerEngine private constructor(private val app: Application) {
 
     /** アンプが自分で次の曲へ進んだ：表示と記録だけ次の曲にして、見張りを続ける。 */
     private fun castAdopt(r: DlnaRenderer, i: Int) {
+        if (sleepDue()) return advanceAfterEnd()
         val track = _state.value.queue[i]
         addMessage("${r.name}: moved on to the next song without a gap")
         castPcm = false; castToneOn = false; castBaseMs = 0; castSetAt = SystemClock.elapsedRealtime(); castRecovered = null

@@ -40,6 +40,9 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
 
         // サウンド（音の処理）は再生画面の②の面へ移した（版 146）。再生先（AV アンプ等）は②の面と、ここの両方から選べる（版 176 で戻した）
         item { SettingRow(if (s.castName != null) Icons.Speaker else Icons.Phone, "Play on", s.castName ?: tr("This phone"), active = s.castName != null, onClick = { sheet = "output" }) { Chevron() } }
+        item { SettingRow(Icons.Car, "Resume when connected", tr("Pick your car or earphones to start playing automatically"), onClick = { sheet = "resume" }) { Chevron() } }
+        item { GroupLabel("Backup") }
+        item { Column { BackupRows(pvm, lib, lvm) } }
         item { GroupLabel("Sources") }
         item {
             SettingRow(
@@ -122,6 +125,7 @@ fun SettingsScreen(s: UiState, pvm: PlayerEngine, lib: LibState, lvm: LibraryVie
                 OutputPicker(s, pvm) { sheet = null }
             }
         }
+        "resume" -> ModalBottomSheet(onDismissRequest = { sheet = null }) { AutoResumeSheet() }
         "colors" -> ModalBottomSheet(onDismissRequest = { sheet = null }) { ColorPicker(ctx) { sheet = null } }
         "log" -> ModalBottomSheet(onDismissRequest = { sheet = null }) { DiagLogSheet() }
         "language" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {

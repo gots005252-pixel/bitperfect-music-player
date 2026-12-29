@@ -44,6 +44,7 @@ class PcmPlayer(private val listener: Listener) {
         enhancer: Enhancer? = null,
         outFormat: PcmFormat = expected,
         bufferMs: Int = 0,
+        prefer: Boolean = true, // false＝出力先を指定しない（Android Auto。指定すると車へ流れない）
     ): Boolean {
         stop()
         val frame = outFormat.frameBytes
@@ -66,7 +67,7 @@ class PcmPlayer(private val listener: Listener) {
             listener.onError("Failed to create AudioTrack: ${e.message}")
             return false
         }
-        t.setPreferredDevice(device)
+        if (prefer) t.setPreferredDevice(device)
         // 曲を素早く送ると、止めた前の AudioTrack の「行き先なし」の知らせが後から届く（ログの routed to unknown）。今の出力のものだけ伝える（版182）
         t.addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener { r -> if (track === r) listener.onRouted(r.routedDevice) }, main)
         listener.onDiag("AudioTrack ${describeAudioFormat(format)} · min buffer ${minBuf / frame} frames · buffer ${bufBytes / frame} frames (${bufBytes.toLong() / frame * 1000 / format.sampleRate} ms, got ${t.bufferSizeInFrames}) · preferred device id=${device.id} ${device.productName}")

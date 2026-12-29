@@ -285,6 +285,8 @@ object MusicWeb {
         for ((u, at) in PlayHistory.recent(ctx)) add(u, Math.exp(-(now - at) / (21.0 * DAY) * ln(2.0)))
         for ((u, c) in counts) add(u, 0.3 * ln(1.0 + c))
         for ((u, x) in Recommend.starter(ctx, local)) add(u, x)
+        val likes = Taste.keys(ctx, "liked")
+        if (likes.isNotEmpty()) for (t in local) if (ShuffleOrder.songKey(t) in likes) add(t.uri.toString(), 1.0)
         for ((u, sk) in PlayHistory.skips(ctx)) byUri[u]?.let { t -> ShuffleOrder.artistKey(t.displayArtist).let { a -> w[a]?.let { w[a] = it - 0.2 * sk.first } } }
         val fav = w.entries.filter { it.value > 0 }.sortedByDescending { it.value }.take(12)
         if (fav.isEmpty()) return SmartLists.Result(emptyList(), tr("Play some songs first. Recommendations follow the songs you listen to (30 seconds or more)."))

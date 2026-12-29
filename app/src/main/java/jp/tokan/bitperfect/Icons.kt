@@ -115,6 +115,10 @@ object Icons {
         moveTo(9.5f, 14f); curveTo(7.01f, 14f, 5f, 11.99f, 5f, 9.5f); curveTo(5f, 7.01f, 7.01f, 5f, 9.5f, 5f)
         curveTo(11.99f, 5f, 14f, 7.01f, 14f, 9.5f); curveTo(14f, 11.99f, 11.99f, 14f, 9.5f, 14f); close()
     }
+    val Heart = icon("heart") { moveTo(12f, 21f); curveTo(5f, 15f, 2f, 12f, 2f, 8.2f); curveTo(2f, 5.2f, 4.3f, 3f, 7.2f, 3f); curveTo(9.1f, 3f, 10.9f, 3.9f, 12f, 5.4f); curveTo(13.1f, 3.9f, 14.9f, 3f, 16.8f, 3f); curveTo(19.7f, 3f, 22f, 5.2f, 22f, 8.2f); curveTo(22f, 12f, 19f, 15f, 12f, 21f); close() }
+    val HeartLine = icon("heartline") { moveTo(12f, 21f); curveTo(5f, 15f, 2f, 12f, 2f, 8.2f); curveTo(2f, 5.2f, 4.3f, 3f, 7.2f, 3f); curveTo(9.1f, 3f, 10.9f, 3.9f, 12f, 5.4f); curveTo(13.1f, 3.9f, 14.9f, 3f, 16.8f, 3f); curveTo(19.7f, 3f, 22f, 5.2f, 22f, 8.2f); curveTo(22f, 12f, 19f, 15f, 12f, 21f); close(); moveTo(12f, 18.4f); curveTo(6.5f, 13.6f, 4f, 11.2f, 4f, 8.2f); curveTo(4f, 6.3f, 5.4f, 5f, 7.2f, 5f); curveTo(9.2f, 5f, 10.6f, 6.4f, 11.2f, 7.8f); lineTo(12.8f, 7.8f); curveTo(13.4f, 6.4f, 14.8f, 5f, 16.8f, 5f); curveTo(18.6f, 5f, 20f, 6.3f, 20f, 8.2f); curveTo(20f, 11.2f, 17.5f, 13.6f, 12f, 18.4f); close() }
+    val Block = icon("block") { circle(12f, 12f, 10f); circle(12f, 12f, 8f); moveTo(5.8f, 7.2f); lineTo(7.2f, 5.8f); lineTo(18.2f, 16.8f); lineTo(16.8f, 18.2f); close() }
+    val Moon = icon("moon") { moveTo(10f, 3f); curveTo(5.5f, 4f, 3f, 7.8f, 3f, 12f); curveTo(3f, 17f, 7f, 21f, 12f, 21f); curveTo(16.2f, 21f, 20f, 18.5f, 21f, 14f); curveTo(14.5f, 16.5f, 7.5f, 10f, 10f, 3f); close() }
     val More = icon("more") {
         for (y in listOf(6f, 12f, 18f)) {
             moveTo(12f, y - 2f); curveTo(13.1f, y - 2f, 14f, y - 1.1f, 14f, y); curveTo(14f, y + 1.1f, 13.1f, y + 2f, 12f, y + 2f)

@@ -194,6 +194,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun renamePlaylist(id: Long, name: String) = edit { ls -> ls.map { if (it.id == id) it.copy(name = name) else it } }
     fun deletePlaylist(id: Long) = edit { ls -> ls.filterNot { it.id == id } }
 
+    /** 書き出したファイルのプレイリストを足す。同じ名前のものには、入っていない曲だけを足す。 */
+    fun mergePlaylists(lists: List<Pair<String, List<Track>>>) = edit { now ->
+        var id = System.currentTimeMillis(); val out = now.toMutableList()
+        for ((name, ts) in lists) { val uris = ts.map(Track::uri); val i = out.indexOfFirst { it.name == name }
+            if (i < 0) out += Playlist(id++, name, uris) else out[i] = out[i].copy(uris = out[i].uris + uris.filter { it !in out[i].uris }) }
+        out
+    }
+
     private fun edit(f: (List<Playlist>) -> List<Playlist>) {
         _state.update { it.copy(playlists = f(it.playlists)) }
         val snapshot = _state.value.playlists

@@ -12,8 +12,9 @@ android {
         applicationId = "jp.tokan.bitperfect"
         // Android 8.0 以上で動く。DAC 直結（BIT_PERFECT）は Android 14 以上でのみ有効（実行時に分岐）
         minSdk = 26
-        targetSdk = 37
-        versionCode = 190
+        // 37 にすると、裏から始めた再生（車につながったら続きを再生）を OS が無音にする（Android 17 の Background audio hardening）。版191
+        targetSdk = 36
+        versionCode = 191
         versionName = "1.1"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") } // 古い 32bit 機・Chromebook にも入るように
         // ライブラリ（Google Play 開発者サービスなど）に含まれる、アプリが対応していない言語の文字を入れない（容量削減）
@@ -83,6 +84,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
     // MP3 エンコーダー（LAME の Java 移植、LGPL-2.1）。CD 取り込みで MP3 を選んだときだけ使う
     implementation("de.sciss:jump3r:1.0.5")
+    // Android Auto の一覧と検索（OS 標準の MediaBrowserService には検索が無い）
+    implementation("androidx.media:media:1.7.0")
     // 文字読み取りの部品を後から入れる仕組み（ModuleInstall）。広告ライブラリを外したので明示する（版182）
     implementation("com.google.android.gms:play-services-base:18.5.0")
     // ジャケット・歌詞カードの写真から文字を読む（端末内で処理。日本語・英語）。読み取り用のデータ（約 30MB）はアプリに入れず、

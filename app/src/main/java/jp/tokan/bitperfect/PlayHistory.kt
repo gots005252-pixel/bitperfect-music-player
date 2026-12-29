@@ -87,6 +87,19 @@ object PlayHistory {
         o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { it.getInt(0) to it.getLong(1) } }
     }.getOrDefault(emptyMap())
 
+    /** 書き出したファイルの記録を足し合わせる（回数は多い方、最近の再生は両方を新しい順に。版191）。 */
+    fun merge(ctx: Context, counts: List<Pair<String, Int>>, recent: List<Pair<String, Long>>, skips: List<Pair<String, Pair<Int, Long>>>, qskips: List<Pair<String, Pair<Int, Long>>>, total: Long) {
+        val c = HashMap(counts(ctx)); counts.forEach { (u, n) -> c[u] = maxOf(c[u] ?: 0, n) }
+        fun sk(now: Map<String, Pair<Int, Long>>, add: List<Pair<String, Pair<Int, Long>>>) = JSONObject().apply {
+            val m = HashMap(now); add.forEach { (u, v) -> val o = m[u]; m[u] = maxOf(o?.first ?: 0, v.first) to maxOf(o?.second ?: 0L, v.second) }
+            m.forEach { (u, v) -> put(u, JSONArray().put(v.first).put(v.second)) } }
+        val r = (recent(ctx) + recent).distinct().sortedByDescending { it.second }.take(500)
+        prefs(ctx).edit().putString("counts", JSONObject().apply { c.forEach { (u, n) -> put(u, n) } }.toString())
+            .putString("recent", JSONArray().apply { r.forEach { (u, at) -> put(JSONArray().put(u).put(at)) } }.toString())
+            .putString("skips", sk(skips(ctx), skips).toString()).putString("qskips", sk(quickSkips(ctx), qskips).toString())
+            .putLong("total", maxOf(total(ctx), total)).apply()
+    }
+
     /** これまでの再生回数の合計（おすすめを作り直す目安）。 */
     fun total(ctx: Context): Long = prefs(ctx).getLong("total", 0)
 

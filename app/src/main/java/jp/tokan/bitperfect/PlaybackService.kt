@@ -4,7 +4,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -17,7 +16,6 @@ import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
-import android.os.IBinder
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +29,7 @@ import kotlinx.coroutines.launch
  * バックグラウンド再生用のフォアグラウンドサービス。
  * 再生処理そのものは PlayerEngine が持ち、ここは「通知・ロック画面・イヤホンボタン」と OS への常駐宣言だけを担う。
  */
-class PlaybackService : Service() {
+class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
     companion object {
         private const val CHANNEL = "playback"
         private const val NOTIF_ID = 1
@@ -40,6 +38,20 @@ class PlaybackService : Service() {
         private const val ACTION_NEXT = "next"
         private const val ACTION_PREV = "prev"
         private const val ACTION_STOP = "stop"
+
+        private const val ACTION_RESUME_ON = "resumeOn"
+        // Android Auto から見えるようサービスを公開しているので、他のアプリからの操作の命令は受け付けない（この鍵の付いたものだけ）
+        private val KEY = java.util.UUID.randomUUID().toString()
+
+        private const val ACTIONS = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+            PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_STOP or
+            PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM or PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or PlaybackState.ACTION_PLAY_FROM_SEARCH
+
+        /** 選んだ Bluetooth 機器がつながった：音の出力先になるのを待って、前回の続きを流す（版191）。 */
+        fun resumeOn(ctx: Context, names: Array<String>) {
+            try { ctx.startForegroundService(Intent(ctx, PlaybackService::class.java).setAction(ACTION_RESUME_ON).putExtra("key", KEY).putExtra("names", names)) }
+            catch (e: Exception) { DiagLog.add("device", "couldn’t start for auto-resume: $e") }
+        }
 
         /** 再生のセッション（画面側で音量ボタンをこのセッションへ直接送るため）。 */
         @Volatile var token: MediaSession.Token? = null
@@ -53,6 +65,7 @@ class PlaybackService : Service() {
     private lateinit var session: MediaSession
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var stopJob: kotlinx.coroutines.Job? = null
+    private var waitJob: kotlinx.coroutines.Job? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wake: android.os.PowerManager.WakeLock? = null
     private var foreground = false
@@ -126,7 +139,32 @@ class PlaybackService : Service() {
     private var sentFrom = -1
     private var loggedTrack: Track? = null
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    // ------------------------------------------------ Android Auto（車の画面）に出す一覧
+
+    override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: android.os.Bundle?): BrowserRoot? {
+        if (!CarBrowser.allowed(this, clientPackageName, clientUid)) { DiagLog.add("control", "browse request refused: $clientPackageName"); return null }
+        if (rootHints?.getBoolean(BrowserRoot.EXTRA_RECENT) == true) return null
+        engine.refreshCar()
+        return BrowserRoot(CarBrowser.ROOT, android.os.Bundle().apply { putBoolean("android.media.browse.SEARCH_SUPPORTED", true) })
+    }
+
+    override fun onLoadChildren(parentId: String, result: Result<MutableList<android.support.v4.media.MediaBrowserCompat.MediaItem>>) =
+        reply(result) { CarBrowser.children(this, parentId) }
+
+    override fun onSearch(query: String, extras: android.os.Bundle?, result: Result<MutableList<android.support.v4.media.MediaBrowserCompat.MediaItem>>) =
+        reply(result) { CarBrowser.searchItems(this, query) }
+
+    private fun reply(result: Result<MutableList<android.support.v4.media.MediaBrowserCompat.MediaItem>>, make: () -> List<android.support.v4.media.MediaBrowserCompat.MediaItem>) {
+        result.detach()
+        scope.launch(Dispatchers.IO) { result.sendResult(runCatching(make).onFailure { DiagLog.add("control", "car list failed: $it") }.getOrDefault(emptyList()).toMutableList()) }
+    }
+
+    private fun playFound(find: () -> Triple<List<Track>, Int, Boolean>?) {
+        scope.launch {
+            val p = kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching(find).getOrNull() } ?: return@launch
+            engine.playList(p.first, p.second, p.third)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -137,7 +175,13 @@ class PlaybackService : Service() {
         session = MediaSession(this, "TokanPlayer").apply {
             setCallback(object : MediaSession.Callback() {
                 // イヤホン・Bluetooth 機器のボタン、ロック画面・車からの操作もここに来る（勝手に止まる原因の切り分け用に記録）
-                override fun onPlay() { DiagLog.add("control", "play (headset button / lock screen / car)"); engine.play() }
+                override fun onPlay() { DiagLog.add("control", "play (headset button / lock screen / car)"); if (!engine.resumeLast()) engine.play() }
+                override fun onPlayFromMediaId(id: String, extras: android.os.Bundle?) { DiagLog.add("control", "picked from the car’s list"); playFound { CarBrowser.pick(this@PlaybackService, id) } }
+                override fun onPlayFromSearch(query: String?, extras: android.os.Bundle?) {
+                    DiagLog.add("control", "voice search (car)")
+                    if (query.isNullOrBlank()) onPlay()
+                    else playFound { CarBrowser.search(this@PlaybackService, query).takeIf { it.isNotEmpty() }?.let { Triple(it, 0, false) } }
+                }
                 override fun onPause() { DiagLog.add("control", "pause (headset button / lock screen / car)"); engine.pause() }
                 override fun onSkipToNext() { DiagLog.add("control", "next (headset button / lock screen / car)"); engine.next() }
                 override fun onSkipToPrevious() { DiagLog.add("control", "previous (headset button / lock screen / car)"); engine.previous() }
@@ -149,9 +193,10 @@ class PlaybackService : Service() {
                 override fun onSeekTo(pos: Long) { DiagLog.add("control", "seek to ${pos / 1000}s (external)"); engine.seekTo(pos) }
             })
             setSessionActivity(openAppIntent())
-            isActive = true
+            setPlaybackState(PlaybackState.Builder().setActions(ACTIONS).setState(PlaybackState.STATE_NONE, 0, 0f).build())
         }
         token = session.sessionToken
+        sessionToken = android.support.v4.media.session.MediaSessionCompat.Token.fromToken(session.sessionToken)
         // 音量ボタンの行き先：DAC 直結のあいだはアプリの音量、それ以外は OS の音量
         scope.launch {
             engine.state.collect { s ->
@@ -197,9 +242,22 @@ class PlaybackService : Service() {
         // 版 166〜：startForegroundService のたびに startForeground が要る（常駐中でも）。
         // 以前は常駐中なら呼ばず、その後に止めると「startForeground を呼ばなかった」で落ちていた（USB DAC が抜けて戻った直後など）
         foreground = false
+        val action = intent?.action?.takeIf { intent.getStringExtra("key") == KEY }
+        if (action == ACTION_RESUME_ON && engine.state.value.playState == PlayState.IDLE) {
+            // 音の出力先になるまで（最大 20 秒）待つ。待つ間も常駐の通知が要る
+            startFg(Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat_tuneingam).setContentTitle(tr("Connecting…")).build())
+            foreground = true
+            waitJob?.cancel()
+            waitJob = scope.launch {
+                val ok = engine.resumeOn(intent.getStringArrayExtra("names")?.toList().orEmpty())
+                waitJob = null
+                if (!ok && engine.state.value.playState == PlayState.IDLE) shutdown()
+            }
+            return START_NOT_STICKY
+        }
         engine.state.value.let { s -> update(Key(s.current, s.playState, engine.artwork.value, s.durationMs, 0, s.queue, s.index)) }
-        intent?.action?.let { DiagLog.add("control", "notification: $it") }
-        when (intent?.action) {
+        action?.let { DiagLog.add("control", "notification: $it") }
+        when (action) {
             ACTION_TOGGLE -> engine.togglePlay()
             ACTION_NEXT -> engine.next()
             ACTION_PREV -> engine.previous()
@@ -211,6 +269,7 @@ class PlaybackService : Service() {
     private fun update(k: Key) {
         val t = k.track
         if (t == null || k.state == PlayState.IDLE) {
+            if (waitJob?.isActive == true) return // 車の接続待ち
             // 曲送りの瞬間も一時的に「停止」を通るので、2 秒続いたときだけ常駐をやめる
             if (stopJob?.isActive != true) stopJob = scope.launch {
                 kotlinx.coroutines.delay(2000)
@@ -237,12 +296,14 @@ class PlaybackService : Service() {
             )
             stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
-            session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_STOPPED, 0, 0f).build())
+            session.setPlaybackState(PlaybackState.Builder().setActions(ACTIONS).setState(PlaybackState.STATE_STOPPED, 0, 0f).build())
+            session.isActive = false
             stopSelf()
         }
     }
 
     private fun updateNotification(k: Key, t: Track, playing: Boolean) {
+        if (!session.isActive) session.isActive = true
         sendQueue(k) // キュー → 曲の情報 → 再生中の番号 の順（最後の番号がそろったところで車へ伝わる）
         session.setMetadata(
             MediaMetadata.Builder()
@@ -255,11 +316,7 @@ class PlaybackService : Service() {
         )
         session.setPlaybackState(
             PlaybackState.Builder()
-                .setActions(
-                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                        PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_STOP or PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
-                )
+                .setActions(ACTIONS)
                 .setActiveQueueItemId(k.index.toLong())
                 .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, engine.state.value.positionMs, if (playing) 1f else 0f, SystemClock.elapsedRealtime())
                 .build()
@@ -320,7 +377,7 @@ class PlaybackService : Service() {
     )
 
     private fun action(a: String) = PendingIntent.getService(
-        this, a.hashCode(), Intent(this, PlaybackService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE,
+        this, a.hashCode(), Intent(this, PlaybackService::class.java).setAction(a).putExtra("key", KEY), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
     @Suppress("DEPRECATION")

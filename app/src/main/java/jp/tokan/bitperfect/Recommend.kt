@@ -124,7 +124,7 @@ object Recommend {
     }
 
     fun build(ctx: Context, all: List<Track>): SmartLists.Result {
-        val local = all.filter { !it.isRemote && !it.live && !it.podcast && it.durationMs > 0 }
+        val local = all.filter { !it.isRemote && !it.live && !it.podcast && it.durationMs > 0 && !Taste.blocked(ctx, it) }
         val byUri = local.associateBy { it.uri.toString() }
         val counts = PlayHistory.counts(ctx)
         val plays = PlayHistory.recent(ctx) // 新しい順 (uri, 時刻)
@@ -144,6 +144,8 @@ object Recommend {
         for ((u, c) in counts) if (u in byUri) w[u] = (w[u] ?: 0.0) + 0.3 * ln(1.0 + c)
         for ((u, sk) in skips) w[u]?.let { w[u] = it / (1 + 0.5 * sk.first) }
         for ((u, sk) in qskips) w[u]?.let { w[u] = it / (1 + 0.15 * sk.first) }
+        val likes = Taste.keys(ctx, "liked")
+        if (likes.isNotEmpty()) for (t in local) if (ShuffleOrder.songKey(t) in likes) t.uri.toString().let { u -> w[u] = (w[u] ?: 0.0) + 1.5 } // 「好き」は最近 1〜2 回聴いたのと同じ重み
         val start = starter(ctx, local)
         for ((u, x) in start) w[u] = (w[u] ?: 0.0) + x
         if (w.isEmpty()) return SmartLists.Result(emptyList(), tr("Play some songs first. Recommendations follow the songs you listen to (30 seconds or more)."))

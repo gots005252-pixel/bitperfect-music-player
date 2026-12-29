@@ -14,5 +14,6 @@ object LocalNet {
     fun needsRequest(): Boolean = Build.VERSION.SDK_INT >= 37
 
     fun granted(ctx: Context): Boolean =
-        !needsRequest() || ctx.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED
+        !needsRequest() || ctx.applicationInfo.targetSdkVersion < 37 || // 対象 OS を 36 としているアプリには求められない（版191）
+        ctx.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED
 }

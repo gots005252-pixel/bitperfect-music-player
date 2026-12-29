@@ -121,6 +121,11 @@ fun TrackRow(
                 item("Play next") { actions.playNext(t) }
                 item("Add to queue") { actions.enqueue(t) }
                 item("Add to playlist…") { actions.addToPlaylist(t) }
+                if (!t.live && !t.podcast) {
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    item(if (Taste.liked(ctx, t)) "Remove like" else "Like") { Taste.toggle(ctx, t, "liked") }
+                    item(if (Taste.blocked(ctx, t)) "Allow in recommendations" else "Don’t recommend again") { Taste.toggle(ctx, t, "blocked") }
+                }
                 extraMenu.forEach { (label, f) -> item(label, f) }
                 actions.editTags?.takeIf { TagEditor.editable(t) }?.let { e -> item("Edit tags…") { e(t) } }
             }

@@ -159,10 +159,10 @@ class PlayerEngine private constructor(private val app: Application) {
         override fun onRouted(device: AudioDeviceInfo?) {
             DiagLog.add("audio", "routed to " + (device?.let(UsbAudioMonitor::short) ?: "unknown"))
         }
-        override fun onFinished(inexactSamples: Long) { adoptIfCrossed(); advanceAfterEnd() }
+        override fun onFinished(inexactSamples: Long) { if (!adoptIfCrossed()) advanceAfterEnd() }
         override fun onDiag(message: String) = DiagLog.add("audio", message)
         override fun onError(message: String) {
-            adoptIfCrossed()
+            if (adoptIfCrossed()) return
             addMessage("Error: $message", banner = true)
             // 曲の途中で読めなくなった（ファイルの傷・デコーダーやネットの停止）→ 止めずに次の曲へ。
             // 出力機器が無くなったときは止める（次々に飛ばさないように）
@@ -909,7 +909,7 @@ class PlayerEngine private constructor(private val app: Application) {
         }
     }
 
-    /** 次の曲が聞こえ始めた：音はそのまま、表示と記録を次の曲へ移す。移したら（または開き直したら）true。 */
+    /** 次の曲が聞こえ始めた：音はそのまま、表示と記録を次の曲へ移す。予定が変わっていて別に開き直したときだけ true。 */
     private fun adoptIfCrossed(): Boolean {
         val now = player.crossed() ?: return false
         val s = _state.value; val n = nextUp
@@ -927,7 +927,7 @@ class PlayerEngine private constructor(private val app: Application) {
         scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, n.track) } }
         pcm?.let { if (n.needWhole) measureInBackground(n.track, it, n.dur) }
         preAnalyzeNext()
-        return true
+        return false
     }
 
     /** 曲全体を裏で解析し、終わったら補正量を「一定」へ滑らかに移す（それまでは連続可変）。 */
@@ -1104,7 +1104,7 @@ class PlayerEngine private constructor(private val app: Application) {
             // 止まりの見張り：再生中なのに位置が 10 秒進まなければ、音が止まったとみなして立て直す
             var lastPos = -1L; var still = 0
             while (true) {
-                adoptIfCrossed()
+                if (adoptIfCrossed()) return@launch
                 val exact = (enhancer?.isIdentity(player.gain) ?: (player.gain == 1f)) && PcmCodec.lossless(fmt, outFmt)
                 _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), outputLatencyMs = player.outputLatencyMs(), bitExact = exact) }
                 // 出力の遅れは曲の始めに 1 回だけ記録（約 5 秒後）

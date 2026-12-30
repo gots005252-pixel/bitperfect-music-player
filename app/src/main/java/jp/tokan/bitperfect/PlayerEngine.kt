@@ -24,8 +24,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.log10
-import kotlin.math.roundToInt
 
 enum class PlayState { IDLE, LOADING, PLAYING, PAUSED }
 enum class Repeat { OFF, ALL, ONE }
@@ -54,21 +52,13 @@ data class UiState(
     val loudComp: Boolean = false,       // ラウドネス補償（アプリ内音量を下げたとき低域・高域を持ち上げる）
     val tone: ToneSettings = ToneSettings(), // 音色（カセット・レコード・真空管）と声の明瞭化
     // 表示
-    val sourceShort: String? = null,     // 例「FLAC · 24bit · 96kHz」
     val route: String = "",              // 例「DAC 直結 24bit / 96kHz」「OS ミキサー経由」
     val routeOk: Boolean? = null,        // true = OS が変換しない経路、false = OS 経由、null = 未再生
-    val fxInfo: String? = null,          // 処理の状態（帯域・音量補正）
     val bitExact: Boolean? = null,       // true = アプリが値を変えていない（加工なし）、null = 未再生
     // 詳細
     val usbName: String? = null,
     val usbDevice: String? = null,
     val dacFormats: List<String> = emptyList(),
-    val sourceFormat: String? = null,
-    val decoder: String? = null,
-    val decodedFormat: String? = null,
-    val outputFormat: String? = null,
-    val routedDevice: String? = null,
-    val messages: List<String> = emptyList(),
     val banner: String? = null,
     val toast: String? = null,
     val sleepAt: Long = 0,               // スリープタイマー：この時刻（elapsedRealtime）を過ぎたら曲の終わりで止める。0＝オフ
@@ -136,7 +126,6 @@ class PlayerEngine private constructor(private val app: Application) {
     private var measureJob: Job? = null
     private var preJob: Job? = null
     private var originalQueue: List<Track>? = null
-    private var loudText: String? = null          // 曲全体の解析結果（表示用）
     private var finishedUri: Uri? = null
     private var renderer: DlnaRenderer? = null      // 送り先のアンプ（null = このスマホ）
     private val castIo = Dispatchers.IO.limitedParallelism(1) // アンプへの命令は順番どおりに
@@ -168,7 +157,6 @@ class PlayerEngine private constructor(private val app: Application) {
     private val player = PcmPlayer(object : PcmPlayer.Listener {
         override fun onRouted(device: AudioDeviceInfo?) {
             DiagLog.add("audio", "routed to " + (device?.let(UsbAudioMonitor::short) ?: "unknown"))
-            _state.update { it.copy(routedDevice = device?.let { d -> "${d.productName} (type=${d.type})" } ?: "Unknown") }
         }
         override fun onFinished(inexactSamples: Long) = advanceAfterEnd()
         override fun onDiag(message: String) = DiagLog.add("audio", message)
@@ -182,6 +170,7 @@ class PlayerEngine private constructor(private val app: Application) {
     })
 
     private var stallRetried: Uri? = null
+    private var decoderName = ""                  // 今の曲のデコーダー（記録用）
 
     /**
      * 再生が止まった（音が出ず位置も進まない）とき：曲の終わり近くなら次の曲へ。
@@ -240,6 +229,7 @@ class PlayerEngine private constructor(private val app: Application) {
             it.copy(
                 // 初回は耳を守るため少し下げて始める（目標 −14 LUFS に合わせて −12 dB）
                 volumeDb = prefs.getFloat("volumeDb", -12f),
+                repeat = Repeat.entries.getOrElse(prefs.getInt("repeat", 0)) { Repeat.OFF },
                 bandOpt = prefs.getBoolean("enhance", false),
                 normalize = prefs.getBoolean("normalize", true),
                 wholeTrack = prefs.getBoolean("wholeTrack", true),
@@ -265,7 +255,7 @@ class PlayerEngine private constructor(private val app: Application) {
         Loudness.deleteOldStore(ctx)
         // 再生の記録：5 秒ごとに前回の再生（キュー・曲・位置）を覚え、同じ曲を 30 秒以上聴いたら再生回数を 1 増やす
         scope.launch {
-            var lastUri: Uri? = null; var heard = 0; var counted = false; var lastTrack: Track? = null
+            var lastUri: Uri? = null; var heard = 0; var counted = false
             while (true) {
                 delay(5000)
                 val st = _state.value
@@ -275,7 +265,6 @@ class PlayerEngine private constructor(private val app: Application) {
                     // スキップの記録は曲を送った瞬間に行う（noteLeave。版182）。5 秒ごとの見回りでは、素早く送った曲が抜け落ちていた
                     lastUri = cur.uri; heard = 0; counted = false
                 }
-                lastTrack = cur
                 if (st.playState == PlayState.PLAYING && !cur.podcast && !cur.live) {
                     heard += 5
                     if (!counted && heard >= 30) { counted = true; runCatching { PlayHistory.count(ctx, cur.uri) } }
@@ -285,7 +274,7 @@ class PlayerEngine private constructor(private val app: Application) {
         I18n.init(ctx)
         Podcasts.init(ctx)
         Radio.init(ctx)
-        if (LocalNet.granted(ctx)) discoverRenderers() // 再生機器（AV アンプ等）を起動時に裏で探しておく（許可済みのときだけ）
+        if (LocalNet.granted(ctx) && Lan.findHomeNetwork(ctx) != null) discoverRenderers() // 再生機器（AV アンプ等）を起動時に裏で探しておく（許可済みで、Wi-Fi か有線 LAN のときだけ）
         monitor.start()
     }
 
@@ -359,6 +348,7 @@ class PlayerEngine private constructor(private val app: Application) {
     private class Stopped(val device: AudioDeviceInfo, val index: Int, val posMs: Long, val at: Long)
     private var stoppedLost: Stopped? = null
     private var backJob: Job? = null
+    private var askedAt = 0L                       // 「スピーカーで再生しますか」を出した時刻
     private var noisyJob: Job? = null
 
     private fun onBecomingNoisy() {
@@ -394,6 +384,21 @@ class PlayerEngine private constructor(private val app: Application) {
         usb = device
         if (device != null) speakerOk = false
         DiagLog.add("device", "output = ${device?.let(UsbAudioMonitor::short) ?: "none"} (was ${previous?.let(UsbAudioMonitor::short) ?: "none"}) · state=${_state.value.playState}")
+        if (device != null && _state.value.askSpeaker) {
+            // 「スピーカーで再生しますか」を出している間に機器がつながった：確認を閉じ、出してから 30 秒以内なら、その機器で流す（版193）
+            _state.update { it.copy(askSpeaker = false) }
+            if (SystemClock.elapsedRealtime() - askedAt < 30_000 && renderer == null) {
+                val i = _state.value.index
+                backJob?.cancel()
+                backJob = scope.launch {
+                    delay(1500)
+                    if (usb?.id == device.id && _state.value.playState == PlayState.IDLE && _state.value.index == i && i >= 0) {
+                        DiagLog.add("device", "${device.productName} connected while asking about the speaker — playing on it")
+                        playIndex(i, _state.value.positionMs)
+                    }
+                }
+            }
+        }
         val l = lost
         val back = l?.let { x -> audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { UsbAudioMonitor.same(it, x.device) } }
         if (l != null && back != null) {
@@ -495,6 +500,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (tracks.isEmpty()) return
         val start = _state.value.queue.size
         _state.update { it.copy(queue = it.queue + tracks) }
+        originalQueue = originalQueue?.plus(tracks) // ランダムを解除したときの並びにも反映する（版193）
         if (_state.value.current == null) playIndex(start) else notify(I18n.f("Added {0} to queue", countLabel(tracks.size, "song")))
         preAnalyzeNext()
     }
@@ -504,6 +510,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val s = _state.value
         if (s.current == null) return enqueue(tracks)
         _state.update { it.copy(queue = it.queue.toMutableList().apply { addAll(s.index + 1, tracks) }) }
+        originalQueue = originalQueue?.plus(tracks)
         notify(tr("Will play next"))
         preAnalyzeNext()
     }
@@ -511,6 +518,7 @@ class PlayerEngine private constructor(private val app: Application) {
     fun removeFromQueue(i: Int) {
         val s = _state.value
         if (i !in s.queue.indices) return
+        originalQueue = originalQueue?.minus(s.queue[i]) // 消した曲が、ランダムの解除で戻らないように（版193）
         if (i == s.index) {
             stop()
             _state.update { it.copy(queue = it.queue.toMutableList().apply { removeAt(i) }, index = -1) }
@@ -518,12 +526,13 @@ class PlayerEngine private constructor(private val app: Application) {
             return
         }
         _state.update { it.copy(queue = it.queue.toMutableList().apply { removeAt(i) }, index = if (i < s.index) s.index - 1 else s.index) }
+        preAnalyzeNext()
     }
 
     fun clearQueue() {
         stop()
         _artwork.value = null
-        _state.update { it.copy(queue = emptyList(), index = -1, sourceShort = null, durationMs = 0, positionMs = 0, routeOk = null, route = "") }
+        _state.update { it.copy(queue = emptyList(), index = -1, durationMs = 0, positionMs = 0, routeOk = null, route = "") }
     }
 
     /** ライブラリ外のファイルを直接開く（ファイル選択）。 */
@@ -551,14 +560,17 @@ class PlayerEngine private constructor(private val app: Application) {
             val rest = ShuffleOrder.order(ctx, s.queue.toMutableList().apply { removeAt(s.index) }).filter { it.uri != cur.uri }
             _state.update { it.copy(queue = listOf(cur) + rest, index = 0, shuffle = true) }
         } else {
-            val orig = originalQueue?.takeIf { o -> s.queue.all { it in o } } ?: s.queue
+            val orig = originalQueue?.takeIf { o -> o.toHashSet().containsAll(s.queue) } ?: s.queue
             _state.update { it.copy(queue = orig, index = orig.indexOf(cur).coerceAtLeast(0), shuffle = false) }
             originalQueue = null
         }
         preAnalyzeNext()
     }
 
-    fun cycleRepeat() = _state.update { it.copy(repeat = Repeat.entries[(it.repeat.ordinal + 1) % Repeat.entries.size]) }
+    fun cycleRepeat() {
+        _state.update { it.copy(repeat = Repeat.entries[(it.repeat.ordinal + 1) % Repeat.entries.size]) }
+        prefs.edit().putInt("repeat", _state.value.repeat.ordinal).apply()
+    }
 
     // ---------- 設定（音量・処理）----------
 
@@ -670,7 +682,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (_state.value.playState != PlayState.PAUSED) return
         val r = renderer
         if (r != null) scope.launch(castIo) { runCatching { Renderers.play(r) } }
-        else { requestFocus(); if (lost == null) player.resume() } // 機器が外れて待っている間は鳴らさない（戻ったら続ける）
+        else { if (!requestFocus()) return; if (lost == null) player.resume() } // 機器が外れて待っている間は鳴らさない（戻ったら続ける）
         _state.update { it.copy(playState = PlayState.PLAYING) }
     }
 
@@ -692,9 +704,11 @@ class PlayerEngine private constructor(private val app: Application) {
 
     fun next() {
         val s = _state.value
+        val wrap = s.repeat == Repeat.ALL && s.queue.isNotEmpty()
+        if (s.index >= s.queue.lastIndex && !wrap) return // 最後の曲：移らないので、スキップとして記録しない（版193）
         noteLeave("next")
         if (s.index < s.queue.lastIndex) playIndex(s.index + 1, startFor(s.index + 1))
-        else if (s.repeat == Repeat.ALL && s.queue.isNotEmpty()) { reshuffleForRepeat(); playIndex(0, startFor(0)) }
+        else { reshuffleForRepeat(); playIndex(0, startFor(0)) }
     }
 
     /** ランダム＋全曲リピートで一巡したら、次の巡は並べ直す（同じ順番を繰り返さない。今の曲を最初にしない）。 */
@@ -773,12 +787,11 @@ class PlayerEngine private constructor(private val app: Application) {
         measureJob?.cancel()
         pcm = null
         enhancer = null
-        loudText = null
         artDone.value = null
         _artwork.value = null
         _state.update {
             it.copy(index = i, playState = PlayState.LOADING, positionMs = startMs, durationMs = maxOf(0, track.durationMs),
-                banner = null, sourceShort = null, fxInfo = null, bitExact = null, route = "Loading", routeOk = null)
+                banner = null, bitExact = null, route = "Loading", routeOk = null)
         }
         if (track.live) Radio.nowTitle.value = null
         if (!track.live && !track.podcast) scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, track) } } // 一巡するまで同じ曲をかけないための記録
@@ -798,10 +811,8 @@ class PlayerEngine private constructor(private val app: Application) {
             }
             pcm = p.output
             val dur = if (p.source.durationMs > 0) p.source.durationMs else track.durationMs
-            _state.update {
-                it.copy(durationMs = dur, sourceShort = shortLabel(p.source), sourceFormat = p.source.describe(),
-                    decoder = p.decoder, decodedFormat = p.output.describe() + (p.conversion?.let { c -> "\n$c" } ?: ""))
-            }
+            decoderName = p.decoder
+            _state.update { it.copy(durationMs = dur) }
 
             val st = _state.value
             var needWhole = false
@@ -853,8 +864,6 @@ class PlayerEngine private constructor(private val app: Application) {
     private fun applyWhole(fx: Enhancer, r: LoudResult, smooth: Boolean) {
         val g = Loudness.gainDb(r, limiter = true)
         fx.fixGain(g, smooth)
-        val pk = if (r.peak > 0) "%.1f".format(20 * log10(r.peak)) else "-∞"
-        loudText = "Track ${"%.1f".format(r.lufs)} LUFS (peak $pk dBFS) → fixed ${"%+.1f".format(g)} dB"
     }
 
     /** 再生中に、キューの次の曲を先に解析しておく（曲の頭から一定値で始められる）。 */
@@ -912,6 +921,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (device == null) {
             // 外部機器がない：スピーカーから急に音が出ないよう、まず確認する
             _state.update { it.copy(askSpeaker = true) }
+            askedAt = SystemClock.elapsedRealtime()
             DiagLog.add("play", "no external output (USB DAC / headphones / Bluetooth) — asking whether to use the phone speaker")
             return idle("No output device")
         }
@@ -960,13 +970,13 @@ class PlayerEngine private constructor(private val app: Application) {
         }
         val trackFormat = if (direct) match!!.format else outFmt.toAudioFormat()
             ?: return idle("Unsupported format").also { addMessage("This format (${fmt.describe()}) cannot be played.", banner = true) }
-        if (carAuto) addMessage("Playing through Android Auto.") else if (onSpeaker) {
-            addMessage("No external output connected, playing on the phone speaker.")
+        if (carAuto) noteRoute("Playing through Android Auto.") else if (onSpeaker) {
+            noteRoute("No external output connected, playing on the phone speaker.")
         } else if (!direct && bt) {
-            addMessage("Bluetooth always goes through the system mixer and a wireless codec (SBC / AAC / LDAC, etc.). " +
+            noteRoute("Bluetooth always goes through the system mixer and a wireless codec (SBC / AAC / LDAC, etc.). " +
                 "The app disables system spatial audio and hands over 32-bit float without loss.")
         } else if (!direct) {
-            addMessage(
+            noteRoute(
                 if (bitPerfect.isEmpty()) "This DAC does not support bit-perfect output, so playback goes through the system mixer (may be resampled, e.g. to 48 kHz)."
                 else "No direct path matches this format (${fmt.describe()}), so playback goes through the system mixer."
             )
@@ -976,21 +986,23 @@ class PlayerEngine private constructor(private val app: Application) {
         fx?.resetState()
         val attrs = if (bt && !direct) btAttributes else mediaAttributes
         btOut = bt
-        DiagLog.add("play", "start at ${startMs / 1000}s · ${track.ext.ifEmpty { "?" }} ${fmt.describe()} → ${describeAudioFormat(trackFormat)} · device ${UsbAudioMonitor.short(device)} · " +
+        DiagLog.add("play", "start at ${startMs / 1000}s · ${track.ext.ifEmpty { "?" }} ($decoderName) ${fmt.describe()} → ${describeAudioFormat(trackFormat)} · device ${UsbAudioMonitor.short(device)} · " +
             "${if (direct) "direct" else "system mixer"} · bit-exact=${plain && PcmCodec.lossless(fmt, outFmt)} · app volume ${"%.1f".format(_state.value.volumeDb)} dB (loudness comp. ${if (_state.value.loudComp) "bass +" + "%.1f".format(minOf(-_state.value.volumeDb * 0.3f, 12f).coerceAtLeast(0f) + 0f) + " dB" else "off"}) · band=${_state.value.bandOpt} level=${_state.value.normalize} crossfeed=${_state.value.crossfeed} tone=${_state.value.tone.parts().ifEmpty { listOf("off") }.joinToString("/")} · remote=${track.isRemote} · background: themeCheck=${ThemeSongs.busy} cover=${CoverJob.busy} cd=${RipService.driveBusy}")
+        val hold = resumePaused || !requestFocus()
         // Bluetooth は 0.5 秒分ためてから送る（電波の混雑・他の処理で書き込みが遅れても途切れにくく）
         if (!player.start({ takeHeld(track.uri, startMs) ?: PcmSources.open(ctx, track.uri, startMs) }, fmt, attrs, trackFormat, device, fx, outFmt, bufferMs = if (bt && !direct || carAuto) 500 else 0, prefer = !carAuto)) {
-            return stop(clearFor = device)
+            stop(clearFor = device)
+            audioManager.abandonAudioFocusRequest(focusRequest)
+            return
         }
-        if (resumePaused) player.pause() else requestFocus()
+        if (hold) player.pause()
         PlaybackService.start(app) // 通知・ロック画面の操作とバックグラウンド再生
         preAnalyzeNext()
         _state.update {
             it.copy(
-                playState = if (resumePaused) PlayState.PAUSED else PlayState.PLAYING,
+                playState = if (hold) PlayState.PAUSED else PlayState.PLAYING,
                 positionMs = startMs,
                 seekMark = SystemClock.elapsedRealtime(),
-                outputFormat = describeAudioFormat(trackFormat),
                 route = if (direct) "${if (bt) "BT" else "DAC"} direct ${bitsLabel(trackFormat.encoding)} / ${khz(trackFormat.sampleRate)}"
                     else if (bt) "Bluetooth (via system)" else if (carAuto) "Android Auto" else if (onSpeaker) "Phone speaker" else "Via system mixer",
                 routeOk = direct,
@@ -1003,7 +1015,7 @@ class PlayerEngine private constructor(private val app: Application) {
             var lastPos = -1L; var still = 0
             while (true) {
                 val exact = (fx?.isIdentity(player.gain) ?: (player.gain == 1f)) && PcmCodec.lossless(fmt, outFmt)
-                _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), outputLatencyMs = player.outputLatencyMs(), fxInfo = fx?.let(::fxLabel), bitExact = exact) }
+                _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), outputLatencyMs = player.outputLatencyMs(), bitExact = exact) }
                 // 出力の遅れは曲の始めに 1 回だけ記録（約 5 秒後）
                 if (latLogged == 20 && _state.value.playState == PlayState.PLAYING) DiagLog.add("lyrics", "output latency ${_state.value.outputLatencyMs} ms")
                 latLogged++
@@ -1019,22 +1031,6 @@ class PlayerEngine private constructor(private val app: Application) {
                 delay(250)
             }
         }
-    }
-
-    private fun fxLabel(fx: Enhancer): String {
-        val parts = mutableListOf<String>()
-        if (fx.bandLimit) {
-            fun hz(v: Float) = if (v >= 1000) "${"%.1f".format(v / 1000)}kHz" else "${v.roundToInt()}Hz"
-            parts += "Band ${hz(fx.loHz)}–${if (fx.hiHz > 0) hz(fx.hiHz) else "full"}"
-        }
-        if (fx.loudCompDb > 0.05f) parts += "Loudness comp. bass +${"%.1f".format(fx.loudCompDb)} dB"
-        if (fx.crossfeed) parts += "Crossfeed"
-        parts += fx.tone.parts()
-        if (fx.autoGain) {
-            val whole = _state.value.wholeTrack && _state.value.current?.podcast != true
-            parts += loudText ?: ("Gain ${"%+.1f".format(fx.gainDb)} dB (adaptive" + (if (whole) ", analyzing track)" else ")"))
-        }
-        return parts.joinToString(" · ")
     }
 
     /** close 前に必要な情報だけ写しておく。 */
@@ -1082,7 +1078,7 @@ class PlayerEngine private constructor(private val app: Application) {
             if (Build.VERSION.SDK_INT >= 34) try { audioManager.clearPreferredMixerAttributes(mediaAttributes, clearFor) } catch (_: Exception) {}
         }
         requestedMixer = null
-        _state.update { it.copy(playState = PlayState.IDLE, routedDevice = null, bitExact = null) }
+        _state.update { it.copy(playState = PlayState.IDLE, bitExact = null) }
     }
 
     // ---------- AV アンプ等（DLNA レンダラー）への送出 ----------
@@ -1273,10 +1269,8 @@ class PlayerEngine private constructor(private val app: Application) {
         _state.update {
             it.copy(
                 playState = PlayState.PLAYING, positionMs = startMs, seekMark = SystemClock.elapsedRealtime(),
-                route = if (castPcm) "${r.name} · decoded WAV" else "${r.name} · original file", routeOk = !castPcm, sourceShort = track.ext.ifEmpty { mime.substringAfter('/').uppercase() },
-                outputFormat = if (castToneOn) "$mime (character applied on the phone, sent to ${r.name})" else "$mime (sent unchanged to ${r.name})", bitExact = !castToneOn,
-                fxInfo = if (castToneOn) (_state.value.tone.parts() + "decoded on the phone and sent to the amp as 24-bit WAV").joinToString(" · ")
-                    else if (castPcm) "Sound processing is off: decoded on the phone and sent to the amp as lossless WAV" else "Sound processing is off: the amp receives the original file",
+                route = if (castPcm) "${r.name} · decoded WAV" else "${r.name} · original file", routeOk = !castPcm,
+                bitExact = !castToneOn,
             )
         }
         if (startMs > 0 && !castPcm) withContext(castIo) {
@@ -1325,7 +1319,8 @@ class PlayerEngine private constructor(private val app: Application) {
                 castNext?.let { n ->
                     if (pd.third.isNotEmpty() && (pd.third == n.url || pd.third.endsWith(n.url.substringAfterLast('/')))) {
                         castNext = null
-                        val i = _state.value.queue.indexOfFirst { it.uri == n.uri }
+                        val q = _state.value.queue // 同じ曲が2回入っているとき、前の方へ戻らないように今の曲より後ろを先に探す
+                        val i = (_state.value.index + 1..q.lastIndex).firstOrNull { q[it].uri == n.uri } ?: q.indexOfFirst { it.uri == n.uri }
                         if (i >= 0) castAdopt(r, i) else advanceAfterEnd()
                         return@launch
                     }
@@ -1441,7 +1436,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (!track.live && !track.podcast) scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, track) } }
         _state.update {
             it.copy(index = i, playState = PlayState.PLAYING, positionMs = 0, durationMs = maxOf(0, track.durationMs), seekMark = SystemClock.elapsedRealtime(),
-                banner = null, sourceShort = track.ext.ifEmpty { it.sourceShort })
+                banner = null)
         }
         scope.launch { loadArt(track) }
         castWatch(r, track, 0, alreadyPlaying = true)
@@ -1486,7 +1481,13 @@ class PlayerEngine private constructor(private val app: Application) {
             .build()
     }
 
-    private fun requestFocus() { audioManager.requestAudioFocus(focusRequest) }
+    /** 音を出す権利を OS に求める。通話中・着信中で断られたら false（電話の声に音楽を重ねない。版193）。 */
+    private fun requestFocus(): Boolean {
+        val ok = audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        val calling = !ok && audioManager.mode != AudioManager.MODE_NORMAL
+        if (!ok) DiagLog.add("focus", "request refused · audio mode ${audioManager.mode}" + if (calling) " (call) → stay paused" else "")
+        return !calling
+    }
 
     // ---------- 補助 ----------
 
@@ -1494,9 +1495,13 @@ class PlayerEngine private constructor(private val app: Application) {
     fun notify(m: String) = _state.update { it.copy(toast = m) }
     fun dismissBanner() = _state.update { it.copy(banner = null) }
 
+    /** 出力経路の説明。曲ごとに同じ文を記録しない（版193）。 */
+    private var lastRouteNote = ""
+    private fun noteRoute(m: String) { if (m != lastRouteNote) { lastRouteNote = m; addMessage(m) } }
+
     private fun addMessage(m: String, banner: Boolean = false) {
         DiagLog.add(if (banner) "error" else "play", m)
-        _state.update { it.copy(messages = (it.messages + m).takeLast(30), banner = if (banner) m else it.banner) }
+        if (banner) _state.update { it.copy(banner = m) }
     }
 
     private fun khz(rate: Int): String {
@@ -1511,9 +1516,6 @@ class PlayerEngine private constructor(private val app: Application) {
         AudioFormat.ENCODING_PCM_FLOAT -> "32bit float"
         else -> encodingName(enc)
     }
-
-    private fun shortLabel(s: SourceInfo): String =
-        listOfNotNull(s.codec.substringBefore(" /").substringBefore(" ("), s.bits?.let { "${it}bit" }, khz(s.sampleRate)).joinToString(" · ")
 
     private fun sameFormat(a: AudioFormat, b: AudioFormat) =
         a.encoding == b.encoding && a.sampleRate == b.sampleRate && a.channelMask == b.channelMask

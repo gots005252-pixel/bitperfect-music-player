@@ -37,7 +37,6 @@ import java.security.MessageDigest
 object ArtistPhotos {
     private val mem = object : LruCache<String, Bitmap>(32 * 1024 * 1024) { override fun sizeOf(key: String, value: Bitmap) = value.byteCount }
     private val missing = java.util.Collections.synchronizedSet(HashSet<String>())
-    private var last = 0L
 
     fun enabled(ctx: Context) = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("artist_photos", true)
     fun setEnabled(ctx: Context, on: Boolean) = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putBoolean("artist_photos", on).apply()

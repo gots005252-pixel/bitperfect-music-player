@@ -14,7 +14,7 @@ android {
         minSdk = 26
         // 37 にすると、裏から始めた再生（車につながったら続きを再生）を OS が無音にする（Android 17 の Background audio hardening）。版191
         targetSdk = 36
-        versionCode = 192
+        versionCode = 193
         versionName = "1.1"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") } // 古い 32bit 機・Chromebook にも入るように
         // ライブラリ（Google Play 開発者サービスなど）に含まれる、アプリが対応していない言語の文字を入れない（容量削減）
@@ -22,8 +22,6 @@ android {
             "tr", "ru", "uk", "pl", "cs", "ro", "hu", "el", "nl", "sv", "da", "nb", "no", "fi", "in", "id", "ms", "vi", "th", "tl", "fil", "sw")
         // Genius の API の鍵（曲のページを探すだけ。歌詞の本文は取らない）。GitHub のリポジトリの秘密 GENIUS_ACCESS_TOKEN に入れる
         buildConfigField("String", "GENIUS_TOKEN", "\"${System.getenv("GENIUS_ACCESS_TOKEN")?.trim().orEmpty()}\"")
-        // 歌詞の訳（DeepL API）の鍵。GitHub のリポジトリの秘密 DEEPL_AUTH_KEY に入れる（無ければ訳を出さない）
-        buildConfigField("String", "DEEPL_KEY", "\"${System.getenv("DEEPL_AUTH_KEY")?.trim().orEmpty()}\"")
     }
 
     // MP3 の float 復号（minimp3）

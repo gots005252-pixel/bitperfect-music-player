@@ -4,7 +4,6 @@ import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.IOException
 import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.SocketTimeoutException

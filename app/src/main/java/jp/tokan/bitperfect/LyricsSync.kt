@@ -75,8 +75,6 @@ object LyricsSync {
         return max(1.0, u)
     }
 
-    private const val INF = 1e18
-
     /**
      * lines の歌い出しの時刻を決める。hint = 元の時刻を手がかりに使うか（元が時刻付きのとき）。
      * anchors：行の番号（lines の中の位置）→ 固定する時刻（ミリ秒）。

@@ -13,7 +13,6 @@ object TextIndex {
     val scriptOrder = listOf("ABC", "かな", "漢字", "한글", "АБВ", "ΑΒΓ", "ابج", "אבג", "ไทย", "अ", "অ", "#")
 
     private val kanaRows = listOf("あ", "か", "さ", "た", "な", "は", "ま", "や", "ら", "わ")
-    private val kanaRowStart = "あかさたなはまやらわ"
     private val hangulInitials = listOf("ㄱ", "ㄱ", "ㄴ", "ㄷ", "ㄷ", "ㄹ", "ㅁ", "ㅂ", "ㅂ", "ㅅ", "ㅅ", "ㅇ", "ㅈ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ")
 
     /**
@@ -236,10 +235,4 @@ object TextIndex {
         }
     }
 
-    /** 見出し文字の並び順（かなは五十音順、ハングルは字母順、その他は文字コード順）。 */
-    fun letterOrder(script: String, letters: Collection<String>): List<String> = when (script) {
-        "かな" -> kanaRows.filter { it in letters }
-        "한글" -> hangulInitials.distinct().filter { it in letters } + letters.filter { it !in hangulInitials }.sorted()
-        else -> letters.sorted()
-    }
 }

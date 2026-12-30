@@ -34,7 +34,7 @@ import java.util.Locale
 
 /**
  * 不具合の原因を調べるための動作記録（端末内の 1 ファイル、最大 約 400 KB で古い分から消える）。
- * 曲名・ファイル名は書かない（形式・機器・時刻・出来事だけ）。利用者が「送る」を押したときだけ外へ出る。
+ * 曲名が入ることがある（車へ渡した曲の情報・歌詞の時刻合わせなど）。利用者が「送る」を押したときだけ外へ出る。
  */
 object DiagLog {
     @Volatile private var file: File? = null
@@ -94,7 +94,7 @@ fun DiagLogSheet() {
     LaunchedEffect(ver) { text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DiagLog.read() } }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
         SheetTitle("Playback log")
-        Text("Records output devices, Bluetooth connection changes, sound dropouts and errors (no song names). It stays on this phone until you send it.",
+        Text("Records output devices, Bluetooth connection changes, sound dropouts and errors. Song names may be included. It stays on this phone until you send it.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { DiagLog.share(ctx) }) { Text("Send") }

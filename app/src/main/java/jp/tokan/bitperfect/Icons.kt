@@ -99,11 +99,6 @@ object Icons {
         lineTo(22f, 8f); curveTo(22f, 6.9f, 21.1f, 6f, 20f, 6f); lineTo(12f, 6f); close()
     }
     val Add = icon("add") { rect(11f, 5f, 13f, 19f); moveTo(5f, 11f); lineTo(11f, 11f); lineTo(11f, 13f); lineTo(5f, 13f); close(); rect(13f, 11f, 19f, 13f) }
-    val Info = icon("info") {
-        moveTo(12f, 2f); curveTo(6.48f, 2f, 2f, 6.48f, 2f, 12f); curveTo(2f, 17.52f, 6.48f, 22f, 12f, 22f)
-        curveTo(17.52f, 22f, 22f, 17.52f, 22f, 12f); curveTo(22f, 6.48f, 17.52f, 2f, 12f, 2f); close()
-        rect(11f, 11f, 13f, 17f); rect(11f, 7f, 13f, 9f)
-    }
     val Back = icon("back") { moveTo(20f, 11f); lineTo(7.83f, 11f); lineTo(13.42f, 5.41f); lineTo(12f, 4f); lineTo(4f, 12f); lineTo(12f, 20f); lineTo(13.41f, 18.59f); lineTo(7.83f, 13f); lineTo(20f, 13f); close() }
     val Down = icon("down") { moveTo(7.41f, 8.59f); lineTo(12f, 13.17f); lineTo(16.59f, 8.59f); lineTo(18f, 10f); lineTo(12f, 16f); lineTo(6f, 10f); close() }
     val Search = icon("search") {
@@ -189,15 +184,6 @@ object Icons {
         circle(12f, 15f, 3.9f); circle(12f, 15f, 1.4f)
         circle(12f, 7f, 1.9f)
     }
-    // 声（マイク）
-    val Mic = icon("mic") {
-        moveTo(12f, 14f); curveTo(13.66f, 14f, 14.99f, 12.66f, 14.99f, 11f); lineTo(15f, 5f)
-        curveTo(15f, 3.34f, 13.66f, 2f, 12f, 2f); curveTo(10.34f, 2f, 9f, 3.34f, 9f, 5f); lineTo(9f, 11f)
-        curveTo(9f, 12.66f, 10.34f, 14f, 12f, 14f); close()
-        moveTo(17.3f, 11f); curveTo(17.3f, 14f, 14.76f, 16.1f, 12f, 16.1f); curveTo(9.24f, 16.1f, 6.7f, 14f, 6.7f, 11f); lineTo(5f, 11f)
-        curveTo(5f, 14.41f, 7.72f, 17.23f, 11f, 17.72f); lineTo(11f, 21f); lineTo(13f, 21f); lineTo(13f, 17.72f)
-        curveTo(16.28f, 17.24f, 19f, 14.42f, 19f, 11f); close()
-    }
     // 原音：音符（何も加えない、そのままの音）
     val Original = icon("original") {
         circle(8.5f, 17f, 3.2f); rect(11.7f, 4f, 13.4f, 17f)
@@ -239,13 +225,7 @@ object Icons {
         moveTo(6.3f, 10.9f); lineTo(10.7f, 10.9f); lineTo(9.6f, 21.5f); lineTo(7.4f, 21.5f); close()
         circle(17f, 16.5f, 2.4f); rect(19.4f, 5f, 20.8f, 16f); moveTo(20.8f, 5f); curveTo(22.5f, 6.5f, 23f, 8.5f, 22f, 10.5f); curveTo(22f, 8.8f, 21.5f, 8f, 20.8f, 7.6f); close()
     }
-    // ノイズ（ヒス・針音）：細かい点
-    val Noise = icon("noise") {
-        listOf(3f to 5f, 8f to 3.5f, 14f to 6f, 19f to 3f, 5f to 10f, 11f to 9.5f, 17f to 11f, 2.5f to 15f, 8.5f to 14.5f,
-            13.5f to 14f, 19.5f to 16f, 5f to 19.5f, 11f to 19f, 16f to 20f).forEach { (x, y) -> rect(x, y, x + 2f, y + 2f) }
-    }
     val Queue = icon("queue") { rect(3f, 6f, 15f, 8f); rect(3f, 10f, 15f, 12f); rect(3f, 14f, 11f, 16f); moveTo(17f, 10f); lineTo(17f, 18f); lineTo(22f, 14f); close() }
-    val PlaylistAdd = icon("pladd") { rect(3f, 6f, 15f, 8f); rect(3f, 10f, 15f, 12f); rect(3f, 14f, 11f, 16f); rect(17f, 10f, 19f, 20f); rect(14f, 14f, 22f, 16f) }
 
     // 貼り付け（クリップボード）
     val Paste = icon("paste") { rect(5f, 4f, 19f, 22f); rect(7f, 6.5f, 17f, 20f); rect(9f, 2f, 15f, 5.5f); rect(9f, 10f, 15f, 11.5f); rect(9f, 14f, 15f, 15.5f) }

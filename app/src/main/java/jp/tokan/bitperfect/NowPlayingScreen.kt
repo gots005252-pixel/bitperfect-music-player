@@ -2,7 +2,6 @@ package jp.tokan.bitperfect
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,7 +35,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,7 +43,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -66,7 +62,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import kotlinx.coroutines.launch
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -416,117 +411,6 @@ private fun FitCaption(text: String, color: Color) {
         onTextLayout = { r -> if (r.didOverflowWidth && size > 7f) size -= 0.5f })
 }
 
-/**
- * ②の面の丸いピクトグラムのボタン：選んでいる（オン）間は主色で塗りつぶす。下に短い名前を小さく添え、
- * 一目で何のボタンか分かるようにする。info があれば長押しで説明を出す。
- */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-private fun Pict(ic: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, caption: String = tr(label), badge: String? = null,
-                 size: androidx.compose.ui.unit.Dp = 52.dp, info: String? = null, onClick: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    var showInfo by remember { mutableStateOf(false) }
-    Column(Modifier.width(size + 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(size).clip(CircleShape).background(if (on) c.primary else c.surfaceVariant)
-            .combinedClickable(onClickLabel = tr(label), onClick = onClick, onLongClick = { if (info != null) showInfo = true })
-            .semantics { contentDescription = tr(label); stateDescription = tr(if (on) "On" else "Off") }, contentAlignment = Alignment.Center) {
-            Icon(ic, null, Modifier.size(size * 0.5f), tint = if (on) c.onPrimary else c.onSurfaceVariant)
-            if (badge != null) androidx.compose.material3.Text(badge, Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 6.dp),
-                style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = if (on) c.onPrimary else c.primary)
-        }
-        androidx.compose.material3.Text(caption, Modifier.padding(top = 3.dp), style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-    }
-    if (showInfo && info != null) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { showInfo = false },
-        confirmButton = { TextButton(onClick = { showInfo = false }) { Text("OK") } },
-        title = { Text(label) }, text = { Text(info) },
-    )
-}
-
-/**
- * ②の面の音の処理（設定画面から移した）：音量をそろえる・帯域最適化・クロスフィード・ラウドネス補償のオンオフ。
- * 音量をそろえるがオンのときは、そのやり方（曲ごとに一定／連続可変）を小さな 2 つのピクトグラムで選ぶ。長押しで説明。
- */
-@Composable
-private fun SoundPicts(s: UiState, vm: PlayerEngine) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            Pict(Icons.Level, "Volume leveling", s.normalize, tr("Leveling"), info = tr("Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).")) { vm.setNormalize(!s.normalize) }
-            Pict(Icons.Band, "Band", s.bandOpt, tr("Band"), info = tr("Analyzes each track and removes the empty sub-bass and ultrasonic ranges with 4th-order filters, so the amplifier and headphones spend nothing on bands that carry no music.")) { vm.setBandOpt(!s.bandOpt) }
-            Pict(Icons.Headphones, "X-feed", s.crossfeed, tr("Crossfeed"), info = tr("For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.")) { vm.setCrossfeed(!s.crossfeed) }
-            Pict(Icons.Loud, "Loud", s.loudComp, tr("Loudness"), info = tr("Our ears lose bass at low volume. When on, lowering the in-app volume raises bass (below 180 Hz) and a little treble to about 70% of the ISO 226 equal-loudness correction. When off, the volume changes without changing the tonal balance.")) { vm.setLoudComp(!s.loudComp) }
-        }
-        if (s.normalize) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Pict(Icons.Note, "Per track", s.wholeTrack, size = 36.dp) { vm.setWholeTrack(true) }
-            Pict(Icons.Volume, "Adaptive", !s.wholeTrack, size = 36.dp) { vm.setWholeTrack(false) }
-        }
-    }
-}
-
-/**
- * ②の面の出力（設定画面から移した）：再生先（このスマホ／アンプ。押すと選ぶ）と、つながっている出力機器
- * （USB DAC なら主色。押すと対応形式などの説明）。下に経路の状態（色付きの点と短い説明。読むだけ）。
- */
-@Composable
-private fun OutputRow(s: UiState, onOutput: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    val dot = when { s.routeOk == true -> Color(0xFF34C759); s.routeOk == false -> Color(0xFFFFB020); else -> c.outline }
-    val playing = s.current != null && s.route.isNotEmpty() && s.routeOk != null
-    val routeText = if (playing) routeLabel(s.route) + (s.bitExact?.let { " · " + tr(if (it) "Unprocessed" else "Processed") } ?: "") else routeLabel(s.usbName ?: "No output device")
-    val bitPerfect = s.dacFormats.isNotEmpty()
-    var deviceInfo by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.Top) {
-            Pict(if (s.castName != null) Icons.Speaker else Icons.Phone, "Play on", s.castName != null, s.castName ?: tr("This phone"), onClick = onOutput)
-            Pict(if (s.usbName == null) Icons.Speaker else Icons.Headphones, "Output device", bitPerfect,
-                s.usbName ?: tr("Phone speaker")) { deviceInfo = true }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-            Spacer(Modifier.width(8.dp))
-            androidx.compose.material3.Text(routeText, style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-    if (deviceInfo) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { deviceInfo = false },
-        confirmButton = { TextButton(onClick = { deviceInfo = false }) { Text("OK") } },
-        title = { Text(s.usbName ?: tr("No device connected")) },
-        text = { androidx.compose.material3.Text((s.usbDevice ?: tr("Connect a USB DAC, wired headphones or a Bluetooth device.")) +
-            if (bitPerfect) "\n\n" + tr("Bit-perfect formats:") + "\n" + s.dacFormats.joinToString("\n") { "• $it" }
-            else "\n\n" + tr("This device plays through the system mixer (Bluetooth always does).")) },
-    )
-}
-
-/** 下部の 1 行：左＝出力先と経路（色付きの点。タップで詳細）、右＝サウンド設定（有効な処理の数）。 */
-@Composable
-private fun StatusRow(s: UiState, onRoute: () -> Unit, onSound: () -> Unit) {
-    val dot = when {
-        s.routeOk == null && s.usbName == null -> MaterialTheme.colorScheme.outline
-        s.routeOk == true -> Color(0xFF34C759)
-        s.routeOk == false -> Color(0xFFFFB020)
-        else -> MaterialTheme.colorScheme.outline
-    }
-    val playing = s.current != null && s.route.isNotEmpty() && s.routeOk != null
-    // 経路（OS が変換するか）と、アプリが値を変えているか（加工なし / 加工あり）は別のこと。両方を並べて出す
-    val routeText = when {
-        playing -> routeLabel(s.route) + (s.bitExact?.let { " · " + tr(if (it) "Unprocessed" else "Processed") } ?: "")
-        else -> routeLabel(s.usbName ?: "No output device")
-    }
-    val active = listOf(s.bandOpt, s.normalize, s.crossfeed, s.loudComp).count { it }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clip(RoundedCornerShape(50)).clickable(onClick = onRoute).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-            Spacer(Modifier.width(8.dp))
-            Text(routeText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        TextButton(onClick = onSound) {
-            Icon(Icons.Tune, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-            Text(if (active > 0) "${tr("Sound")} · $active" else "Sound")
-        }
-    }
-}
-
 @Composable
 private fun ToggleIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, on: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick) {
@@ -550,52 +434,6 @@ private fun SeekBar(s: UiState, onSeek: (Long) -> Unit) {
             Spacer(Modifier.weight(1f))
             Text(if (s.current?.live == true) "● LIVE" else if (s.durationMs > 0) fmtTime(s.durationMs) else "--:--", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-    }
-}
-
-/** サウンド設定シート：処理ごとにスイッチと一行説明。 */
-@Composable
-private fun SoundSheet(s: UiState, vm: PlayerEngine) {
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-        Text("Sound", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        SoundSettings(s, vm)
-    }
-}
-
-/** Sound processing switches (shared by the Sound sheet and Settings). Long explanations live behind ⓘ. */
-@Composable
-fun SoundSettings(s: UiState, vm: PlayerEngine) {
-    Column(Modifier.fillMaxWidth()) {
-        SwitchRow(
-            Icons.Level, "Volume leveling", if (!s.normalize) "Off" else if (s.wholeTrack) "Per track" else "Adaptive", s.normalize,
-            info = "Volume leveling" to "Evens out loudness between tracks to −14 LUFS (the level used by major streaming services).\n\n" +
-                "Per track: starts adaptive, then glides to one fixed gain for the whole track once it has been analyzed (ITU-R BS.1770).\n" +
-                "Adaptive: keeps following the loudness over a few seconds.",
-            onChange = vm::setNormalize,
-        )
-        if (s.normalize) Row(Modifier.fillMaxWidth().padding(start = 70.dp, end = 16.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = s.wholeTrack, onClick = { vm.setWholeTrack(true) }, label = { FitText("Per track") })
-            FilterChip(selected = !s.wholeTrack, onClick = { vm.setWholeTrack(false) }, label = { FitText("Adaptive") })
-        }
-        SwitchRow(
-            Icons.Band, "Band optimization", null, s.bandOpt,
-            info = "Band optimization" to "Analyzes each track and removes the empty sub-bass and ultrasonic ranges with 4th-order filters, so the amplifier and headphones spend nothing on bands that carry no music.",
-            onChange = vm::setBandOpt,
-        )
-        SwitchRow(
-            Icons.Headphones, "Crossfeed", null, s.crossfeed,
-            info = "Crossfeed" to "For headphones: mixes a little of each channel into the other below 700 Hz (Bauer method, 4.5 dB), so hard-panned sounds feel less “inside your head”, closer to listening to speakers.",
-            onChange = vm::setCrossfeed,
-        )
-        SwitchRow(
-            Icons.Loud, "Loudness compensation", null, s.loudComp,
-            info = "Loudness compensation" to "Our ears lose bass at low volume. When on, lowering the in-app volume raises bass (below 180 Hz) and a little treble to about 70% of the ISO 226 equal-loudness correction. When off, the volume changes without changing the tonal balance.",
-            onChange = vm::setLoudComp,
-        )
-        if (!s.fxInfo.isNullOrEmpty()) Text(
-            s.fxInfo, Modifier.padding(start = 70.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
-        )
     }
 }
 
@@ -792,122 +630,6 @@ private fun FitLine(text: androidx.compose.ui.text.AnnotatedString, modifier: Mo
     )
 }
 
-/**
- * 再生画面の音色ボタン（ピクトグラム）。4 つの欄から 1 つずつ選ぶ：
- *  音源（原音・AM・FM・カセット・レコード）、アンプ（原音・ラジカセ・カーオーディオ・真空管）、
- *  スピーカー（ステレオ・モノラル・イヤホン・ヘッドホン）、ボーカル（原音・カラオケ）。
- * 「音色」の見出しと今の状態を上に出し、1 つの枠にまとめて、音を変えるボタンだと分かるようにする。
- * どれも再生中にそのまま切り替わり、次回も残る。横幅に合わせてボタンの大きさを変え、スクロールさせない。
- */
-@Composable
-private fun CharacterButtons(t: ToneSettings, onChange: (ToneSettings) -> Unit) {
-    val status = t.parts().map { tr(it) }.ifEmpty { listOf(tr("Original sound")) }.joinToString(" · ")
-    // 畳むと見出しの 1 行だけになり、ジャケット・歌詞を大きく出せる。次回も残す
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val prefs = remember { ctx.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
-    val open = true // ②の面は場所に余裕があるので、いつも開いておく
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-        shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-    ) {
-        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = if (open) 8.dp else 2.dp)) {
-            // 見出しは絵だけ：音色の印と、いま選んでいる音色のピクトグラム（原音の欄は出さない）。文字は読み上げ用
-            val cur = buildList {
-                when (t.source) { ToneSettings.BAND -> add(Icons.LevelWave to "20k"); ToneSettings.AM -> add(Icons.Radio to "AM"); ToneSettings.FM -> add(Icons.Radio to "FM"); ToneSettings.CASSETTE -> add(Icons.Cassette to null); ToneSettings.VINYL -> add(Icons.Vinyl to null) }
-                when (t.amp) { ToneSettings.BOOMBOX -> add(Icons.Boombox to null); ToneSettings.CAR -> add(Icons.Car to null); ToneSettings.TUBE -> add(Icons.Tube to null) }
-                when (t.speaker) { ToneSettings.MONO -> add(Icons.Mono to null); ToneSettings.EARPHONES -> add(Icons.Earphones to null); ToneSettings.HEADPHONES -> add(Icons.Headphones to null) }
-                if (t.karaoke) add(Icons.Karaoke to null)
-            }
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                .semantics { contentDescription = tr("Character") + ": " + status }, verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Tune, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(10.dp))
-                if (cur.isEmpty()) Icon(Icons.Original, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                cur.forEach { (ic, badge) ->
-                    Box(Modifier.padding(end = 8.dp).size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-                        if (badge == null) Icon(ic, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onPrimary)
-                        else androidx.compose.material3.Text(badge, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                InfoButton("Character", CHARACTER_INFO)
-            }
-            if (open) BoxWithConstraints(Modifier.fillMaxWidth().padding(end = 10.dp)) {
-                val labelW = 56.dp
-                val gap = 6.dp
-                // いちばんボタンの多い「音源」（6 個）が横幅に収まる大きさ
-                val size = ((maxWidth - labelW) / 6 - gap).coerceIn(32.dp, 46.dp)
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    ToneRow("Sound source", labelW, gap) {
-                        listOf(
-                            Triple(ToneSettings.ORIGINAL, Icons.Original, null), Triple(ToneSettings.BAND, Icons.LevelWave, "20k"), Triple(ToneSettings.AM, Icons.Radio, "AM"),
-                            Triple(ToneSettings.FM, Icons.Radio, "FM"), Triple(ToneSettings.CASSETTE, Icons.Cassette, null),
-                            Triple(ToneSettings.VINYL, Icons.Vinyl, null),
-                        ).forEach { (k, icon, badge) ->
-                            ToneButton(icon, ToneSettings.sourceLabel(k) ?: "Original sound", t.source == k, size, badge) { onChange(t.copy(source = k)) }
-                        }
-                    }
-                    ToneRow("Amplifier", labelW, gap) {
-                        listOf(
-                            ToneSettings.ORIGINAL to Icons.Original, ToneSettings.BOOMBOX to Icons.Boombox,
-                            ToneSettings.CAR to Icons.Car, ToneSettings.TUBE to Icons.Tube,
-                        ).forEach { (k, icon) ->
-                            ToneButton(icon, ToneSettings.ampLabel(k) ?: "Original sound", t.amp == k, size) { onChange(t.copy(amp = k)) }
-                        }
-                    }
-                    ToneRow("Speaker", labelW, gap) {
-                        listOf(
-                            ToneSettings.STEREO to Icons.Stereo, ToneSettings.MONO to Icons.Mono,
-                            ToneSettings.EARPHONES to Icons.Earphones, ToneSettings.HEADPHONES to Icons.Headphones,
-                        ).forEach { (k, icon) ->
-                            ToneButton(icon, ToneSettings.speakerLabel(k) ?: "Stereo", t.speaker == k, size) { onChange(t.copy(speaker = k)) }
-                        }
-                    }
-                    ToneRow("Vocal", labelW, gap) {
-                        ToneButton(Icons.Original, "Original sound", !t.karaoke, size) { onChange(t.copy(karaoke = false)) }
-                        ToneButton(Icons.Karaoke, "Karaoke", t.karaoke && !t.karaokeGuide, size) { onChange(t.copy(karaoke = true, karaokeGuide = false)) }
-                        ToneButton(Icons.Karaoke, "Karaoke with guide vocal", t.karaoke && t.karaokeGuide, size, badge = "½") { onChange(t.copy(karaoke = true, karaokeGuide = true)) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 音色の 1 つの欄：左に欄の名前、右に選択肢のボタン（左詰め、どの欄も同じ間隔で縦にそろう）。 */
-@Composable
-private fun ToneRow(label: String, labelW: androidx.compose.ui.unit.Dp, gap: androidx.compose.ui.unit.Dp, content: @Composable () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.width(labelW), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) { content() }
-    }
-}
-
-/**
- * 丸い音色ボタン：選んでいる間は主色で塗りつぶし、それ以外は枠だけ。名前は見出しの状態表示と読み上げで伝える。
- * badge があれば絵の下に短い文字（AM / FM）を添える。
- */
-@Composable
-private fun ToneButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, size: androidx.compose.ui.unit.Dp, badge: String? = null, onClick: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    val tint = if (on) c.onPrimary else c.onSurfaceVariant
-    Box(
-        Modifier.size(size).clip(CircleShape)
-            .background(if (on) c.primary else c.surface)
-            .then(if (on) Modifier else Modifier.border(1.dp, c.outlineVariant, CircleShape))
-            .clickable(onClickLabel = tr(label), role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
-            .semantics { contentDescription = tr(label); stateDescription = tr(if (on) "On" else "Off") },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (badge == null) Icon(icon, null, Modifier.size(size * 0.54f), tint = tint)
-        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null, Modifier.size(size * 0.40f), tint = tint)
-            androidx.compose.material3.Text(badge, color = tint, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.24f).sp, lineHeight = (size.value * 0.26f).sp)
-        }
-    }
-}
-
 private const val CHARACTER_INFO = "Each button follows the signal path of a typical product or broadcast standard of the time, not just an equalizer. Like real tapes, stations and machines, every track gets its own unit within the ranges below (the same track always gets the same one). AM, FM and cassette end up at the same overall loudness as the original (the processing’s ups and downs stay). It also works when sending to an amp.\n" +
     "\n" +
     "SOUND SOURCE\n" +
@@ -1002,76 +724,6 @@ private fun QueueSheet(s: UiState, vm: PlayerEngine) {
                     highlighted = i == s.index,
                     extraMenu = listOf("Remove from queue" to { vm.removeFromQueue(i) }),
                 )
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------- 詳細シート（検証用の技術情報）
-
-@Composable
-private fun DetailsSheet(s: UiState) {
-    LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item {
-            Text("Playback details", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(s.deviceInfo, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        item {
-            Section("Output path", "DAC direct: audio goes to the DAC without the system mixer (no resampling, volume processing or mixing with other apps).") {
-                Item("Path", routeLabel(s.route).ifEmpty { "—" })
-                Item("Format sent", s.outputFormat ?: "—")
-                Item("App processing", when (s.bitExact) {
-                    true -> "None: the decoded samples are sent unchanged (bit-exact)"
-                    false -> "On: the app changes the sound (in-app volume below 0 dB, leveling, band optimization or crossfeed)"
-                    null -> "—"
-                })
-                Item("Routed device", s.routedDevice ?: "—")
-            }
-        }
-        item {
-            Section("Source", null) {
-                Item("File format", s.sourceFormat ?: "—")
-                Item("Decoder", s.decoder ?: "—")
-                Item("Decoded format", s.decodedFormat ?: "—")
-            }
-        }
-        item {
-            Section("Processing", "Processed in 64-bit floating point and sent at 24-bit or better (dithered when only 16-bit is available).") {
-                Item("Band optimization", if (s.bandOpt) "On: empty sub-bass/ultrasonic bands removed with 4th-order filters" else "Off")
-                Item("Volume leveling", if (!s.normalize) "Off" else if (s.wholeTrack) "On: adaptive at first, then glides to a fixed per-track gain once the whole track is analyzed (ITU-R BS.1770, −14 LUFS)" else "On: adaptive (follows over a few seconds)")
-                Item("Loudness compensation", if (s.loudComp) "On: boosts bass (below 180 Hz) and a little treble in proportion to the in-app volume reduction, about 70% of the ISO 226 equal-loudness correction" else "Off")
-                Item("Crossfeed", if (s.crossfeed) "On: Bauer method, 700 Hz / 4.5 dB" else "Off")
-                Item("Sound source", ToneSettings.sourceLabel(s.tone.source) ?: "Original sound")
-                Item("Amplifier", ToneSettings.ampLabel(s.tone.amp) ?: "Original sound")
-                Item("Speaker", when (s.tone.speaker) {
-                    ToneSettings.MONO -> "Mono: left and right mixed equally"
-                    ToneSettings.EARPHONES -> "Earphones: crossfeed, bass +3 dB, 8 kHz −2.5 dB"
-                    ToneSettings.HEADPHONES -> "Headphones: crossfeed, bass +1.5 dB"
-                    else -> "Stereo"
-                })
-                Item("Vocal", if (!s.tone.karaoke) "Original sound" else if (s.tone.karaokeGuide) "Karaoke (guide vocal): centre vocals about 8 dB quieter" else "Karaoke: centre vocals removed (about 120 Hz–9 kHz)")
-                Item("Status", s.fxInfo?.ifEmpty { null } ?: "No processing")
-                Item("In-app volume", if (s.volumeDb >= 0f) "0 dB" else "${s.volumeDb.roundToInt()} dB")
-            }
-        }
-        item {
-            Section("Output device", null) {
-                Text(s.usbDevice ?: "Not connected", style = MaterialTheme.typography.bodyMedium)
-                if (s.usbDevice != null) {
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Text("Bit-perfect formats", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    if (s.dacFormats.isEmpty()) Text("None (system mixer only)", style = MaterialTheme.typography.bodySmall)
-                    s.dacFormats.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-        }
-        if (s.messages.isNotEmpty()) item {
-            Section("Log", null) { s.messages.asReversed().forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) } }
-        }
-        item {
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            Section("Playback log", "The full record (device changes, dropouts, errors) is also under Settings → Playback log.") {
-                androidx.compose.material3.OutlinedButton(onClick = { DiagLog.share(ctx) }) { Text("Send log") }
             }
         }
     }

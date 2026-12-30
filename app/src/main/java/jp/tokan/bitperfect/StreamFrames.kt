@@ -24,7 +24,6 @@ class StreamFrames(private val input: InputStream, private val metaInt: Int, pri
 
     private var untilMeta = metaInt
     private var fixedHeader = -1        // 1 フレーム目のヘッダーのうち変わらない部分
-    private val buf = ByteArray(8192)
 
     // ---- ICY メタデータを除いた 1 バイト読み ----
     private fun rawRead(): Int {

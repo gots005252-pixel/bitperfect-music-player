@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -306,12 +305,6 @@ fun RegionSheet(onDismiss: () -> Unit) {
     }
 }
 
-/** 縦並びタブの見出し：かなは五十音の行、ラテン文字は A〜Z、ほかは頭文字。 */
-fun nameHead(name: String): String {
-    val k = TextIndex.key(name)
-    return when (k.script) { "かな", "ABC", "한글", "АБВ", "ΑΒΓ" -> k.letter; else -> IndexedNames.initial(name) }
-}
-
 /** 番組の一覧を名前で分類（曲・アルバムと同じ索引：横並びタブ＝文字の種類、縦並びタブ＝文字の区切り）。 */
 @Composable
 fun PodcastList(kind: String, nav: LibNav) {
@@ -369,10 +362,6 @@ fun ScreenTitle(title: String, onSearch: (() -> Unit)? = null, menu: List<Pair<S
         if (showTop) TopActions(menu, onSearch)
     }
 }
-
-@Composable
-fun SectionLabel(text: String) =
-    Text(text, Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
 @Composable
 private fun Loading() = Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }

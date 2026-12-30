@@ -24,28 +24,42 @@ object PlayHistory {
         durationMs = o.optLong("d"), artUrl = o.optString("art").ifEmpty { null }, podcast = o.optBoolean("p"), live = o.optBoolean("l"),
     )
 
+    // 位置は 5 秒ごとに書くので、小さい別ファイルに分ける。大きいキュー（最大 600 曲）は変わったときだけ書く（版193）
+    private fun now(ctx: Context) = ctx.applicationContext.getSharedPreferences("history_now", Context.MODE_PRIVATE)
+    private var savedQueue: List<Track>? = null
+    private var savedFrom = -1
+    private var savedTo = -1
+
     /** 今のキュー・曲・位置を覚える（キューは前後 300 曲まで）。 */
     fun saveLast(ctx: Context, queue: List<Track>, index: Int, positionMs: Long, shuffle: Boolean = false) {
         if (index !in queue.indices) return
         val from = maxOf(0, index - 300); val to = minOf(queue.size, index + 300)
-        val arr = JSONArray().apply { queue.subList(from, to).forEach { put(it.toJson()) } }
-        prefs(ctx).edit().putString("last", JSONObject().put("q", arr).put("i", index - from).put("pos", positionMs).put("sh", shuffle).toString()).apply()
+        if (queue !== savedQueue || index !in savedFrom until savedTo || savedTo < queue.size && savedTo - index < 100 || savedFrom > 0 && index - savedFrom < 100) {
+            val arr = JSONArray().apply { queue.subList(from, to).forEach { put(it.toJson()) } }
+            prefs(ctx).edit().putString("last", JSONObject().put("q", arr).put("i", index - from).put("pos", positionMs).put("sh", shuffle).toString()).apply()
+            savedQueue = queue; savedFrom = from; savedTo = to
+        }
+        now(ctx).edit().putInt("i", index - savedFrom).putString("u", queue[index].uri.toString()).putLong("pos", positionMs).putBoolean("sh", shuffle).apply()
     }
 
     /** 前回はランダム再生だったか。 */
-    fun lastShuffle(ctx: Context): Boolean = runCatching { JSONObject(prefs(ctx).getString("last", null) ?: return false).optBoolean("sh") }.getOrDefault(false)
+    fun lastShuffle(ctx: Context): Boolean = now(ctx).let { n -> if (n.contains("sh")) n.getBoolean("sh", false) else
+        runCatching { JSONObject(prefs(ctx).getString("last", null) ?: return false).optBoolean("sh") }.getOrDefault(false) }
 
     /** 前回のキュー・曲の番号・位置。無ければ null。端末から消えた曲は除く。 */
     fun loadLast(ctx: Context): Triple<List<Track>, Int, Long>? = runCatching {
         val o = JSONObject(prefs(ctx).getString("last", null) ?: return null)
         val arr = o.getJSONArray("q")
         val all = (0 until arr.length()).map { track(arr.getJSONObject(it)) }
-        val cur = all.getOrNull(o.getInt("i")) ?: return null
+        // 曲の番号と位置は小さいファイルの方が新しい（曲が一致するときだけ使う）
+        val n = now(ctx); val ni = n.getInt("i", -1)
+        val fresh = all.getOrNull(ni)?.uri?.toString().let { it != null && it == n.getString("u", null) }
+        val cur = all.getOrNull(if (fresh) ni else o.getInt("i")) ?: return null
         val cr = ctx.contentResolver
         fun exists(t: Track) = t.isRemote || runCatching { cr.openFileDescriptor(t.uri, "r")?.close(); true }.getOrDefault(false)
         if (!exists(cur)) return null
         val q = all.filter { it === cur || it.isRemote || it.uri.scheme == "content" }
-        Triple(q, q.indexOf(cur), if (cur.live) 0L else o.optLong("pos"))
+        Triple(q, q.indexOfFirst { it === cur }, if (cur.live) 0L else if (fresh) n.getLong("pos", 0) else o.optLong("pos"))
     }.getOrNull()
 
     // ------------------------------------------------ 再生回数

@@ -464,13 +464,13 @@ object Recommend {
 
     private fun albumKey(t: Track): String? = t.album?.takeIf { it.isNotBlank() }?.let { ArtistRegion.key(t.groupArtist) + "/" + it.lowercase() }
 
-    /** グループの「似ているアーティスト」：聴いたアーティストの割合 × 似ている順位で重み（1 / (1 + 0.15·順位)）、一番を 1 にそろえる。 */
+    /** グループの「似ているアーティスト」：聴いたアーティストの割合 × 似ている順位で重み（同じ人の日本語名と英語名が並ぶので順位は半分に数える）、一番を 1 にそろえる。 */
     private fun relatedFor(ctx: Context, c: Taste, names: Map<String, String>) {
         val r = HashMap<String, Double>(); val from = HashMap<String, String>()
         for ((a, share) in c.artist) {
             val list = MusicWeb.relatedOf(ctx, names[a] ?: a) ?: continue
             list.forEachIndexed { i, n -> val k = ArtistRegion.key(n); if (k.isEmpty() || k in c.artist) return@forEachIndexed
-                val x = share / (1.0 + 0.15 * i); if (x > (r[k] ?: 0.0)) from[k] = names[a] ?: a; r[k] = (r[k] ?: 0.0) + x }
+                val x = share / (1.0 + 0.075 * i); if (x > (r[k] ?: 0.0)) from[k] = names[a] ?: a; r[k] = (r[k] ?: 0.0) + x }
         }
         val mx = r.values.maxOrNull() ?: return
         c.related = r.mapValues { it.value / mx }; c.relFrom = from

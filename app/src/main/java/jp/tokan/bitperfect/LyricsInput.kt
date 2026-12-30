@@ -37,8 +37,10 @@ object LyricsInput {
     fun clean(text: String): String {
         if (Lrc.isSynced(text)) return text
         val junk = Regex("""(?i)^(you might also like|\d+\s*contributors?.*|translations?|embed|see .* live|get tickets.*|.*lyrics)$""")
+        // 角かっこの行は見出しとみなす。丸かっこの行は合いの手の歌詞のことも多いので、見出しの言葉のときだけ除く（版195）
+        val header = Regex("""^[\[［【][^\]］】]{1,40}[\]］】]$|(?i)^[(（]\s*(verse|chorus|pre-?chorus|bridge|intro|outro|hook|refrain|interlude|サビ|大サビ|間奏|前奏|後奏|[A-DＡ-Ｄ]メロ)[^)）]{0,20}[)）]$""")
         val out = text.replace("\r\n", "\n").replace('\r', '\n').lines().map { it.trim().replace(Regex("""\d*\s*Embed$"""), "").trim() }
-            .filterNot { Regex("""^[\[［【(（][^\]］】)）]{1,40}[\]］】)）]$""").matches(it) || junk.matches(it) }
+            .filterNot { header.matches(it) || junk.matches(it) }
         return out.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
     }
 

@@ -36,6 +36,7 @@ data class UiState(
     // キュー・再生
     val queue: List<Track> = emptyList(),
     val index: Int = -1,
+    val canRestore: Boolean = false,     // 消したキューを元に戻せる
     val playState: PlayState = PlayState.IDLE,
     val positionMs: Long = 0,
     val outputLatencyMs: Long = 0, // 出力の遅れ（歌詞の表示を耳に届く音に合わせる用）
@@ -75,7 +76,6 @@ data class UiState(
     val askLocalNetwork: Boolean = false, // Android 17+：同じ Wi-Fi の機器と通信する許可を求める
 ) {
     val current: Track? get() = queue.getOrNull(index)
-    val processing: Boolean get() = bandOpt || normalize || crossfeed || volumeDb < 0f
 }
 
 /**
@@ -159,7 +159,7 @@ class PlayerEngine private constructor(private val app: Application) {
         override fun onRouted(device: AudioDeviceInfo?) {
             DiagLog.add("audio", "routed to " + (device?.let(UsbAudioMonitor::short) ?: "unknown"))
         }
-        override fun onFinished(inexactSamples: Long) { if (!adoptIfCrossed()) advanceAfterEnd() }
+        override fun onFinished() { if (!adoptIfCrossed()) advanceAfterEnd() }
         override fun onDiag(message: String) = DiagLog.add("audio", message)
         override fun onError(message: String) {
             if (adoptIfCrossed()) return
@@ -523,13 +523,30 @@ class PlayerEngine private constructor(private val app: Application) {
         if (i !in s.queue.indices) return
         originalQueue = originalQueue?.minus(s.queue[i]) // 消した曲が、ランダムの解除で戻らないように（版193）
         if (i == s.index) {
+            val playing = s.playState == PlayState.PLAYING || s.playState == PlayState.LOADING
             stop()
-            _state.update { it.copy(queue = it.queue.toMutableList().apply { removeAt(i) }, index = -1) }
-            if (i <= _state.value.queue.lastIndex) playIndex(i)
+            val q = s.queue.toMutableList().apply { removeAt(i) }
+            if (q.isEmpty()) return clearQueue()
+            _state.update { it.copy(queue = q, index = -1) }
+            // 流していたときだけ次の曲を流す（一時停止中に消しただけで鳴り出さない。版195）
+            if (playing && i <= q.lastIndex) playIndex(i, startFor(i)) else cueAt(i.coerceAtMost(q.lastIndex))
             return
         }
         _state.update { it.copy(queue = it.queue.toMutableList().apply { removeAt(i) }, index = if (i < s.index) s.index - 1 else s.index) }
         preAnalyzeNext()
+    }
+
+    /** i 番目を、鳴らさずに頭出しだけしておく（再生を押すとそこから）。 */
+    private fun cueAt(i: Int, positionMs: Long = startFor(i)) {
+        val t = _state.value.queue.getOrNull(i) ?: return
+        _artwork.value = null
+        _state.update { it.copy(index = i, playState = PlayState.IDLE, positionMs = positionMs, durationMs = maxOf(0, t.durationMs), route = "", routeOk = null, banner = null) }
+        scope.launch { loadArt(t) }
+    }
+
+    /** 端末から消した曲をキューからも外す。 */
+    fun dropDeleted(uris: Set<Uri>) {
+        for (i in _state.value.queue.indices.reversed()) if (_state.value.queue[i].uri in uris) removeFromQueue(i)
     }
 
     /** キューの from 番目を to 番目へ動かす（今の曲はそのまま流し続ける）。 */
@@ -542,10 +559,22 @@ class PlayerEngine private constructor(private val app: Application) {
         preAnalyzeNext()
     }
 
+    /** 直前に消したキュー（「元に戻す」用）。 */
+    private var cleared: Triple<List<Track>, Int, Long>? = null
+
+    fun restoreQueue() {
+        val (q, i, pos) = cleared ?: return
+        cleared = null
+        _state.update { it.copy(queue = q, index = -1, canRestore = false) }
+        cueAt(i.coerceIn(0, q.lastIndex), pos)
+    }
+
     fun clearQueue() {
+        _state.value.let { s -> if (s.queue.isNotEmpty()) cleared = Triple(s.queue, s.index, s.positionMs) }
+        originalQueue = null
         stop()
         _artwork.value = null
-        _state.update { it.copy(queue = emptyList(), index = -1, durationMs = 0, positionMs = 0, routeOk = null, route = "") }
+        _state.update { it.copy(queue = emptyList(), index = -1, durationMs = 0, positionMs = 0, routeOk = null, route = "", canRestore = cleared != null) }
     }
 
     /** ライブラリ外のファイルを直接開く（ファイル選択）。 */
@@ -555,7 +584,7 @@ class PlayerEngine private constructor(private val app: Application) {
             try { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         }
         scope.launch {
-            val tracks = withContext(Dispatchers.IO) { uris.map { Library.fromDocument(ctx, it) } }
+            val tracks = withContext(Dispatchers.IO) { uris.mapNotNull { runCatching { Library.fromDocument(ctx, it) }.getOrNull() } }
             onLoaded(tracks)
             playList(tracks)
         }
@@ -650,7 +679,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val before = _state.value
         _state.update(f)
         prefs.edit().putBoolean(key, value).apply()
-        if (before != _state.value && isActive()) reopen(before)
+        if (before != _state.value && isActive() && renderer == null) reopen(before) // アンプへ送る音にはこの処理を使わない
     }
 
     /**
@@ -683,15 +712,16 @@ class PlayerEngine private constructor(private val app: Application) {
     }
 
     /** 前回の続きを再生する（起動時）。すでに再生中・キューがあるときは何もしない。 */
-    fun resumeLast(): Boolean {
+    fun resumeLast(play: Boolean = true): Boolean {
         if (_state.value.queue.isNotEmpty() || _state.value.playState != PlayState.IDLE) return false
         val (q, i, pos) = PlayHistory.loadLast(ctx) ?: return false
-        playList(q, i, false, pos)
+        if (play) playList(q, i, false, pos) else { _state.update { it.copy(queue = q, index = -1) }; cueAt(i, pos) }
         if (PlayHistory.lastShuffle(ctx)) _state.update { it.copy(shuffle = true) } // ランダムの状態も戻す（並びは保存したキューのまま）
         return true
     }
 
-    fun pause() {
+    fun pause(byFocus: Boolean = false) {
+        if (!byFocus) pausedByFocus = false // 自分で止めたら、通知音などが終わっても勝手に鳴り出さない（版195）
         if (_state.value.playState != PlayState.PLAYING) return
         if (!pausedByFocus && sleepDue()) setSleep(null) // 自分で止めたので、次に聴くときまでタイマーを残さない
         _state.value.let { s -> runCatching { PlayHistory.saveLast(ctx, s.queue, s.index, s.positionMs, s.shuffle) } }
@@ -701,6 +731,7 @@ class PlayerEngine private constructor(private val app: Application) {
     }
 
     fun resume() {
+        pausedByFocus = false
         if (_state.value.playState != PlayState.PAUSED) return
         val r = renderer
         if (r != null) scope.launch(castIo) { runCatching { Renderers.play(r) } }
@@ -710,6 +741,14 @@ class PlayerEngine private constructor(private val app: Application) {
 
     /** 再生中の曲を何秒聴いたかの起点（playIndex の開始位置）。 */
     private var leaveBase = 0L
+
+    /** 曲が変わったときの共通の処理（開き直し・曲間なし・アンプ側での切り替えのどれでも）。 */
+    private fun beginSong(track: Track, startMs: Long) {
+        leaveBase = startMs
+        artDone.value = null
+        _artwork.value = null
+        if (!track.live && !track.podcast) scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, track) } } // 一巡するまで同じ曲をかけないための記録
+    }
 
     /**
      * 利用者が曲を送った・選び直した（next・previous・一覧から選ぶ）ときに呼ぶ。30 秒未満ならスキップとして記録
@@ -748,12 +787,18 @@ class PlayerEngine private constructor(private val app: Application) {
         if (s.positionMs > 3000 || s.index <= 0) seekTo(0) else { noteLeave("previous"); playIndex(s.index - 1, startFor(s.index - 1)) }
     }
 
+    /** 今の位置から前後へ（ポッドキャストの 15 秒戻し・30 秒送り）。 */
+    fun seekBy(ms: Long) = seekTo(_state.value.positionMs + ms)
+
+    /** 試聴の曲は、鳴らすために URL を差し替えている。保存（プレイリスト・印）には元の曲を使う。 */
+    fun original(t: Track): Track = previewOf[t.uri.toString()] ?: t
+
     fun seekTo(ms: Long) {
         val s = _state.value
         if (s.current?.live == true) return // 生放送はシークできない
         val target = ms.coerceIn(0, maxOf(0, s.durationMs - 500))
         renderer?.let { r ->
-            if (castPcm) { playIndex(s.index, target); return } // WAV 送出中は、その位置から送り直す
+            if (castPcm) { playIndex(s.index, target, paused = s.playState == PlayState.PAUSED); return } // WAV 送出中は、その位置から送り直す
             if (s.playState == PlayState.PLAYING || s.playState == PlayState.PAUSED) {
                 _state.update { it.copy(positionMs = target, seekMark = SystemClock.elapsedRealtime()) }
                 scope.launch {
@@ -780,6 +825,8 @@ class PlayerEngine private constructor(private val app: Application) {
     /** キューの i 番目を startMs から開く。paused = true なら、準備だけして一時停止の状態で止めておく。 */
     fun playIndex(i: Int, startMs: Long = 0, paused: Boolean = false) = playIndex(i, startMs, paused, false)
 
+    private var failedInRow = 0 // 続けて開けなかった曲の数
+
     /** 試聴の URL（鳴らせる形）→ キューに入れたときの試聴の曲。もう一度かけるときは URL を取り直す。 */
     private val previewOf = java.util.concurrent.ConcurrentHashMap<String, Track>()
 
@@ -803,21 +850,22 @@ class PlayerEngine private constructor(private val app: Application) {
             }
             return
         }
-        leaveBase = startMs
         stop()
         loadJob?.cancel()
         measureJob?.cancel()
         pcm = null
         enhancer = null
-        artDone.value = null
-        _artwork.value = null
+        beginSong(track, startMs)
         _state.update {
             it.copy(index = i, playState = PlayState.LOADING, positionMs = startMs, durationMs = maxOf(0, track.durationMs),
                 banner = null, bitExact = null, route = "Loading", routeOk = null)
         }
         if (track.live) Radio.nowTitle.value = null
-        if (!track.live && !track.podcast) scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, track) } } // 一巡するまで同じ曲をかけないための記録
-        renderer?.let { r -> loadJob = scope.launch { castStart(r, track, startMs) }; return }
+        renderer?.let { r ->
+            if (paused) { _state.update { it.copy(playState = PlayState.IDLE, route = "") }; scope.launch { loadArt(track) } } // 一時停止中の操作で鳴り出さない（再生を押したらこの位置から送る）
+            else loadJob = scope.launch { castStart(r, track, startMs) }
+            return
+        }
         loadJob = scope.launch {
             launch { loadArt(track) }
             // ヘッダー解析とデコーダー起動は UI スレッド外で。開いたデコーダー（ネットの曲なら接続も）は閉じずに再生に使い回す
@@ -827,10 +875,19 @@ class PlayerEngine private constructor(private val app: Application) {
             }
             val tProbe = SystemClock.elapsedRealtime() - t0
             val p = probe.getOrElse { e ->
+                // 開けない曲が 1 曲あるだけで止めず、次の曲へ（続けて 5 曲だめなら止める。途中で読めなくなったときと同じ扱い。版195）
+                if (e !is kotlinx.coroutines.CancellationException && !paused && !track.live && i < _state.value.queue.lastIndex && ++failedInRow < 5) {
+                    addMessage("Cannot open “${track.displayTitle}”: ${e.message} — skipping to the next song")
+                    notify(I18n.f("Couldn’t play “{0}”, so it was skipped", track.displayTitle))
+                    playIndex(i + 1, startFor(i + 1))
+                    return@launch
+                }
+                failedInRow = 0
                 _state.update { it.copy(playState = PlayState.IDLE, route = "Cannot play", routeOk = false) }
                 addMessage("Cannot open: ${e.message} (the format may not be supported by this device's decoder)", banner = true)
                 return@launch
             }
+            failedInRow = 0
             pcm = p.output
             val dur = if (p.source.durationMs > 0) p.source.durationMs else track.durationMs
             decoderName = p.decoder
@@ -918,13 +975,11 @@ class PlayerEngine private constructor(private val app: Application) {
         if (n == null || n.fx !== now.enhancer || s.repeat == Repeat.ONE || sleepDue() || s.queue.getOrNull(s.index + 1)?.uri != n.track.uri) { advanceAfterEnd(); return true }
         measureJob?.cancel()
         enhancer = n.fx; decoderName = n.decoder
-        positionBaseMs = 0; leaveBase = 0
-        artDone.value = null
-        _artwork.value = null
+        positionBaseMs = 0
+        beginSong(n.track, 0)
         _state.update { it.copy(index = s.index + 1, positionMs = player.positionMs(), durationMs = n.dur, seekMark = SystemClock.elapsedRealtime(), banner = null) }
         DiagLog.add("play", "next song without a gap (${n.decoder})")
         scope.launch { loadArt(n.track) }
-        scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, n.track) } }
         pcm?.let { if (n.needWhole) measureInBackground(n.track, it, n.dur) }
         preAnalyzeNext()
         return false
@@ -1141,7 +1196,6 @@ class PlayerEngine private constructor(private val app: Application) {
         val source = s.source
         val output = s.output
         val decoder = s.decoderName
-        val conversion = s.conversion
     }
 
     fun stop() {
@@ -1158,6 +1212,7 @@ class PlayerEngine private constructor(private val app: Application) {
             }
         }
         finishedUri = null
+        loadJob?.cancel() // 読み込み中に止めたら、あとから鳴り出さないように（版195）
         dropHeld(); dropNext()
         renderer?.let { r -> if (isActive() || _state.value.playState == PlayState.LOADING) scope.launch(castIo) { runCatching { Renderers.stop(r) } } }
         onSpeaker = false
@@ -1272,7 +1327,7 @@ class PlayerEngine private constructor(private val app: Application) {
     fun selectRenderer(r: DlnaRenderer?) {
         if (r?.avTransport == renderer?.avTransport) return
         val s = _state.value
-        val wasActive = isActive()
+        val wasActive = isActive() || s.playState == PlayState.LOADING
         stop()
         renderer = r
         r?.let { prefs.edit().putString("castLocation", it.location).apply() }
@@ -1530,9 +1585,7 @@ class PlayerEngine private constructor(private val app: Application) {
         val track = _state.value.queue[i]
         addMessage("${r.name}: moved on to the next song without a gap")
         castPcm = false; castToneOn = false; castBaseMs = 0; castSetAt = SystemClock.elapsedRealtime(); castRecovered = null
-        artDone.value = null
-        _artwork.value = null
-        if (!track.live && !track.podcast) scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, track) } }
+        beginSong(track, 0)
         _state.update {
             it.copy(index = i, playState = PlayState.PLAYING, positionMs = 0, durationMs = maxOf(0, track.durationMs), seekMark = SystemClock.elapsedRealtime(),
                 banner = null)
@@ -1573,7 +1626,7 @@ class PlayerEngine private constructor(private val app: Application) {
                 when (change) {
                     AudioManager.AUDIOFOCUS_LOSS -> { pausedByFocus = false; pause() }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
-                        if (_state.value.playState == PlayState.PLAYING) { pausedByFocus = true; pause() }
+                        if (_state.value.playState == PlayState.PLAYING) { pausedByFocus = true; pause(byFocus = true) }
                     AudioManager.AUDIOFOCUS_GAIN -> if (pausedByFocus) { pausedByFocus = false; resume() }
                 }
             }, android.os.Handler(android.os.Looper.getMainLooper()))

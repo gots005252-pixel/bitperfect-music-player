@@ -34,7 +34,6 @@ class UsbAudioMonitor(
         notifyCurrent()
     }
 
-    fun stop() = audioManager.unregisterAudioDeviceCallback(callback)
 
     /** 再生に使う出力機器。USB DAC を最優先し、次に有線ヘッドホン、なければ Bluetooth（音楽用の A2DP / LE Audio）。スマホのスピーカーは選ばない。 */
     /** 画面で選んだ Bluetooth 機器の名前（null＝自動。USB DAC があってもこちらを使う）。 */

@@ -59,7 +59,8 @@ object ArtistPhotos {
             val f = File(dir(ctx), "$k.jpg"); val none = File(dir(ctx), "$k.none3")
             if (!f.exists()) {
                 if (none.exists() && System.currentTimeMillis() - none.lastModified() < 14L * 24 * 3600 * 1000) { missing += k; return null }
-                val bytes = runCatching { fetch(ctx, name) }.getOrNull()
+                // 通信できなかっただけのときは「写真なし」と覚えない（圏外で開くと 2 週間出なくなっていた。版195）
+                val bytes = try { fetch(ctx, name) } catch (_: Exception) { return null }
                 if (bytes == null) { runCatching { none.writeText("") }; missing += k; return null }
                 f.writeBytes(bytes)
             }
@@ -180,11 +181,6 @@ object ArtistPhotos {
             connectTimeout = 8000; readTimeout = 15000; instanceFollowRedirects = true
             setRequestProperty("User-Agent", "Tuneingam/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )")
         }
-    }
-
-    private fun json(url: String): JSONObject? {
-        val c = open(url)
-        return try { if (c.responseCode == 200) JSONObject(c.inputStream.bufferedReader().readText()) else null } finally { c.disconnect() }
     }
 
     private fun download(url: String): ByteArray? {

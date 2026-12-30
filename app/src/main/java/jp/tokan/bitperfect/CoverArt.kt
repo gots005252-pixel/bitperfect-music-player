@@ -476,7 +476,6 @@ object CoverArt {
         return try { c.requestMethod = "HEAD"; c.responseCode == 200 } finally { c.disconnect() }
     }
 
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     private fun open(url: String): HttpURLConnection {
         Lan.require(url)
@@ -517,7 +516,7 @@ fun CoverScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> Unit) {
     var preview by remember { mutableStateOf<CoverArt.Candidate?>(null) }
     val broken = remember { mutableStateListOf<String>() } // 画像を読めなかった候補
     val saver = rememberTagSaver(lvm) { r ->
-        Library.markChanged(tracks.map { it.albumId }); notify(resultMessageCover(r))
+        Library.markChanged(tracks.map { it.albumId }); notify(resultMessage(r, "Cover art updated for {0}"))
         if (r.failed.isEmpty()) { CoverLog.confirm(ctx, album, artist); tracks.firstOrNull()?.let { CoverLog.confirm(ctx, it.displayAlbum, it.groupArtist) }; nav.back() }
     }
 
@@ -639,8 +638,4 @@ private fun sourceLabel(c: CoverArt.Candidate): String = when (c.source) {
     "Phone" -> tr("Image on phone")
     else -> c.source
 }
-
-private fun resultMessageCover(r: TagEditor.Result): String =
-    if (r.failed.isEmpty()) I18n.f("Cover art updated for {0}", countLabel(r.ok, "song"))
-    else I18n.f("Updated {0}; {1} failed: {2}", countLabel(r.ok, "song"), r.failed.size, r.failed.first().let { "${it.first.displayTitle} (${it.second})" })
 

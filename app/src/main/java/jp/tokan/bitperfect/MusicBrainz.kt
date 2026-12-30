@@ -52,9 +52,6 @@ object MusicBrainz {
         return (listOf(audio.first().number, last, leadout + 150) + audio.map { it.lba + 150 }).joinToString("+")
     }
 
-    /** ディスクを照会（いちばん確からしい盤）。見つからなければ null。通信できなければ例外。 */
-    fun lookup(toc: CdToc): DiscInfo? = lookupAll(toc).firstOrNull()
-
     /** 各曲の長さ（秒）：目次から。 */
     private fun lengths(toc: CdToc): List<Double> {
         val (audio, _, leadout) = audioPart(toc)

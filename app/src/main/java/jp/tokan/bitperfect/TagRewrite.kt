@@ -146,6 +146,21 @@ object TagRewrite {
         }
     }
 
+    /** p から end までのフレーム（ID, フラグ 2 バイト＋本体）。途中で形が崩れていれば null。 */
+    private fun readFrames(tag: ByteArray, from: Int, end: Int, size: (ByteArray, Int) -> Int): List<Pair<String, ByteArray>>? {
+        val out = ArrayList<Pair<String, ByteArray>>()
+        var p = from
+        while (p + 10 <= end) {
+            if (tag[p].toInt() == 0) break // 余白
+            val id = String(tag, p, 4, Charsets.ISO_8859_1)
+            val len = size(tag, p + 4)
+            if (id.any { it !in 'A'..'Z' && it !in '0'..'9' && it != ' ' && it != '\u0000' } || len < 0 || p + 10 + len > end) return null
+            out += id to tag.copyOfRange(p + 8, p + 10 + len)
+            p += 10 + len
+        }
+        return out
+    }
+
     /** ID3v2 タグ（無ければ null）を書き換えた新しいタグ。v2.3 / v2.4 はその版のまま、無ければ v2.3 で作る。後ろに 1KB の余白。 */
     fun id3(tag0: ByteArray?, ch: TagChange): ByteArray {
         var major = 3
@@ -162,14 +177,10 @@ object TagRewrite {
             val end = 10 + syncsafe(tag, 6)
             var p = 10
             if (flags and 0x40 != 0) p += if (major == 3) 4 + be32(tag, 10) else syncsafe(tag, 10)
-            while (p + 10 <= end) {
-                if (tag[p].toInt() == 0) break // 余白
-                val id = String(tag, p, 4, Charsets.ISO_8859_1)
-                val len = if (major == 4) syncsafe(tag, p + 4) else be32(tag, p + 4)
-                if (len < 0 || p + 10 + len > end) break
-                frames += id to tag.copyOfRange(p + 8, p + 10 + len) // フラグ 2 バイト＋本体
-                p += 10 + len
-            }
+            // v2.4 でも、フレームの大きさを v2.3 と同じ数え方で書くソフトがある。正しい数え方で読めなければ、そちらで読む。
+            // どちらでも最後まで読めなければ書き換えない（読めなかったジャケットや歌詞を黙って消さないように。版195）
+            frames += (if (major == 4) readFrames(tag, p, end, ::syncsafe) else null) ?: readFrames(tag, p, end, ::be32)
+                ?: throw IOException("The tag is damaged, so it was left as it is")
         }
         fun text(id: String): String? = frames.firstOrNull { it.first == id }?.second?.let { decodeText(it.copyOfRange(2, it.size)) }
         fun put(id: String, v: String?, also: List<String> = emptyList()) {

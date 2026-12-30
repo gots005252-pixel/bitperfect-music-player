@@ -60,10 +60,8 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
     var verify by remember { mutableStateOf(Ripper.verify) }
     var quiet by remember { mutableStateOf(Ripper.quiet) }
     var editing by remember { mutableStateOf<Int?>(null) }
-    var settings by remember { mutableStateOf(false) }
-    var offsetShown by remember { mutableStateOf(0) }
 
-    LaunchedEffect(Unit) { Ripper.start(ctx, keep = true); verify = Ripper.verify; quiet = Ripper.quiet; offsetShown = Ripper.readOffset }
+    LaunchedEffect(Unit) { Ripper.start(ctx, keep = true); verify = Ripper.verify; quiet = Ripper.quiet }
     // ディスク待ちの間は 3 秒ごとに確かめる
     LaunchedEffect(s.phase) {
         if (s.phase == RipState.Phase.NO_DISC) { delay(3000); Ripper.start(ctx) }
@@ -153,14 +151,10 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
             RipState.Phase.NOT_CD_DRIVE -> withSettings { Guide(Icons.Warn, "This USB device isn't a CD drive", listOf("Connect a USB CD/DVD drive, then search again."), "Search again") { Ripper.start(ctx) } }
             RipState.Phase.NO_DISC -> withSettings { Guide(Icons.Disc, "Insert a music CD", listOf("The disc is read automatically once it's in the drive."), "Read disc") { Ripper.start(ctx) } }
             RipState.Phase.ERROR -> withSettings { Guide(Icons.Warn, "Couldn't read the disc", listOfNotNull(s.message, tr("Check the cable and the drive's power, then try again.")), "Try again") { Ripper.start(ctx) } }
-            else -> Disc(s, verify, quiet, scan, offsetShown, onSettings = { settings = true },
+            else -> Disc(s, verify, quiet, scan,
                 onVerify = { verify = it; Ripper.verify = it }, onQuiet = { quiet = it; Ripper.quiet = it }, onEdit = { editing = it }, onStart = ::startRip)
         }
     }
-
-    if (settings) RipSettingsSheet(
-        verify, quiet, onVerify = { verify = it; Ripper.verify = it }, onQuiet = { quiet = it; Ripper.quiet = it },
-    ) { settings = false; offsetShown = Ripper.readOffset }
 
     editing?.let { n ->
         var text by remember(n) { mutableStateOf(s.titles[n].orEmpty()) }
@@ -171,15 +165,6 @@ fun RipScreen(nav: LibNav, modeSwitch: @Composable () -> Unit = {}, onSaved: () 
             confirmButton = { TextButton(onClick = { Ripper.editTitle(n, text); editing = null }) { Text("OK") } },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } },
         )
-    }
-}
-
-/** 取り込みの設定（画面下から出る一覧）。 */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-private fun RipSettingsSheet(verify: Boolean, quiet: Boolean, onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit, onDismiss: () -> Unit) {
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
-        RipSettingsList(verify, quiet, onVerify, onQuiet) { item { SheetTitle("Import settings") } }
     }
 }
 
@@ -333,11 +318,6 @@ private fun formatShort(): String = when (Ripper.format) {
 }
 
 @Composable
-private fun Center(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) { content() }
-}
-
-@Composable
 internal fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, lines: List<String>, button: String, onClick: () -> Unit) {
     // 1 行にまとめた案内：絵記号・見出し（＋1 行目の説明）・ⓘ（説明の全文）・ボタン
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -355,7 +335,7 @@ internal fun Guide(icon: androidx.compose.ui.graphics.vector.ImageVector, title:
 @Composable
 private fun Disc(
     s: RipState, verify: Boolean, quiet: Boolean, scan: ScanLaunchers,
-    offset: Int, onSettings: () -> Unit, onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit, onEdit: (Int) -> Unit, onStart: () -> Unit,
+    onVerify: (Boolean) -> Unit, onQuiet: (Boolean) -> Unit, onEdit: (Int) -> Unit, onStart: () -> Unit,
 ) {
     val toc = s.toc ?: return
     val audio = toc.tracks.filter { it.audio }

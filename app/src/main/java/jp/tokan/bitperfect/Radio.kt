@@ -77,9 +77,10 @@ object Radio {
     }
 
     /** 利用者が選んだ局：ライブ配信として扱い、http の局でもその配信元への通信を許す。 */
-    fun register(s: Station) {
-        liveUrls += s.url
-        if (s.url.startsWith("http://")) Lan.allowPublicHttp(s.url)
+    fun register(s: Station) = register(s.url)
+    fun register(url: String) {
+        liveUrls += url
+        if (url.startsWith("http://")) Lan.allowPublicHttp(url)
     }
 
     fun isLive(uri: Uri) = uri.toString() in liveUrls
@@ -187,8 +188,6 @@ class LiveSource(private val url: String) : PcmSource {
     override val source: SourceInfo
     override lateinit var output: PcmFormat
     override val decoderName: String
-    override val conversion: String? = null
-    override val inexactSamples = 0L
 
     private var first: StreamFrames.Frame? = null
 
@@ -209,18 +208,20 @@ class LiveSource(private val url: String) : PcmSource {
         val (input, metaInt, c) = open()
         conn = c
         frames = StreamFrames(input, metaInt) { Radio.nowTitle.value = it }
+        var started: MediaCodec? = null
         try {
             first = frames.next() ?: throw IOException("The station sent no audio")
             val mime = if (frames.kind == StreamFrames.Kind.AAC) "audio/mp4a-latm" else "audio/mpeg"
             val fmt = MediaFormat.createAudioFormat(mime, frames.sampleRate, frames.channels)
             if (frames.kind == StreamFrames.Kind.AAC) fmt.setByteBuffer("csd-0", ByteBuffer.wrap(frames.aacConfig()))
             source = SourceInfo(if (frames.kind == StreamFrames.Kind.AAC) "AAC" else "MP3", false, frames.sampleRate, frames.channels, null, 0)
-            codec = Decoders.start(mime, fmt, basic = true)
+            codec = Decoders.start(mime, fmt, basic = true).also { started = it }
             decoderName = codec.name
             var guard = 0
             while (!this::output.isInitialized) { pump(); if (++guard > 2000) throw IOException("Decoder did not start") }
         } catch (e: Exception) {
             runCatching { c.close() }
+            started?.let { d -> runCatching { d.release() } }
             throw if (e is IOException) e else IOException("Cannot decode the stream: ${e.message}", e)
         }
     }
@@ -233,13 +234,16 @@ class LiveSource(private val url: String) : PcmSource {
                 frames.next()?.let { return it }
                 throw IOException("The stream ended")
             } catch (e: IOException) {
-                if (closed || ++tries > 3) throw IOException("Lost the radio stream: ${e.message}", e)
-                // つなぎ直す（同じ形式のはず。違えばデコーダーが受け付けずエラーになる）
+                // つなぎ直す（同じ形式のはず。違えばデコーダーが受け付けずエラーになる）。つながらなければ間をあけて 3 回まで（版195）
                 runCatching { conn.close() }
-                Thread.sleep(1000L * tries)
-                val (input, metaInt, c) = open()
-                conn = c
-                frames = StreamFrames(input, metaInt) { Radio.nowTitle.value = it }
+                var again: Triple<InputStream, Int, java.io.Closeable>? = null
+                while (again == null) {
+                    if (closed || ++tries > 3) throw IOException("Lost the radio stream: ${e.message}", e)
+                    Thread.sleep(1000L * tries)
+                    again = try { open() } catch (_: IOException) { null }
+                }
+                conn = again!!.third
+                frames = StreamFrames(again!!.first, again!!.second) { Radio.nowTitle.value = it }
             }
         }
     }

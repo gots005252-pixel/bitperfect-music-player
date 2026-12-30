@@ -15,14 +15,18 @@ object PlayHistory {
 
     // ------------------------------------------------ 前回の再生
 
-    private fun Track.toJson() = JSONObject().put("u", uri.toString()).put("f", fileName).put("t", title).put("a", artist).put("aa", albumArtist)
+    internal fun Track.toJson() = JSONObject().put("u", uri.toString()).put("f", fileName).put("t", title).put("a", artist).put("aa", albumArtist)
         .put("al", album).put("ai", albumId).put("n", trackNo).put("d", durationMs).put("art", artUrl).put("p", podcast).put("l", live)
 
-    private fun track(o: JSONObject) = Track(
+    internal fun track(o: JSONObject) = Track(
         uri = Uri.parse(o.getString("u")), fileName = o.optString("f"), title = o.optString("t").ifEmpty { null }, artist = o.optString("a").ifEmpty { null },
         albumArtist = o.optString("aa").ifEmpty { null }, album = o.optString("al").ifEmpty { null }, albumId = o.optLong("ai"), trackNo = o.optInt("n"),
         durationMs = o.optLong("d"), artUrl = o.optString("art").ifEmpty { null }, podcast = o.optBoolean("p"), live = o.optBoolean("l"),
-    )
+    ).also { t ->
+        // 前回のラジオ・ポッドキャスト：お気に入りでない局や http の配信元も、アプリの再起動後に続けて流せるように（版195）
+        val u = t.uri.toString()
+        if (t.live) Radio.register(u) else if (t.podcast && u.startsWith("http://")) Lan.allowPublicHttp(u)
+    }
 
     // 位置は 5 秒ごとに書くので、小さい別ファイルに分ける。大きいキュー（最大 600 曲）は変わったときだけ書く（版193）
     private fun now(ctx: Context) = ctx.applicationContext.getSharedPreferences("history_now", Context.MODE_PRIVATE)

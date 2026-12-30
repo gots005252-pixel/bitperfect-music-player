@@ -64,10 +64,6 @@ interface PcmSource : Closeable {
     val source: SourceInfo
     val output: PcmFormat
     val decoderName: String
-    /** アプリ内で行った形式変換（値を変えない再パックのみ）。無ければ null。 */
-    val conversion: String?
-    /** 再パック時に「24bit 整数で表せなかった」サンプル数。0 以外なら値が変わっている。 */
-    val inexactSamples: Long
     fun read(buf: ByteArray): Int
 }
 
@@ -101,8 +97,6 @@ private class WavSource(context: Context, uri: Uri, private val wav: WavInfo, st
         durationMs = wav.durationMs,
     )
     override val decoderName = "None (WAV PCM sent as is)"
-    override val conversion: String? = null
-    override val inexactSamples = 0L
 
     init {
         val skipBytes = (startMs * wav.sampleRate / 1000 * wav.blockAlign).coerceIn(0, remaining)
@@ -152,8 +146,6 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long, basic: Bool
     override lateinit var source: SourceInfo
     override lateinit var output: PcmFormat
     override lateinit var decoderName: String
-    override var conversion: String? = null
-    @Volatile override var inexactSamples = 0L
 
     init {
         try {
@@ -305,7 +297,6 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long, basic: Bool
         val ch = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         val next = if (enc == AudioFormat.ENCODING_PCM_FLOAT && source.lossless) {
             repack24 = true
-            conversion = "Decoder float output repacked to 24-bit integer (values unchanged for lossless sources up to 24-bit)"
             PcmFormat(AudioFormat.ENCODING_PCM_24BIT_PACKED, rate, ch)
         } else PcmFormat(enc, rate, ch)
         if (this::output.isInitialized && next != output) {
@@ -320,16 +311,13 @@ private class CodecSource(context: Context, uri: Uri, startMs: Long, basic: Bool
         val count = fb.remaining()
         ensure(count * 3)
         var p = 0
-        var inexact = 0L
         for (k in 0 until count) {
             val v = fb.get() * 8_388_608f
             var r = v.roundToInt()
-            if (r.toFloat() != v) inexact++
             r = r.coerceIn(-8_388_608, 8_388_607)
             pend[p] = r.toByte(); pend[p + 1] = (r shr 8).toByte(); pend[p + 2] = (r shr 16).toByte()
             p += 3
         }
-        if (inexact != 0L) inexactSamples += inexact
         pendLen = p
     }
 

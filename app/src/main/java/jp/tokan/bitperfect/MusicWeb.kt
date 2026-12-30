@@ -6,7 +6,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import kotlin.math.ln
 
 /**
@@ -38,12 +37,16 @@ object MusicWeb {
             setRequestProperty("Accept-Language", lang) // Deezer は言語で名前を変える（ja：洋楽はカタカナ、en：邦楽はローマ字）。版187
         }
         try {
-            if (c.responseCode != 200) return null
-            return JSONObject(c.inputStream.bufferedReader().readText()).takeIf { it.optJSONObject("error") == null }
+            // 「無い」（404・Deezer の code 800）だけ null。混雑・回数の上限などは例外にして、「見つからない」と覚えないようにする（版195）
+            if (c.responseCode == 404) return null
+            if (c.responseCode != 200) throw java.io.IOException("HTTP ${c.responseCode}")
+            val o = JSONObject(c.inputStream.bufferedReader().readText())
+            val err = o.optJSONObject("error") ?: return o
+            if (err.optInt("code") == 800) return null
+            throw java.io.IOException("Deezer: ${err.optString("message")}")
         } finally { c.disconnect() }
     }
 
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     /** 比べるための形（小文字・文字と数字だけ）。 */
     private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
@@ -148,7 +151,7 @@ object MusicWeb {
 
     private val related = HashMap<String, Pair<List<String>, Long>>()
     private var relLoaded = false
-    private fun relFile(ctx: Context) = java.io.File(ctx.filesDir, "related_artists.json")
+    private fun relFile(ctx: Context) = java.io.File(ctx.filesDir, "related_artists2.json").also { java.io.File(ctx.filesDir, "related_artists.json").delete() } // 版195 で名前の持ち方を変えた
 
     /** 覚えている「似ているアーティスト」（似ている順の名前）。調べていなければ null。 */
     fun relatedOf(ctx: Context, artist: String): List<String>? = synchronized(related) {
@@ -166,8 +169,10 @@ object MusicWeb {
             val have = synchronized(related) { related[norm(a)] }
             if (have != null && now - have.second < (if (have.first.isEmpty()) 7 else 30) * DAY) continue
             val names = try {
-                artistId(a)?.let { id -> get("https://api.deezer.com/artist/$id/related?limit=20")?.optJSONArray("data")
-                    ?.let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).optString("name") }.filter { it.isNotBlank() } } } ?: emptyList()
+                // 邦楽は ja、洋楽は en でないとライブラリの名前と合わないので、両方の名前を覚える（版195）
+                artistId(a)?.let { id -> listOf("ja", "en").map { lang -> get("https://api.deezer.com/artist/$id/related?limit=20", lang)?.optJSONArray("data")
+                    ?.let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).optString("name") } } ?: emptyList() }
+                    .let { (ja, en) -> (0 until maxOf(ja.size, en.size)).flatMap { i -> listOfNotNull(ja.getOrNull(i), en.getOrNull(i)) } }.filter { it.isNotBlank() }.distinct() } ?: emptyList()
             } catch (_: Exception) { break }
             synchronized(related) { related[norm(a)] = names to System.currentTimeMillis() }; n++
         }

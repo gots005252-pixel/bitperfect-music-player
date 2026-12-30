@@ -425,7 +425,7 @@ fun ScanBrowser(trackCount: Int) {
                     loadUrl(url)
                     web = this
                 }
-            }, modifier = Modifier.weight(1f).fillMaxWidth())
+            }, modifier = Modifier.weight(1f).fillMaxWidth(), onRelease = { it.destroy() }) // 閉じたらページの処理も止める
             Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { if (web?.canGoBack() == true) web?.goBack() else ScanJob.browsing = null }) { Text("Back") }
                 Spacer(Modifier.weight(1f))

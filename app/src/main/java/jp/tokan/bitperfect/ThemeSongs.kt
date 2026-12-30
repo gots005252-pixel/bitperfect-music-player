@@ -173,7 +173,7 @@ object ThemeSongs {
         for (t in all) {
             if (t.podcast || t.live) continue
             val names = listOfNotNull(t.artist, t.albumArtist).map { NameRules.apply(rules, it) }
-                .flatMap { listOf(it) + it.split(Regex("(?i)\\s*(feat\\.?|ft\\.|featuring|×|&|、|,|/| with | x )\\s*")) }
+                .flatMap { listOf(it) + it.split(artistSplit) }
                 .map { it.trim() }.filter { it.length >= 2 && !Regex("(?i)^(various artists?|v\\.?a\\.?|オムニバス|unknown.*|<unknown>)$").matches(it) }.distinct()
             for (n in names) byArtist.getOrPut(n) { HashSet() } += CoverMatch.variants(t.displayTitle)
         }
@@ -354,7 +354,9 @@ object ThemeSongs {
     /** 通信がうまくいかなかったときの説明（一覧のメモに出す）。 */
     fun problem(): String = if (errors > 0 && errors * 2 >= searched) "Wikipedia: " + lastError else ""
 
-    private fun primaryArtist(a: String) = a.split(Regex("(?i)\\s*(feat\\.?|ft\\.|featuring|×|&|、|,|/| with | x )\\s*")).first().trim()
+    /** 「A feat. B」「A & B」の区切り。 */
+    private val artistSplit = Regex("(?i)\\s*(feat\\.?|ft\\.|featuring|×|&|、|,|/| with | x )\\s*")
+    private fun primaryArtist(a: String) = a.split(artistSplit).first().trim()
 
     /** 検索に使う曲名（「(TV サイズ)」「- 2010 Remaster」などを除く）。 */
     private fun queryTitle(s: String): String {
@@ -428,8 +430,10 @@ object ThemeSongs {
             // 2) 見つかった記事の分類をまとめて取る
             val pages = results.values.flatten().distinct()
             val cats = HashMap<String, List<String>>()
+            var incomplete = false // 記事を読めなかった：「主題歌ではない」と決めつけず、次の機会に調べ直す（版195）
             for (pc in pages.chunked(50)) {
-                val j = runCatching { api("ja", "action=query&prop=categories&cllimit=max&clshow=!hidden&titles=" + URLEncoder.encode(pc.joinToString("|"), "UTF-8")) }.getOrNull() ?: continue
+                val j = runCatching { api("ja", "action=query&prop=categories&cllimit=max&clshow=!hidden&titles=" + URLEncoder.encode(pc.joinToString("|"), "UTF-8")) }.getOrNull()
+                if (j == null) { incomplete = true; errors++; if (lastError.isEmpty()) lastError = "no response"; continue }
                 val arr = j.optJSONObject("query")?.optJSONArray("pages") ?: continue
                 for (i in 0 until arr.length()) {
                     val p = arr.getJSONObject(i); val c = p.optJSONArray("categories") ?: continue
@@ -441,7 +445,8 @@ object ThemeSongs {
             for ((_, ps) in results) for (p in ps.take(3)) { if (workInfo(p, cats[p].orEmpty()) != null) need += p }
             val texts = HashMap<String, String>()
             for (pc in need.toList().chunked(10)) {
-                val j = runCatching { api("ja", "action=query&prop=revisions&rvprop=content&rvslots=main&titles=" + URLEncoder.encode(pc.joinToString("|"), "UTF-8")) }.getOrNull() ?: continue
+                val j = runCatching { api("ja", "action=query&prop=revisions&rvprop=content&rvslots=main&titles=" + URLEncoder.encode(pc.joinToString("|"), "UTF-8")) }.getOrNull()
+                if (j == null) { incomplete = true; errors++; if (lastError.isEmpty()) lastError = "no response"; continue }
                 val arr = j.optJSONObject("query")?.optJSONArray("pages") ?: continue
                 for (i in 0 until arr.length()) {
                     val p = arr.getJSONObject(i)
@@ -458,6 +463,7 @@ object ThemeSongs {
                         else songContext(text, title, a)?.let { ty -> ty.ifEmpty { w.types.singleOrNull() }?.let { it to w.name } }
                     if (hit != null) break
                 }
+                if (hit == null && incomplete) continue
                 synchronized(tcache) { tcache[k] = arrayOf(now.toString(), hit?.first ?: "", hit?.second ?: "") }
             }
             done += chunk.size
@@ -660,7 +666,7 @@ object ThemeSongs {
             val m = strong[t] ?: LinkedHashMap()
             val keys = CoverMatch.variants(t.displayTitle)
             val names = listOfNotNull(t.artist, t.albumArtist).map { NameRules.apply(rules, it) }
-                .flatMap { listOf(it) + it.split(Regex("(?i)\\s*(feat\\.?|ft\\.|featuring|×|&|、|,|/| with | x )\\s*")) }.map { it.trim() }.distinct()
+                .flatMap { listOf(it) + it.split(artistSplit) }.map { it.trim() }.distinct()
             names.forEach { n -> hitsFor(ctx, n).filter { it.key in keys }.forEach { h -> if (m[h.type].isNullOrEmpty()) m[h.type] = h.work } }
             if (m.isEmpty()) trackHit(ctx, t)?.let { (ty, w) -> m[ty] = w }
             if (m.isNotEmpty()) out[t] = m

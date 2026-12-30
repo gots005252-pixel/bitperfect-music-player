@@ -1,7 +1,6 @@
 package jp.tokan.bitperfect
 
 import org.json.JSONObject
-import java.net.URLEncoder
 
 /**
  * ディスクの ID で見つからない CD を、アーティスト名とアルバム名で探す。
@@ -10,7 +9,6 @@ import java.net.URLEncoder
  * Google・Amazon は曲目を取り出せる窓口が無いため、画面からブラウザで開いて見られるようにしている。
  */
 object DiscSearch {
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     /** 各曲の長さ（秒）：目次から。 */
     private fun lengths(toc: CdToc): List<Double> {
@@ -153,11 +151,7 @@ object DiscSearch {
                 if (a.optInt("nb_tracks") != n) continue
                 CoverArt.throttle("deezer", 300)
                 val full = CoverArt.json("https://api.deezer.com/album/${a.optLong("id")}") ?: continue
-                val tr = full.optJSONObject("tracks")?.optJSONArray("data") ?: continue
-                val songs = (0 until tr.length()).map { tr.getJSONObject(it) }
-                val d = diff(songs.map { s -> s.optInt("duration").takeIf { it > 0 }?.toDouble() }, mine) ?: continue
-                out += Found(info(toc, full.optString("title"), full.optJSONObject("artist")?.optString("name").orEmpty(), full.optString("release_date").take(4),
-                    songs.map { it.optString("title") }, songs.map { it.optJSONObject("artist")?.optString("name").orEmpty() }, "Deezer", full.optString("cover_xl")), d)
+                deezerAlbum(toc, full, mine)?.let { out += it }
             }
         }
         // MusicBrainz（名前・曲数で検索 → 曲目）
@@ -173,15 +167,7 @@ object DiscSearch {
                 val id = r.getJSONObject(i).optString("id")
                 CoverArt.throttle("mb", 1100)
                 val rel = CoverArt.json("https://musicbrainz.org/ws/2/release/$id?inc=recordings+artist-credits&fmt=json") ?: continue
-                val media = rel.optJSONArray("media") ?: continue
-                for (m in 0 until media.length()) {
-                    val tr = media.getJSONObject(m).optJSONArray("tracks") ?: continue
-                    val songs = (0 until tr.length()).map { tr.getJSONObject(it) }
-                    val d = diff(songs.map { s -> s.optLong("length").takeIf { it > 0 }?.let { it / 1000.0 } }, mine) ?: continue
-                    fun credit(o: JSONObject?) = o?.optJSONArray("artist-credit")?.let { a -> (0 until a.length()).joinToString("") { a.getJSONObject(it).optString("name") + a.getJSONObject(it).optString("joinphrase") } }.orEmpty()
-                    out += Found(info(toc, rel.optString("title"), credit(rel), rel.optString("date").take(4),
-                        songs.map { it.optString("title") }, songs.map { credit(it) }, "MusicBrainz", "", id), d)
-                }
+                out += mbRelease(toc, rel, id, mine, max = 5.0)
             }
         }
         // 長さが合うもの（各曲 5 秒以内）を、合う順に。同じ曲目はまとめる

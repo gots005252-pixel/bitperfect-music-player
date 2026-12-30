@@ -204,9 +204,6 @@ object Renderers {
         throw last ?: IOException("Seek failed")
     }
 
-    /** 再生位置と曲の長さ（ms）。 */
-    fun position(r: DlnaRenderer): Pair<Long, Long> = positionInfo(r).let { it.first to it.second }
-
     /** 再生位置・曲の長さ（ms）・いま鳴っている URL（TrackURI。返さない機器は空）。 */
     fun positionInfo(r: DlnaRenderer): Triple<Long, Long, String> {
         val x = soap(r.avTransport, AVT, "GetPositionInfo", "<InstanceID>0</InstanceID>")

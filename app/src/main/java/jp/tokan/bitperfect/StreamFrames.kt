@@ -19,7 +19,6 @@ class StreamFrames(private val input: InputStream, private val metaInt: Int, pri
     var channels = 0; private set
     var aacProfile = 1; private set     // AAC の AudioObjectType（2 = LC）
     var aacRateIndex = 0; private set
-    var bitrateKbps = 0; private set
     var samplesPerFrame = 1152; private set
 
     private var untilMeta = metaInt
@@ -34,7 +33,7 @@ class StreamFrames(private val input: InputStream, private val metaInt: Int, pri
                 val m = ByteArray(len * 16)
                 var got = 0
                 while (got < m.size) { val n = input.read(m, got, m.size - got); if (n < 0) return -1; got += n }
-                parseMeta(String(m, Charsets.UTF_8).trimEnd('\u0000'))
+                parseMeta(decodeText(m).trimEnd('\u0000'))
             }
             untilMeta = metaInt
         }
@@ -47,10 +46,13 @@ class StreamFrames(private val input: InputStream, private val metaInt: Int, pri
         for (i in 0 until len) { val b = rawRead(); if (b < 0) throw EOFException(); dst[off + i] = b.toByte() }
     }
 
+    /** 文字化け対策：UTF-8 として不正なら Latin-1 とみなす（多くの局はどちらか）。 */
+    private fun decodeText(b: ByteArray): String =
+        try { Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(b)).toString() } catch (_: java.nio.charset.CharacterCodingException) { String(b, Charsets.ISO_8859_1) }
+
     private fun parseMeta(s: String) {
         val m = Regex("StreamTitle='(.*?)';", RegexOption.DOT_MATCHES_ALL).find(s) ?: return
         val t = m.groupValues[1].trim()
-        // 文字化け対策：UTF-8 として不正なら Latin-1 とみなす（多くの局はどちらか）
         if (t.isNotEmpty()) onTitle(t)
     }
 
@@ -98,7 +100,7 @@ class StreamFrames(private val input: InputStream, private val metaInt: Int, pri
         readFully(data, 4, len - 4)
         if (fixedHeader == -1) {
             fixedHeader = fixed; kind = Kind.MP3; sampleRate = sr; channels = if (chMode == 3) 1 else 2
-            bitrateKbps = br; samplesPerFrame = spf
+            samplesPerFrame = spf
         }
         return Frame(data, 0, len)
     }

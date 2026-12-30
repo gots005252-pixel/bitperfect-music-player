@@ -33,20 +33,25 @@ object LocalServer {
 
     private var socket: ServerSocket? = null
     private val files = ConcurrentHashMap<String, Entry>()
+    private val order = ArrayDeque<String>()
     private val rnd = SecureRandom()
     private lateinit var appCtx: Context
 
     /** この曲を配る URL（Wi-Fi の IPv4 アドレス）。Wi-Fi につながっていなければ例外。 */
     @Synchronized
     fun urlFor(ctx: Context, uri: Uri, f: CastFormat, ext: String): String {
+        // 拡張子で形式を判断する機器があるため、元ファイルの拡張子を付ける
+        return register(ctx, Entry(uri, f.mime, f.dlnaFeatures), ext.lowercase().ifEmpty { "bin" })
+    }
+
+    private fun register(ctx: Context, e: Entry, ext: String): String {
         appCtx = ctx.applicationContext
         val ip = wifiAddress() ?: throw IOException("Not connected to Wi-Fi")
         val s = socket ?: ServerSocket(0).also { socket = it; acceptLoop(it) }
-        if (files.size > 50) files.clear()
         val token = ByteArray(12).also(rnd::nextBytes).joinToString("") { "%02x".format(it) }
-        files[token] = Entry(uri, f.mime, f.dlnaFeatures)
-        // 拡張子で形式を判断する機器があるため、元ファイルの拡張子を付ける
-        return "http://$ip:${s.localPort}/m/$token.${ext.lowercase().ifEmpty { "bin" }}"
+        files[token] = e; order.addLast(token)
+        while (order.size > 50) files.remove(order.removeFirst()) // 古いものから捨てる（全部消すと、いま流している曲までアンプが取りに来られなくなる。版195）
+        return "http://$ip:${s.localPort}/m/$token.$ext"
     }
 
     /**
@@ -55,13 +60,7 @@ object LocalServer {
      */
     @Synchronized
     fun urlForPcm(ctx: Context, uri: Uri, f: CastFormat, startMs: Long, durationMs: Long, tone: Boolean = false): String {
-        appCtx = ctx.applicationContext
-        val ip = wifiAddress() ?: throw IOException("Not connected to Wi-Fi")
-        val s = socket ?: ServerSocket(0).also { socket = it; acceptLoop(it) }
-        if (files.size > 50) files.clear()
-        val token = ByteArray(12).also(rnd::nextBytes).joinToString("") { "%02x".format(it) }
-        files[token] = Entry(uri, f.mime, f.dlnaFeatures, pcm = true, startMs = startMs, durationMs = durationMs, tone = tone)
-        return "http://$ip:${s.localPort}/m/$token.wav"
+        return register(ctx, Entry(uri, f.mime, f.dlnaFeatures, pcm = true, startMs = startMs, durationMs = durationMs, tone = tone), "wav")
     }
 
     /**
@@ -70,13 +69,7 @@ object LocalServer {
      */
     @Synchronized
     fun urlForRemote(ctx: Context, url: String, f: CastFormat, ext: String): String {
-        appCtx = ctx.applicationContext
-        val ip = wifiAddress() ?: throw IOException("Not connected to Wi-Fi")
-        val s = socket ?: ServerSocket(0).also { socket = it; acceptLoop(it) }
-        if (files.size > 50) files.clear()
-        val token = ByteArray(12).also(rnd::nextBytes).joinToString("") { "%02x".format(it) }
-        files[token] = Entry(Uri.parse(url), f.mime, f.dlnaFeatures, remote = true)
-        return "http://$ip:${s.localPort}/m/$token.${ext.lowercase().ifEmpty { "mp3" }}"
+        return register(ctx, Entry(Uri.parse(url), f.mime, f.dlnaFeatures, remote = true), ext.lowercase().ifEmpty { "mp3" })
     }
 
     /** 配信元へ接続（リダイレクトは http⇔https をまたいでも 6 回までたどる）。range は "bytes=…"。 */

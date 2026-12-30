@@ -150,8 +150,8 @@ internal fun SaveProgress(s: TagSaver) {
     }
 }
 
-private fun resultMessage(r: TagEditor.Result): String =
-    if (r.failed.isEmpty()) I18n.f("Updated {0}", countLabel(r.ok, "song"))
+internal fun resultMessage(r: TagEditor.Result, done: String = "Updated {0}"): String =
+    if (r.failed.isEmpty()) I18n.f(done, countLabel(r.ok, "song"))
     else I18n.f("Updated {0}; {1} failed: {2}", countLabel(r.ok, "song"), r.failed.size, r.failed.first().let { "${it.first.displayTitle} (${it.second})" })
 
 // ---------------------------------------------------------------- 曲を選ぶ
@@ -267,7 +267,7 @@ fun TagEditScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, notify: (St
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { TagSession.tracks = tracks; TagSession.coverItem = null; nav.go(Route.CoverR) }) { Text("Get cover art…") }
                 // 歌詞：LRCLIB で探してタグに入れる（すでに歌詞の入っている曲はそのまま）
-                TextButton(enabled = !saver.busy, onClick = {
+                TextButton(enabled = !saver.busy && dirty.isEmpty(), onClick = { // 編集中は押せない（終わると画面を閉じるため、入力が消えていた）
                     saver.startLazy(tracks) { t ->
                         if (LyricsTags.read(ctx, t.uri) != null) TagChange()
                         else LyricsFetch.find(t)?.let { TagChange(lyrics = it) } ?: throw java.io.IOException("Lyrics not found")

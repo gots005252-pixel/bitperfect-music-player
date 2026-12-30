@@ -61,3 +61,6 @@ object Lan {
     /** 家の機器への HTTP 接続（Wi-Fi が分かっていればそちらを通す）。 */
     fun open(url: java.net.URL): java.net.URLConnection = homeNetwork?.let { n -> runCatching { n.openConnection(url) }.getOrNull() } ?: url.openConnection()
 }
+
+/** URL に入れる文字の変換。 */
+internal fun enc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")

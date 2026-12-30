@@ -114,9 +114,11 @@ object Burner {
         }
     }
 
+    private const val CANCELLED = "Cancelled. A partly written CD-R can't be reused."
+
     fun cancel() {
         job?.cancel()
-        _state.update { it.copy(phase = BurnState.Phase.ERROR, message = "Cancelled. A partly written CD-R can't be reused.") }
+        _state.update { it.copy(phase = BurnState.Phase.ERROR, message = CANCELLED) }
     }
 
     fun close() {
@@ -139,7 +141,7 @@ object Burner {
                 // 1. 準備（デコード・変換）
                 for ((i, t) in tracks.withIndex()) {
                     _state.update { it.copy(phase = BurnState.Phase.PREPARING, step = "Preparing", current = i + 1, total = tracks.size, progress = i.toFloat() / tracks.size, message = null) }
-                    files += prepare(app, t, i)
+                    files += prepare(app, t, i) { if (!isActive) throw kotlinx.coroutines.CancellationException() }
                 }
                 val sectors = files.sumOf { (it.length() / UsbCdDrive.SECTOR).toInt() } + GAP_SECTORS * files.size
                 val disc = dr.discInfo()
@@ -155,7 +157,11 @@ object Burner {
                 write(dr, files, test = false)
                 _state.update { it.copy(phase = BurnState.Phase.DONE, step = "", progress = 1f) }
                 if (ejectWhenDone) runCatching { dr.eject() }
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // 中止の直後に進み具合の更新が重なっても「作業中」のまま残らないように
+                _state.update { if (it.busy) it.copy(phase = BurnState.Phase.ERROR, message = CANCELLED) else it }
+                throw e
+            } catch (e: Exception) {
                 _state.update { it.copy(phase = BurnState.Phase.ERROR, message = e.message) }
             } finally {
                 files.forEach { it.delete() }
@@ -194,7 +200,7 @@ object Burner {
     }
 
     /** 1 曲を CD 形式（44.1kHz・16bit・ステレオ、リトルエンディアン）の一時ファイルにする。セクタ単位に切りそろえる。 */
-    private fun prepare(ctx: Context, t: Track, i: Int): File {
+    private fun prepare(ctx: Context, t: Track, i: Int, check: () -> Unit): File {
         val out = File(ctx.cacheDir, "burn_$i.pcm")
         PcmSources.open(ctx, t.uri).use { src ->
             val f = src.output
@@ -218,6 +224,7 @@ object Burner {
                     o.write(b); written += b.size
                 }
                 while (true) {
+                    check() // 準備中の「中止」にすぐ応じる
                     val n = src.read(inBuf)
                     if (n <= 0) {
                         rs?.let { r -> val y = r.process(FloatArray(0), 0, last = true); emit16(y, y.size) }

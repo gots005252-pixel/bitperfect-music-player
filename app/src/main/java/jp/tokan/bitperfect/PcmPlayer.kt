@@ -16,20 +16,18 @@ import android.os.Looper
 class PcmPlayer(private val listener: Listener) {
     interface Listener {
         fun onRouted(device: AudioDeviceInfo?)
-        fun onFinished(inexactSamples: Long)
+        fun onFinished()
         fun onError(message: String)
         /** 動作記録（音切れ・遅い処理など）。 */
         fun onDiag(message: String) {}
     }
 
-    private var track: AudioTrack? = null
+    @Volatile private var track: AudioTrack? = null
     private var thread: Thread? = null
     @Volatile private var running = false
     @Volatile private var paused = false
     private val lock = Object()
     private val main = Handler(Looper.getMainLooper())
-
-    val isActive: Boolean get() = running
 
     /** アプリ内音量（線形）。1 = 0 dB = 無加工。 */
     @Volatile var gain: Float = 1f
@@ -120,6 +118,8 @@ class PcmPlayer(private val listener: Listener) {
     private fun feed(openSource: () -> PcmSource, expected: PcmFormat, t: AudioTrack, frames: Int, enhancer: Enhancer?, outFormat: PcmFormat) {
         var src: PcmSource? = null
         var fx = enhancer
+        // このスレッドの出力がまだ使われているか。running だけでは、止めた前の曲のスレッドが遅れて残ったとき、次の曲の開始で生き返ってしまう（版195）
+        fun live() = running && track === t
         // 音を途切れさせないよう、裏の処理（Wikipedia の確認など）より優先して動かす
         runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
         try {
@@ -142,9 +142,10 @@ class PcmPlayer(private val listener: Listener) {
             val chunkMs = frames * 1000L / outFormat.sampleRate
             // 一時停止の状態で開いた（一時停止中のシーク・設定や機器の切替）ときは鳴らさない。再開は resume() が play() する
             synchronized(lock) { if (!paused) t.play() }
-            while (running) {
+            while (live()) {
                 val t0 = android.os.SystemClock.elapsedRealtime()
                 var n = src!!.read(buf)
+                if (!live()) break
                 if (n < 0) {
                     // 今の曲を書き終えた：次の曲が用意できていれば、途切れさせずに続ける（前の切り替わりがまだ聞こえていない間は待たない）
                     val nx = if (fx != null && crossAt < 0) next.getAndSet(null) else null
@@ -187,7 +188,7 @@ class PcmPlayer(private val listener: Listener) {
                     slowest = 0
                 }
                 var off = 0
-                while (off < n && running) {
+                while (off < n && live()) {
                     // byte[] 版の write は PCM float の AudioTrack では必ず ERROR_INVALID_OPERATION(-3) になるため、
                     // どの形式でも使える ByteBuffer 版で書く（OS ミキサー経由・Bluetooth は float 出力）
                     val bb = java.nio.ByteBuffer.wrap(out, off, n - off).order(java.nio.ByteOrder.nativeOrder())
@@ -198,15 +199,15 @@ class PcmPlayer(private val listener: Listener) {
                     off += w
                     written += w / outFormat.frameBytes
                     // 一時停止で write が途中で返った場合、残りは捨てずに再開を待つ
-                    synchronized(lock) { while (paused && running) lock.wait() }
+                    synchronized(lock) { while (paused && live()) lock.wait() }
                 }
             }
-            if (running) {
+            if (live()) {
                 t.stop() // stop() は書き込み済みデータを最後まで再生してから止まる
                 // 書き込んだ分が鳴り終わるのを待ってから次の曲へ（すぐ次へ進むと最後の一瞬が切れる）。
                 // 再生位置が 1.5 秒進まなければ（出力機器が止まった等）待つのをやめる
                 var last = -1L; var stuckSince = android.os.SystemClock.elapsedRealtime()
-                while (running) {
+                while (live()) {
                     val head = head(t)
                     if (head >= written) break
                     val now = android.os.SystemClock.elapsedRealtime()
@@ -214,13 +215,12 @@ class PcmPlayer(private val listener: Listener) {
                         last = head; stuckSince = now } else if (now - stuckSince > 1_500) break
                     Thread.sleep(20)
                 }
-                val inexact = src!!.inexactSamples
-                main.post { listener.onFinished(inexact) }
+                main.post { if (live()) listener.onFinished() }
             }
         } catch (_: InterruptedException) {
         } catch (e: Exception) {
             // stop() 後に解放済み AudioTrack へ触れた例外は利用者に見せない
-            if (running) main.post { listener.onError(e.message ?: e.toString()) }
+            if (live()) main.post { if (live()) listener.onError(e.message ?: e.toString()) }
         } finally {
             try { src?.close() } catch (_: Exception) {}
         }
@@ -264,9 +264,6 @@ class PcmPlayer(private val listener: Listener) {
             latSmooth.toLong()
         } catch (_: Exception) { 0 }
     }
-
-    fun routedDevice(): AudioDeviceInfo? = track?.routedDevice
-    fun trackFormat(): AudioFormat? = track?.format
 
     fun stop() {
         running = false

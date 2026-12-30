@@ -175,7 +175,12 @@ object CoverJob {
         }
     }
 
-    fun stop() { if (phase == Phase.SEARCHING) phase = Phase.IDLE }
+    fun stop() {
+        if (phase != Phase.SEARCHING) return
+        phase = Phase.IDLE
+        job?.cancel() // すぐ探し直したとき、前の検索が一緒に動き続けないように
+        items?.forEach { if (it.state == 1) it.state = 0 }
+    }
 
     /** 今の画像で OK（要確認から外す）。 */
     fun confirm(ctx: Context, it0: Item) {

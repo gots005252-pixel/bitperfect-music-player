@@ -75,9 +75,6 @@ object LyricsTranslate {
         return when { "openai.com" in host -> "OpenAI"; "openrouter" in host -> "OpenRouter"; "groq" in host -> "Groq"; "deepseek" in host -> "DeepSeek"; "mistral" in host -> "Mistral"; "x.ai" in host -> "Grok"; else -> host.ifEmpty { "OpenAI" } }
     }
 
-    /** いま最初に使われる翻訳サービスの名前（設定画面の表示用）。 */
-    fun provider(ctx: Context) = providers(ctx).first()
-
     private val memo = object : LinkedHashMap<String, Map<String, String>>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>?) = size > 200
     }
@@ -316,7 +313,9 @@ object LyricsTranslate {
             val src = when (val sc = script(t)) { "latin" -> "en"; "zh" -> "zh-CN"; null -> return@withPermit null; else -> sc }
             if (src.substringBefore('-') == target.substringBefore('-')) return@withPermit null
             var q = t; while (q.toByteArray().size > 480) q = q.dropLast(1) // 1 回 500 バイトまで
-            val o = JSONObject(http("https://api.mymemory.translated.net/get?q=" + URLEncoder.encode(q, "UTF-8") + "&langpair=" + URLEncoder.encode("$src|$tgt", "UTF-8") + "&mt=1", null, emptyMap()))
+            // 1 行の失敗で、ほかの行の訳まで捨てない（版195）
+            val o = try { JSONObject(http("https://api.mymemory.translated.net/get?q=" + URLEncoder.encode(q, "UTF-8") + "&langpair=" + URLEncoder.encode("$src|$tgt", "UTF-8") + "&mt=1", null, emptyMap())) }
+                catch (e: java.io.IOException) { if (e.message?.contains("HTTP 429") == true) throw e; return@withPermit null }
             if (o.optInt("responseStatus", 200) == 429) throw java.io.IOException("HTTP 429 MyMemory daily quota reached")
             // 翻訳メモリ（人が登録した訳。歌詞サイトの訳や吹き替え版の歌詞が混ざり、審査されていない）は使わず、機械翻訳の訳だけを使う
             val ms = o.optJSONArray("matches")

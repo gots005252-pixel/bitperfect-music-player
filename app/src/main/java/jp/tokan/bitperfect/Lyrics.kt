@@ -9,7 +9,6 @@ import org.json.JSONObject
 import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import kotlin.math.abs
@@ -313,7 +312,6 @@ object LyricsTags {
  */
 object LyricsFetch {
     private const val UA = "Tuneingam/1.1 ( https://github.com/gots005252-pixel/bitperfect-music-player )"
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     private fun get(url: String): String? {
         Lan.require(url)
@@ -375,6 +373,8 @@ object LyricsFetch {
     // 同じ曲を同時に探さない（今の曲と次の曲の先読みが重なったとき）。結果は 10 分だけ覚える（通信が失敗したときの「見つからない」は覚えない）
     private val finding = HashMap<String, Any>()
     private val found = HashMap<String, Pair<Long, String?>>()
+    /** 覚えた結果を忘れる（「もう一度」で本当に探し直すため）。 */
+    fun forget(t: Track) { synchronized(found) { found.remove(t.uri.toString()) } }
     fun find(t: Track): String? {
         val k = t.uri.toString()
         val lock = synchronized(finding) { finding.getOrPut(k) { Any() } }
@@ -445,7 +445,7 @@ object LyricsStore {
     }
 
     fun cached(t: Track): Lyrics? = synchronized(memo) { memo[t.uri.toString()] }
-    fun forget(t: Track) = synchronized(memo) { memo.remove(t.uri.toString()) }
+    fun forget(t: Track) { synchronized(memo) { memo.remove(t.uri.toString()) }; LyricsFetch.forget(t) }
 
     suspend fun load(ctx: Context, t: Track, online: Boolean): Lyrics? = withContext(Dispatchers.IO) {
         synchronized(memo) { if (memo.containsKey(t.uri.toString()) && (memo[t.uri.toString()] != null || !online)) return@withContext memo[t.uri.toString()] }

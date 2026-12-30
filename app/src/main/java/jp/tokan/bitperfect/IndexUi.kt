@@ -88,14 +88,6 @@ class IndexedNames<T>(
             return IndexedNames(items, present.map { it.first }, sel.first, secs)
         }
 
-        /** 名前の頭文字（縦並びタブの見出し用）。 */
-        fun initial(name: String): String {
-            val t = name.trim()
-            if (t.isEmpty()) return "#"
-            val cp = t.codePointAt(0)
-            return String(Character.toChars(Character.toUpperCase(cp)))
-        }
-
         /** 横並びタブの表示名（日本語ではアルファベット・カナ・漢字）。 */
         fun label(script: String): String = when {
             I18n.lang == "ja" && script == "かな" -> "カナ"

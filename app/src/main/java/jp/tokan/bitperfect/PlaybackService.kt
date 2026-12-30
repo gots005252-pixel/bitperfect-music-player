@@ -84,7 +84,6 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
      * 1 段 2 dB・0〜30 段（−60〜0 dB）。音量の計算は 64bit 浮動小数点で 1 回だけ行い、16bit 出力ではディザをかける。
      * OS 経由・Bluetooth のときは OS の音量（Bluetooth はヘッドホン側の音量）がそのまま効くので、普段どおり OS に任せる。
      */
-    private var keysToApp = false
     /** 音量ボタンの行き先："app"＝アプリ内音量（DAC 直結）、"amp"＝送り先のアンプの音量、"system"＝OS の音量。 */
     private var keysMode = "system"
     private var ampProvider: VolumeProvider? = null
@@ -270,7 +269,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
                 }
                 val ampProv = amp?.let { ampProviderFor(it) }
                 if (want != keysMode || (want == "amp" && ampProv !== currentRemote)) {
-                    keysMode = want; keysToApp = want == "app"
+                    keysMode = want
                     when (want) {
                         "app" -> { volumeProvider.currentVolume = step(s.volumeDb); session.setPlaybackToRemote(volumeProvider); currentRemote = volumeProvider }
                         "amp" -> { ampProv!!.currentVolume = amp!!.volume; session.setPlaybackToRemote(ampProv); currentRemote = ampProv }

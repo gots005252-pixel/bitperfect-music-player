@@ -364,15 +364,14 @@ fun ScreenTitle(title: String, onSearch: (() -> Unit)? = null, menu: List<Pair<S
 }
 
 @Composable
-private fun Loading() = Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+internal fun Loading() = Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 
 @Composable
-private fun ShowRow(show: PodcastShow, nav: LibNav, compact: Boolean = false, rank: Int? = null) {
+private fun ShowRow(show: PodcastShow, nav: LibNav, compact: Boolean = false) {
     Row(
         Modifier.fillMaxWidth().clickable { nav.go(Route.PodcastR(show.feedUrl, show.title, show.appleId)) }.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (rank != null) Text("$rank", Modifier.width(32.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         AlbumArt(0, Modifier.size(if (compact) 44.dp else 56.dp), 8.dp, artUrl = show.artUrl)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -387,7 +386,7 @@ private fun ShowRow(show: PodcastShow, nav: LibNav, compact: Boolean = false, ra
 }
 
 @Composable
-private fun Hint(msg: String) =
+internal fun Hint(msg: String) =
     Text(msg, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 
 /** Episode list of a show. Tap to play (resumes where you left off). */

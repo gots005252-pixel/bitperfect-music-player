@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -118,14 +119,14 @@ object TagEditor {
 
     data class Result(val ok: Int, val failed: List<Pair<Track, String>>)
 
-    /** 曲ごとの変更を書き込む。progress(終わった数)。 */
-    suspend fun apply(ctx: Context, jobs: List<Pair<Track, TagChange>>, progress: (Int) -> Unit): Result {
-        val m = jobs.toMap()
-        return apply(ctx, jobs.map { it.first }, { m[it] }, progress)
-    }
-
     /** 曲ごとの変更をその都度作りながら書き込む（画像を 1 枚ずつ取りに行くときなど）。change が null の曲は飛ばす。 */
-    suspend fun apply(ctx: Context, tracks: List<Track>, change: suspend (Track) -> TagChange?, progress: (Int) -> Unit): Result = withContext(Dispatchers.IO) {
+    suspend fun apply(ctx: Context, tracks: List<Track>, change: suspend (Track) -> TagChange?, progress: (Int) -> Unit): Result =
+        writing.withLock { applyNow(ctx, tracks, change, progress) }
+
+    /** 書き換えは同時に 1 つだけ（一時ファイルを共用しているので、重なると別の曲の中身を書き込んでしまう。版195）。 */
+    private val writing = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun applyNow(ctx: Context, tracks: List<Track>, change: suspend (Track) -> TagChange?, progress: (Int) -> Unit): Result = withContext(Dispatchers.IO) {
         val cr = ctx.contentResolver
         val inF = File(ctx.cacheDir, "tag_in.bin")
         val outF = File(ctx.cacheDir, "tag_out.bin")

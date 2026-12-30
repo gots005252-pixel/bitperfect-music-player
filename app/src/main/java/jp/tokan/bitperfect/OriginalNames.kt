@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.text.Normalizer
 
 /**
@@ -52,7 +51,6 @@ object OriginalNames {
     private val jp = Regex("[\\p{IsHiragana}\\p{IsKatakana}\\p{IsHan}]")
     fun japanese(s: String?) = s != null && jp.containsMatchIn(s)
     private fun latin(s: String) = s.isNotBlank() && !jp.containsMatchIn(s)
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     /** 通信でうまくいかなかったこと（画面に出す。原因が分かるように）。 */
     val problems: MutableSet<String> = java.util.Collections.synchronizedSet(LinkedHashSet())
@@ -492,7 +490,7 @@ fun OriginalNamesScreen(lvm: LibraryViewModel, nav: LibNav, notify: (String) -> 
     var albumArtistToo by remember { mutableStateOf(true) }
     var keepRule by remember { mutableStateOf(true) }
     val saver = rememberTagSaver(lvm) { r ->
-        notify(if (r.failed.isEmpty()) I18n.f("Updated {0}", countLabel(r.ok, "song")) else I18n.f("Updated {0}; {1} failed: {2}", countLabel(r.ok, "song"), r.failed.size, r.failed.first().second))
+        notify(resultMessage(r))
         if (r.failed.isEmpty()) nav.back()
     }
     LaunchedEffect(Unit) {

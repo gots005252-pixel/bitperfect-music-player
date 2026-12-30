@@ -33,11 +33,6 @@ object MusicFolder {
         prefs(ctx).edit().putString("tree", tree.toString()).apply()
     }
 
-    fun clear(ctx: Context) {
-        tree(ctx)?.let { t -> runCatching { ctx.contentResolver.releasePersistableUriPermission(t, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } }
-        prefs(ctx).edit().remove("tree").apply()
-    }
-
     /** 表示用のフォルダ名（例「Music」）。 */
     fun name(ctx: Context): String? = tree(ctx)?.let { DocumentsContract.getTreeDocumentId(it).substringAfter(':').ifEmpty { "/" } }
 

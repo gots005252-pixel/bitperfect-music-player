@@ -2,7 +2,6 @@ package jp.tokan.bitperfect
 
 import android.content.ContentValues
 import android.content.Context
-import android.hardware.usb.UsbDevice
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
@@ -66,7 +65,6 @@ object Ripper {
     private val _state = MutableStateFlow(RipState())
     val state: StateFlow<RipState> = _state
     private var drive: UsbCdDrive? = null
-    private var device: UsbDevice? = null
     private var job: Job? = null
     private var cover: ByteArray? = null
 
@@ -138,6 +136,7 @@ object Ripper {
         val cur = _state.value
         if (cur.phase == RipState.Phase.RIPPING) return
         _state.value = RipState(phase = RipState.Phase.LOADING, step = "Looking for a CD drive…")
+        cdTextBase = null // 前のディスクの曲名を次のディスクに使わない（版195）
         // ドライブは取り込み・書き込みで共有（一度開いたら抜かれるまで開いたまま）。
         // 使用許可が出るまでは何も読まない（許可前に読みに行って失敗するのを防ぐ）
         val dr = when (val r = CdDriveHub.acquire(ctx) { _state.value = RipState(phase = RipState.Phase.NEED_PERMISSION) }) {
@@ -146,7 +145,7 @@ object Ripper {
             CdDriveHub.Result.Denied -> { _state.value = RipState(phase = RipState.Phase.NEED_PERMISSION); return }
             CdDriveHub.Result.NotCd -> { _state.value = RipState(phase = RipState.Phase.NOT_CD_DRIVE); return }
         }
-        drive = dr; device = dr.device
+        drive = dr
         _state.value = RipState(phase = RipState.Phase.LOADING, driveName = dr.name, step = "Reading the disc…")
         // ディスクが回り始めるまで待つ（最大 30 秒）。通信が乱れただけ（立て直し済み）のときも待って聞き直す
         var waited = 0
@@ -262,7 +261,7 @@ object Ripper {
     }
 
     // ドライブ自体は CdDriveHub が持つ（ここでは手放すだけ。閉じない）
-    private fun closeDrive() { drive = null; device = null }
+    private fun closeDrive() { drive = null }
 
     // ---- 取り込み ----
 
@@ -392,7 +391,7 @@ object Ripper {
                     lowPower = true
                     d.setSpeed(8 * 176) // 給電不足で外れた可能性が高いので、静かな速さ（8 倍速）で続ける
                     DiagLog.add("cd", "drive is back (${d.name}) — same disc, continuing at 8x to reduce power draw")
-                    drive = d; device = d.device; active = d
+                    drive = d; active = d
                     _state.update { it.copy(step = prevStep, driveName = d.name) }
                     return d
                 } catch (e: CdException) {

@@ -1,7 +1,6 @@
 package jp.tokan.bitperfect
 
 import android.content.Context
-import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.Charset
@@ -174,7 +173,6 @@ object ArtistRegion {
         if (unknown.isNotEmpty()) DiagLog.add("bg", "artist voice by AI: $got of ${unknown.size}")
     }
 
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     /** 通信（「|」は %7C に。混んでいるときは少し待って 3 回まで）。失敗は例外。 */
     private fun get(url: String): org.json.JSONObject {

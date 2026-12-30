@@ -102,13 +102,14 @@ class IndexedNames<T>(
 
 /** 横並びタブ：文字の種類。 */
 @Composable
-fun ScriptTabs(scripts: List<String>, selected: String, onSelect: (String) -> Unit) {
-    if (scripts.size <= 1) return // 1 種類だけならタブは不要
+fun ScriptTabs(scripts: List<String>, selected: String, lead: (@Composable () -> Unit)? = null, onSelect: (String) -> Unit) {
+    if (scripts.size <= 1 && lead == null) return // 1 種類だけならタブは不要
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        scripts.forEach { sc ->
+        lead?.invoke() // 並び順
+        if (scripts.size > 1) scripts.forEach { sc ->
             FilterChip(selected = selected == sc, onClick = { onSelect(sc) }, label = { FitText(IndexedNames.label(sc)) })
         }
     }

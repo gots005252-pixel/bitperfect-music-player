@@ -51,7 +51,7 @@ object CarBrowser {
         return when (id.substringBefore(':')) {
             // 前に作った一覧をすぐ出す（作り直しはアプリの画面で。運転中に待たせない）。無ければ作る
             "auto", "theme" -> (if (id.startsWith("auto:")) v else id).let { k -> (SmartLists.saved(ctx, k, all)?.first ?: SmartLists.ensure(ctx, k, all)).tracks }
-            "p" -> all.associateBy { it.uri }.let { by -> Library.loadPlaylists(ctx).firstOrNull { it.id.toString() == v }?.uris.orEmpty().mapNotNull { by[it] } }
+            "p" -> (Library.loadExtras(ctx) + all.associateBy { it.uri }).let { by -> Library.loadPlaylists(ctx).firstOrNull { it.id.toString() == v }?.uris.orEmpty().mapNotNull { by[it] } }
             "ar" -> Library.artistsOf(Library.albumsOf(all)).firstOrNull { it.name == v }?.tracks.orEmpty()
             "al" -> Library.albumsOf(all).firstOrNull { it.id.toString() == v }?.tracks.orEmpty()
             "q" -> search(ctx, v)
@@ -66,13 +66,7 @@ object CarBrowser {
         return if (u == "*") Triple(l, 0, true) else Triple(l, l.indexOfFirst { it.uri.toString() == u }.coerceAtLeast(0), false)
     }
 
-    /** 曲名・アーティスト・アルバムのどれかに、言葉が全部含まれる曲。名前がぴったり合うものを先に。 */
-    fun search(ctx: Context, query: String): List<Track> {
-        fun n(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC).lowercase()
-        val q = n(query).trim(); val words = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (words.isEmpty()) return emptyList()
-        return library(ctx).filter { t -> val s = n(listOfNotNull(t.displayTitle, t.artist, t.albumArtist, t.album).joinToString(" ")); words.all { it in s } }
-            .sortedByDescending { t -> if (n(t.displayTitle) == q) 2 else if (n(t.displayArtist) == q) 1 else 0 }.take(100)
-    }
+    /** 声・文字での検索（アプリの検索と同じ）。 */
+    fun search(ctx: Context, query: String): List<Track> = Search.tracks(library(ctx), query).take(100)
     fun searchItems(ctx: Context, query: String): List<MediaItem> = search(ctx, query).map { song("q:" + query.replace('\n', ' '), it) }
 }

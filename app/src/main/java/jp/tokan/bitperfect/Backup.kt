@@ -73,10 +73,12 @@ object Backup {
         }
     }
 
-    fun read(ctx: Context, uri: Uri): String = ctx.contentResolver.openInputStream(uri)!!.use { inp ->
+    fun read(ctx: Context, uri: Uri): String = readBytes(ctx, uri).toString(Charsets.UTF_8)
+
+    fun readBytes(ctx: Context, uri: Uri): ByteArray = ctx.contentResolver.openInputStream(uri)!!.use { inp ->
         val out = java.io.ByteArrayOutputStream(); val b = ByteArray(65536)
         while (true) { val n = inp.read(b); if (n < 0) break; out.write(b, 0, n); require(out.size() <= MAX_BYTES) { tr("The file is too large.") } }
-        out.toString("UTF-8")
+        out.toByteArray()
     }
 }
 

@@ -46,7 +46,7 @@ data class Track(
     val displayArtist: String get() = artist ?: albumArtist ?: UNKNOWN_ARTIST
     val displayAlbum: String get() = album ?: UNKNOWN_ALBUM
     val groupArtist: String get() = albumArtist ?: artist ?: UNKNOWN_ARTIST
-    val subtitle: String get() = "$displayArtist — $displayAlbum"
+    val subtitle: String get() = "${shown(displayArtist)} — ${shown(displayAlbum)}"
     val ext: String get() = fileName.substringAfterLast('.', "").uppercase()
     /** 圧縮で音を間引く形式か（MP3・AAC など。M4A はビットレートが高ければ ALAC とみなす）。 */
     val lossy: Boolean get() = when (ext) {
@@ -68,9 +68,6 @@ data class Album(val id: Long, val title: String, val artist: String, val year: 
 data class Artist(val name: String, val albums: List<Album>) {
     val trackCount: Int get() = albums.sumOf { it.tracks.size }
     val tracks: List<Track> get() = albums.flatMap { it.tracks }
-}
-data class Folder(val path: String, val tracks: List<Track>) {
-    val name: String get() = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
 }
 data class Playlist(val id: Long, val name: String, val uris: List<Uri>)
 
@@ -173,9 +170,6 @@ object Library {
 
     fun artistsOf(albums: List<Album>): List<Artist> =
         albums.groupBy { it.artist }.map { (name, al) -> Artist(name, al.sortedByDescending { it.year }) }.sortedByName { it.name }
-
-    fun foldersOf(tracks: List<Track>): List<Folder> =
-        tracks.groupBy { it.folder }.map { (p, ts) -> Folder(p, ts.sortedByName { it.fileName }) }.sortedByName { it.path }
 
     // ------------------------------------------------ 個別ファイル（ファイル選択で開いたもの）
 
@@ -340,14 +334,25 @@ object Library {
         emptyList()
     }
 
-    fun savePlaylists(ctx: Context, lists: List<Playlist>) {
+    /** プレイリストに入れた、この端末の音楽一覧に無い曲（DLNA・開いたファイルなど）の情報。uri だけではアプリの再起動後に表示できないため（版195）。 */
+    private fun extraFile(ctx: Context) = File(ctx.filesDir, "playlist_extra.json")
+    fun loadExtras(ctx: Context): Map<Uri, Track> = runCatching {
+        val a = JSONArray(extraFile(ctx).readText())
+        (0 until a.length()).map { PlayHistory.track(a.getJSONObject(it)) }.associateBy { it.uri }
+    }.getOrDefault(emptyMap())
+
+    private fun write(f: File, text: String) {
+        val tmp = File(f.path + ".tmp")
+        tmp.writeText(text)
+        tmp.renameTo(f) // 書き込み途中で落ちても既存ファイルを壊さない
+    }
+
+    fun savePlaylists(ctx: Context, lists: List<Playlist>, extras: List<Track>) {
+        write(extraFile(ctx), JSONArray().apply { extras.forEach { t -> put(with(PlayHistory) { t.toJson() }) } }.toString())
         val arr = JSONArray()
         lists.forEach { p ->
             arr.put(JSONObject().put("id", p.id).put("name", p.name).put("uris", JSONArray(p.uris.map(Uri::toString))))
         }
-        val f = playlistFile(ctx)
-        val tmp = File(f.path + ".tmp")
-        tmp.writeText(arr.toString())
-        tmp.renameTo(f) // 書き込み途中で落ちても既存ファイルを壊さない
+        write(playlistFile(ctx), arr.toString())
     }
 }

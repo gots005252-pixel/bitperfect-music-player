@@ -39,6 +39,9 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         const val ACTION_NEXT = "next"
         const val ACTION_PREV = "prev"
         private const val ACTION_STOP = "stop"
+        private const val CUSTOM_LIKE = "like"
+        private const val CUSTOM_BACK = "back15"
+        private const val CUSTOM_FORWARD = "forward30"
 
         private const val ACTION_RESUME_ON = "resumeOn"
         // Android Auto から見えるようサービスを公開しているので、他のアプリからの操作の命令は受け付けない（この鍵の付いたものだけ）
@@ -126,7 +129,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
 
     /** 通知の作り直しが必要な項目だけ（再生位置の毎秒更新では作り直さない）。 */
     private data class Key(val track: Track?, val state: PlayState, val art: Bitmap?, val durationMs: Long, val seekMark: Long,
-                           val queue: List<Track> = emptyList(), val index: Int = -1, val artDone: Boolean = true)
+                           val queue: List<Track> = emptyList(), val index: Int = -1, val artDone: Boolean = true, val liked: Boolean = false)
 
     /**
      * 車・Bluetooth 機器へ渡すキュー。Android は「再生中の曲の番号（activeQueueItemId）」が無いと、曲が変わったことを
@@ -144,6 +147,26 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         })
     }
     private var sentFrom = -1
+
+    // 「好き」かどうか（再生中は 0.25 秒ごとに聞かれるので、曲か印が変わったときだけ調べる）
+    private var likedFor: Pair<Track, Int>? = null
+    private var likedIs = false
+    private fun liked(t: Track?): Boolean {
+        if (t == null || t.live || t.podcast) return false
+        val k = t to Taste.changes.value
+        if (k != likedFor) { likedFor = k; likedIs = Taste.liked(this, t) }
+        return likedIs
+    }
+
+    /** 通知・ロック画面に足すボタン：曲はハート、ポッドキャストは 15 秒戻し・30 秒送り（版195）。 */
+    private fun extraButtons(t: Track, liked: Boolean): List<PlaybackState.CustomAction> = when {
+        t.live -> emptyList()
+        t.podcast -> listOf(
+            PlaybackState.CustomAction.Builder(CUSTOM_BACK, I18n.f("Back {0} seconds", 15), R.drawable.ic_back15).build(),
+            PlaybackState.CustomAction.Builder(CUSTOM_FORWARD, I18n.f("Forward {0} seconds", 30), R.drawable.ic_forward30).build(),
+        )
+        else -> listOf(PlaybackState.CustomAction.Builder(CUSTOM_LIKE, tr(if (liked) "Remove like" else "Like"), if (liked) R.drawable.ic_heart else R.drawable.ic_heart_line).build())
+    }
 
     /**
      * 曲の情報は1曲につき1回で渡す（版192）。Android は情報が少しでも変わるたびに（画像が付いた・長さが数ミリ秒変わった）
@@ -192,6 +215,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
             PlaybackState.Builder()
                 .setActions(ACTIONS)
                 .setActiveQueueItemId(k.index.toLong())
+                .apply { extraButtons(t, k.liked).forEach { addCustomAction(it) } }
                 .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, engine.state.value.positionMs, if (!playing) 0f else if (t.podcast && engine.state.value.castName == null) engine.state.value.podSpeed else 1f, SystemClock.elapsedRealtime())
                 .build()
         )
@@ -247,6 +271,14 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
                     DiagLog.add("control", "picked song ${id + 1} of the queue (car)")
                     if (id in engine.state.value.queue.indices) engine.playAt(id.toInt())
                 }
+                override fun onCustomAction(what: String, extras: android.os.Bundle?) {
+                    DiagLog.add("control", "$what (notification / lock screen / car)")
+                    when (what) {
+                        CUSTOM_LIKE -> engine.state.value.current?.let { Taste.toggle(this@PlaybackService, it, "liked") }
+                        CUSTOM_BACK -> engine.seekBy(-15_000)
+                        CUSTOM_FORWARD -> engine.seekBy(30_000)
+                    }
+                }
                 override fun onStop() { DiagLog.add("control", "stop (headset / lock screen / car)"); engine.stop() }
                 override fun onSeekTo(pos: Long) { DiagLog.add("control", "seek to ${pos / 1000}s (external)"); engine.seekTo(pos) }
             })
@@ -288,9 +320,9 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
             }
         }
         scope.launch {
-            combine(engine.state, engine.artwork, engine.artDone) { s, art, done ->
+            combine(engine.state, engine.artwork, engine.artDone, Taste.changes) { s, art, done, _ ->
                 // シーク時だけ通知の位置を更新するため、位置の「飛び」を検出する目印を作る
-                Key(s.current, s.playState, art, s.durationMs, s.seekMark, s.queue, s.index, done == s.current)
+                Key(s.current, s.playState, art, s.durationMs, s.seekMark, s.queue, s.index, done == s.current, liked(s.current))
             }.distinctUntilChanged().collect { update(it) }
         }
     }
@@ -303,7 +335,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         val action = intent?.action?.takeIf { intent.getStringExtra("key") == key(this) }
         if (action == ACTION_RESUME_ON && engine.state.value.playState == PlayState.IDLE) {
             // 音の出力先になるまで（最大 20 秒）待つ。待つ間も常駐の通知が要る
-            startFg(Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat_tuneingam).setContentTitle(tr("Connecting…")).build())
+            startFg(placeholder(tr("Connecting…")))
             foreground = true
             waitJob?.cancel()
             waitJob = scope.launch {
@@ -316,7 +348,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         if (engine.state.value.playState == PlayState.IDLE && (action == ACTION_TOGGLE || action == ACTION_NEXT || action == ACTION_PREV)) {
             // 止まっているとき（アプリの終了後も）にウィジェットから押された：前回の続きを流す。鳴り始めるまで常駐の通知を出しておく
             DiagLog.add("control", "widget: $action")
-            startFg(Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat_tuneingam).setContentTitle(getString(R.string.app_name)).build())
+            startFg(placeholder())
             foreground = true
             stopJob?.cancel(); waitJob?.cancel()
             waitJob = scope.launch {
@@ -333,7 +365,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
             }
             return START_NOT_STICKY
         }
-        engine.state.value.let { s -> update(Key(s.current, s.playState, engine.artwork.value, s.durationMs, 0, s.queue, s.index, engine.artDone.value == s.current)) }
+        engine.state.value.let { s -> update(Key(s.current, s.playState, engine.artwork.value, s.durationMs, 0, s.queue, s.index, engine.artDone.value == s.current, liked(s.current))) }
         action?.let { DiagLog.add("control", "notification: $it") }
         when (action) {
             ACTION_TOGGLE -> engine.togglePlay()
@@ -370,9 +402,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
             releaseWifi()
             releaseWake()
             // startForegroundService で起動された直後は、止める場合でも一度 startForeground が必要
-            if (!foreground) startFg(
-                Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat_tuneingam).setContentTitle(getString(R.string.app_name)).build(),
-            )
+            if (!foreground) startFg(placeholder())
             stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
             session.setPlaybackState(PlaybackState.Builder().setActions(ACTIONS).setState(PlaybackState.STATE_STOPPED, 0, 0f).build())
@@ -428,6 +458,10 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         wake?.let { if (it.isHeld) runCatching { it.release() } }
         wake = null
     }
+
+    /** 曲の情報が決まる前に出しておく通知。 */
+    private fun placeholder(title: String = getString(R.string.app_name)): Notification =
+        Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat_tuneingam).setContentTitle(title).build()
 
     /** 常駐開始（種類「メディア再生」の指定は Android 10 から）。 */
     private fun startFg(n: Notification) {

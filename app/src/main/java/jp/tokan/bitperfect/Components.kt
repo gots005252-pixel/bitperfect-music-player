@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -79,8 +77,12 @@ class TrackActions(
     val playNext: (Track) -> Unit,
     val enqueue: (Track) -> Unit,
     val addToPlaylist: (Track) -> Unit,
-    val editTags: ((Track) -> Unit)? = null,
-    val saveLyrics: ((Track, String) -> Unit)? = null, // 歌詞をタグに書き込む（許可の確認つき）
+    val editTags: (Track) -> Unit,
+    val saveLyrics: (Track, String) -> Unit, // 歌詞をタグに書き込む（許可の確認つき）
+    val goArtist: (Track) -> Unit,
+    val goAlbum: (Track) -> Unit,
+    val details: (Track) -> Unit,
+    val delete: (List<Track>) -> Unit,       // 端末から消す（OS の確認つき）
 )
 
 /** 曲の複数選択（長押しで始める。画面を移っても選んだまま。版194）。 */
@@ -92,7 +94,7 @@ object Selection {
 
 /** 選んでいる間だけ下に出す帯：曲数と、まとめて行う操作。 */
 @Composable
-fun SelectionBar(playNext: (List<Track>) -> Unit, enqueue: (List<Track>) -> Unit, addToPlaylist: (List<Track>) -> Unit) {
+fun SelectionBar(playNext: (List<Track>) -> Unit, enqueue: (List<Track>) -> Unit, addToPlaylist: (List<Track>) -> Unit, more: List<Pair<String, (List<Track>) -> Unit>>) {
     if (Selection.tracks.isEmpty()) return
     fun run(f: (List<Track>) -> Unit) { val l = Selection.tracks.toList(); Selection.tracks.clear(); f(l) }
     androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -102,6 +104,13 @@ fun SelectionBar(playNext: (List<Track>) -> Unit, enqueue: (List<Track>) -> Unit
             IconButton(onClick = { run(playNext) }) { Icon(Icons.Next, "Play next") }
             IconButton(onClick = { run(enqueue) }) { Icon(Icons.Queue, "Add to queue") }
             IconButton(onClick = { run(addToPlaylist) }) { Icon(Icons.Playlist, "Add to playlist…") }
+            Box {
+                var open by remember { mutableStateOf(false) }
+                IconButton(onClick = { open = true }) { Icon(Icons.More, "Menu") }
+                DropdownMenu(open, onDismissRequest = { open = false }) {
+                    more.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; run(f) }) }
+                }
+            }
         }
     }
 }
@@ -135,12 +144,12 @@ fun TrackRow(
         else leading?.invoke()
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            NameText(
                 t.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = if (highlighted) MaterialTheme.colorScheme.primary else Color.Unspecified,
                 fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
             )
-            Text(secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            NameText(secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         // 右端：形式・量子化ビット数（上）、ビットレート・長さ（下）
         if (!t.live && !t.podcast && (t.formatLabel.isNotEmpty() || t.durationMs > 0)) Column(horizontalAlignment = Alignment.End) {
@@ -152,16 +161,8 @@ fun TrackRow(
             IconButton(onClick = { menu = true }) { Icon(Icons.More, "Menu") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 val item = @Composable { label: String, f: () -> Unit -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; f() }) }
-                item("Play next") { actions.playNext(t) }
-                item("Add to queue") { actions.enqueue(t) }
-                item("Add to playlist…") { actions.addToPlaylist(t) }
-                if (!t.live && !t.podcast) {
-                    val ctx = androidx.compose.ui.platform.LocalContext.current
-                    item(if (Taste.liked(ctx, t)) "Remove like" else "Like") { Taste.toggle(ctx, t, "liked") }
-                    item(if (Taste.blocked(ctx, t)) "Allow in recommendations" else "Don’t recommend again") { Taste.toggle(ctx, t, "blocked") }
-                }
-                extraMenu.forEach { (label, f) -> item(label, f) }
-                actions.editTags?.takeIf { TagEditor.editable(t) }?.let { e -> item("Edit tags…") { e(t) } }
+                // 画面固有の項目（プレイリストから削除など）を先に
+                (extraMenu + trackMenu(androidx.compose.ui.platform.LocalContext.current, t, actions)).forEach { (label, f) -> item(label, f) }
             }
         }
     }
@@ -220,17 +221,6 @@ fun NameDialog(title: String, initial: String, confirm: String, onConfirm: (Stri
         confirmButton = { TextButton(onClick = { onConfirm(name.trim()) }, enabled = name.isNotBlank()) { Text(confirm) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
-}
-
-@Composable
-fun Section(title: String, hint: String?, content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, fontWeight = FontWeight.Bold)
-            if (hint != null) Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            content()
-        }
-    }
 }
 
 @Composable

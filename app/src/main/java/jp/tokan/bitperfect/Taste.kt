@@ -12,6 +12,9 @@ object Taste {
     var version by mutableIntStateOf(0)
         private set
 
+    /** 印が変わったことの知らせ（画面が無くても届く。通知・ロック画面のハート用）。 */
+    val changes = kotlinx.coroutines.flow.MutableStateFlow(0)
+
     fun keys(ctx: Context, what: String): Set<String> = prefs(ctx).getStringSet(what, null) ?: emptySet()
     fun liked(ctx: Context, t: Track) = ShuffleOrder.songKey(t) in keys(ctx, "liked")
     fun blocked(ctx: Context, t: Track) = ShuffleOrder.songKey(t) in keys(ctx, "blocked")
@@ -22,7 +25,7 @@ object Taste {
         val on = k !in keys(ctx, what)
         prefs(ctx).edit().putStringSet(what, if (on) keys(ctx, what) + k else keys(ctx, what) - k).putStringSet(other, keys(ctx, other) - k)
             .putLong("n", prefs(ctx).getLong("n", 0) + 1).apply()
-        version++
+        version++; changes.value++
         return on
     }
 
@@ -31,7 +34,7 @@ object Taste {
         val l = keys(ctx, "liked"); val b = keys(ctx, "blocked")
         val nl = l + (liked - b)
         prefs(ctx).edit().putStringSet("liked", nl).putStringSet("blocked", b + (blocked - nl)).putLong("n", prefs(ctx).getLong("n", 0) + 1).apply()
-        version++
+        version++; changes.value++
     }
 
     /** 付け外しの回数（おすすめを作り直す目安）。 */

@@ -10,7 +10,7 @@ import java.util.Calendar
  * 全曲ランダム・最近のリリース・季節と天気・ニュースは版190で廃止。おすすめはその端末の再生の記録と曲から選ぶ。
  */
 object SmartLists {
-    val kinds = listOf("recommend", "discover", "ranking", "anime", "drama", "film", "cm")
+    val kinds = listOf("recommend", "liked", "played", "ranking", "discover", "anime", "drama", "film", "cm")
 
     fun title(kind: String) = when (kind) {
         "anime" -> "Anime theme songs"
@@ -20,8 +20,13 @@ object SmartLists {
         "recommend" -> "Recommended for you"
         "discover" -> "Songs you don’t have yet"
         "ranking" -> "Your most played"
+        "liked" -> "Liked songs"
+        "played" -> "Recently played"
         else -> kind.removePrefix("theme:")
     }
+
+    /** 開くたびにすぐ作れる一覧（裏で作り直さない・検索の記録も出さない）。 */
+    val live = setOf("ranking", "liked", "played")
 
     data class Result(val tracks: List<Track>, val note: String, val counts: Map<String, Int> = emptyMap(), val reasons: Map<String, String> = emptyMap())
 
@@ -97,7 +102,7 @@ object SmartLists {
         val counts = if (kind == "ranking") PlayHistory.counts(ctx) else emptyMap()
         // アプリを更新したら作り直す（選び方を直しても、前の版で作った一覧が残り続けないように）
         val stale = o.optLong("sig") != signature(all) || o.optLong("app") != appVersion(ctx) || (daily(kind) && o.optInt("day") != today()) ||
-            o.optLong("st") != stamp(ctx, kind) || kind == "ranking"
+            o.optLong("st") != stamp(ctx, kind) || kind in live
         Result(tracks, o.optString("n"), counts, reasons) to stale
     }.getOrNull()
 
@@ -126,7 +131,7 @@ object SmartLists {
         for (k in listOf("shuffle", "recent", "season", "news")) file(ctx, k).delete() // 廃止した一覧の保存分（版190）
         for (k in kinds + (only?.filter { it.startsWith("theme:") } ?: emptyList())) {
             if (only != null && k !in only) continue
-            if (!file(ctx, k).exists() || k == "ranking") continue
+            if (!file(ctx, k).exists() || k in live) continue
             // おすすめは曲の解析で重い：再生中は裏で作らない（音の途切れ・アンプへの送り出しの遅れを防ぐ。開いたときに作る。版180）
             if (k == "recommend" && PlayerEngine.get(ctx.applicationContext as android.app.Application).state.value.playState.let { it == PlayState.PLAYING || it == PlayState.LOADING }) continue // ランキングは開くたびに作るので裏では作らない
             runCatching { ensure(ctx, k, all) }
@@ -156,6 +161,10 @@ object SmartLists {
             val l = all.filter { (c[it.uri.toString()] ?: 0) > 0 }.sortedByDescending { c[it.uri.toString()] }.take(100)
             Result(l, if (l.isEmpty()) tr("Songs you play for 30 seconds or more are counted.") else tr("Counted when you play a song for 30 seconds or more."), c)
         }
+        "liked" -> Taste.keys(ctx, "liked").let { ks -> all.filter { ShuffleOrder.songKey(it) in ks } }.let { l ->
+            Result(l, if (l.isEmpty()) tr("Tap the heart on the player, or a song’s ⋮ → Like.") else "") }
+        "played" -> all.associateBy { it.uri.toString() }.let { by -> PlayHistory.recent(ctx).mapNotNull { by[it.first] }.distinct().take(100) }.let { l ->
+            Result(l, if (l.isEmpty()) tr("Songs you play for 30 seconds or more are counted.") else "") }
         "recommend" -> try { Recommend.build(ctx, all) } finally { Recommend.progress.value = "" }
         "discover" -> MusicWeb.discover(ctx, all).let { r -> r.copy(tracks = r.tracks.filterNot { Taste.blocked(ctx, it) }) }
         "anime", "drama", "film", "cm" -> {

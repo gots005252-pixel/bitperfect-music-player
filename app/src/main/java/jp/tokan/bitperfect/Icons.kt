@@ -225,6 +225,7 @@ object Icons {
         moveTo(6.3f, 10.9f); lineTo(10.7f, 10.9f); lineTo(9.6f, 21.5f); lineTo(7.4f, 21.5f); close()
         circle(17f, 16.5f, 2.4f); rect(19.4f, 5f, 20.8f, 16f); moveTo(20.8f, 5f); curveTo(22.5f, 6.5f, 23f, 8.5f, 22f, 10.5f); curveTo(22f, 8.8f, 21.5f, 8f, 20.8f, 7.6f); close()
     }
+    val Sort = icon("sort") { rect(3f, 6f, 21f, 8f); rect(3f, 11f, 15f, 13f); rect(3f, 16f, 9f, 18f) }
     val Drag = icon("drag") { rect(4f, 8f, 20f, 10f); rect(4f, 14f, 20f, 16f) }
     val Queue = icon("queue") { rect(3f, 6f, 15f, 8f); rect(3f, 10f, 15f, 12f); rect(3f, 14f, 11f, 16f); moveTo(17f, 10f); lineTo(17f, 18f); lineTo(22f, 14f); close() }
 

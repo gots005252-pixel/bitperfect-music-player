@@ -46,7 +46,7 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
     val themeVer by ThemeSongs.version.collectAsState()
     val regionVer by ArtistRegion.version.collectAsState()
     val ver = if (kind in setOf("anime", "drama", "film", "cm") || (kind.startsWith("theme:") && ThemeLists.isCm(kind.removePrefix("theme:")))) themeVer
-        else if (kind.startsWith("theme:") && ThemeLists.usesRegion(kind.removePrefix("theme:"))) regionVer / 5 + (if (ArtistRegion.running) 0 else 100000) else 0
+        else if (kind.startsWith("theme:") && ThemeLists.usesRegion(kind.removePrefix("theme:"))) regionVer / 5 + (if (ArtistRegion.running) 0 else 100000) else if (kind == "liked") Taste.version else 0
     var res by remember(kind) { mutableStateOf<SmartLists.Result?>(null) }
     var updating by remember(kind) { mutableStateOf(false) }
     var showLog by remember(kind) { mutableStateOf(false) }
@@ -65,16 +65,16 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
         res = r; updating = false
     }
     Column(Modifier.fillMaxSize()) {
-        val menu = ArrayList<Pair<String, () -> Unit>>()
-        menu += "Refresh" to { reload++ }
-        menu += "How this list was made" to { showLog = true }
+        val live = kind in SmartLists.live
+        val menu = ArrayList(groupMenu(nav, res?.tracks.orEmpty().filterNot(MusicWeb::isPreview)))
+        if (!live) { menu += "Refresh" to { reload++ }; menu += "How this list was made" to { showLog = true } }
         if (kind.startsWith("theme:")) {
             menu += "Edit theme" to { editTheme = true }
             menu += "Delete this theme" to { ThemeLists.remove(ctx, kind.removePrefix("theme:")); nav.back() }
         }
         DetailTop(nav, menu)
         Text(SmartLists.title(kind), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (updating && res != null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
+        if (updating && res != null && !live) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
         // おすすめは作るのに時間がかかるので、何をしているかを出す（前の一覧を出したまま作り直している）
         if (kind == "recommend" && (updating || res == null)) {
             val prog by Recommend.progress.collectAsState()
@@ -85,9 +85,9 @@ fun SmartListScreen(kind: String, lib: LibState, nav: LibNav) {
         if (r == null) { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return@Column }
         if (r.note.isNotEmpty()) androidx.compose.material3.Text(r.note, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 12, overflow = TextOverflow.Ellipsis)
-        // 検索の記録（なぜこの曲が選ばれた／選ばれなかったか）をすぐ開けるように
-        androidx.compose.material3.TextButton(onClick = { showLog = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
-            Text(if (r.tracks.isEmpty()) "Why nothing was found (search log)" else "Search log")
+        // 何も見つからなかったときは、理由（検索の記録）をすぐ開けるように。見つかったときは ⋮ の「作り方」から
+        if (r.tracks.isEmpty() && !live) androidx.compose.material3.TextButton(onClick = { showLog = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
+            Text("Why nothing was found (search log)")
         }
         val tracks = r.tracks
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {

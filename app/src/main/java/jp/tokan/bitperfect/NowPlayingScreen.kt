@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -62,9 +61,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -78,7 +76,15 @@ import kotlin.math.roundToInt
 @Composable
 fun MiniPlayer(s: UiState, art: Bitmap?, vm: PlayerEngine, onOpen: () -> Unit) {
     val t = s.current ?: return
-    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+    // 左右に払うと次・前の曲、上に払うと再生画面を開く
+    val open by androidx.compose.runtime.rememberUpdatedState(onOpen)
+    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().pointerInput(vm) {
+        var dx = 0f; var dy = 0f
+        detectDragGestures(onDragStart = { dx = 0f; dy = 0f }, onDragEnd = {
+            val far = 56.dp.toPx()
+            if (dy < -far && -dy > kotlin.math.abs(dx)) open() else if (dx < -far) vm.next() else if (dx > far) vm.previous()
+        }) { ch, d -> ch.consume(); dx += d.x; dy += d.y }
+    }.clickable(onClick = onOpen)) {
         Column {
             LinearProgressIndicator(
                 progress = { if (s.durationMs > 0) (s.positionMs.toFloat() / s.durationMs).coerceIn(0f, 1f) else 0f },
@@ -88,11 +94,11 @@ fun MiniPlayer(s: UiState, art: Bitmap?, vm: PlayerEngine, onOpen: () -> Unit) {
                 AlbumArt(t.albumId, Modifier.size(44.dp), 6.dp, bitmap = art)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(t.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    NameText(t.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(7.dp).clip(CircleShape).background(routeColors(s.routeOk).first))
                         Spacer(Modifier.width(6.dp))
-                        Text(t.displayArtist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        NameText(t.displayArtist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 IconButton(onClick = vm::togglePlay) { Icon(if (s.playState == PlayState.PLAYING) Icons.Pause else Icons.Play, "Play/Pause") }
@@ -115,7 +121,8 @@ private fun routeColors(ok: Boolean?): Pair<Color, Color> = when (ok) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackActions, onClose: () -> Unit, onArtist: (String) -> Unit, onAlbum: (Track) -> Unit) {
+fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackActions, onClose: () -> Unit, saveQueue: (List<Track>) -> Unit) {
+    val close by androidx.compose.runtime.rememberUpdatedState(onClose)
     var showQueue by remember { mutableStateOf(false) }
     var showOutput by remember { mutableStateOf(false) }
     val t = s.current
@@ -164,20 +171,20 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { showQueue = true }) { Icon(Icons.Queue, "Queue") }
             // 右上の 3 つ（検索・メニュー・設定）。メニューにはこの画面の項目を先に並べる
-            TopActions(listOfNotNull(
-                ("Add to playlist" to { actions.addToPlaylist(t!!) }).takeIf { t != null && !t.podcast && !t.live },
-                ("Go to album" to { onAlbum(t!!) }).takeIf { t != null && !t.isRemote },
-                ("Edit tags…" to { actions.editTags?.invoke(t!!) ?: Unit }).takeIf { t != null && actions.editTags != null && TagEditor.editable(t) },
-            ))
+            TopActions(if (t == null) emptyList() else trackMenu(ctx, t, actions, inPlayer = true))
         }
         androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
             when (page) {
                 // ① ジャケットと曲の情報
                 0 -> Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    // ジャケットを下へ払うと閉じる
+                    Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
+                        var dy = 0f
+                        detectVerticalDragGestures(onDragStart = { dy = 0f }, onDragEnd = { if (dy > 80.dp.toPx()) close() }) { _, d -> dy += d }
+                    }.padding(horizontal = 28.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
                         AlbumArt(t?.albumId ?: 0, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true), 20.dp, bitmap = art)
                     }
-                    TrackInfo(t, big = true, onArtist = onArtist, onAlbum = onAlbum)
+                    TrackInfo(t, big = true, actions)
                     TasteAndSleep(s, t, vm)
                 }
                 // ② 音量・音色・出力先
@@ -199,7 +206,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
             }
         }
         // ①以外の面では、曲名とアーティストを 1 行ずつ小さく出す
-        if (pager.currentPage != 0) TrackInfo(t, big = false, onArtist = onArtist, onAlbum = onAlbum)
+        if (pager.currentPage != 0) TrackInfo(t, big = false, actions)
         s.banner?.let { msg ->
             Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Row(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -210,13 +217,14 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
         }
         SeekBar(s, vm::seekTo)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            ToggleIcon(Icons.Shuffle, "Shuffle", s.shuffle, vm::toggleShuffle)
+            // ポッドキャストはランダム・リピートの代わりに、15 秒戻し・30 秒送り
+            if (t?.podcast == true) SkipButton(-15, vm) else ToggleIcon(Icons.Shuffle, "Shuffle", s.shuffle, vm::toggleShuffle)
             IconButton(onClick = vm::previous, enabled = t != null, modifier = Modifier.size(56.dp)) { Icon(Icons.Prev, "Previous", Modifier.size(36.dp)) }
             FilledIconButton(onClick = vm::togglePlay, enabled = t != null, modifier = Modifier.size(56.dp)) {
                 Icon(if (s.playState == PlayState.PLAYING) Icons.Pause else Icons.Play, "Play/Pause", Modifier.size(32.dp))
             }
             IconButton(onClick = vm::next, enabled = s.index < s.queue.lastIndex || s.repeat == Repeat.ALL, modifier = Modifier.size(56.dp)) { Icon(Icons.Next, "Next", Modifier.size(36.dp)) }
-            ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "Repeat", s.repeat != Repeat.OFF, vm::cycleRepeat)
+            if (t?.podcast == true) SkipButton(30, vm) else ToggleIcon(if (s.repeat == Repeat.ONE) Icons.RepeatOne else Icons.Repeat, "Repeat", s.repeat != Repeat.OFF, vm::cycleRepeat)
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -228,7 +236,7 @@ fun NowPlayingScreen(s: UiState, art: Bitmap?, vm: PlayerEngine, actions: TrackA
         }
     }
     if (showQueue) ModalBottomSheet(onDismissRequest = { showQueue = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        QueueSheet(s, vm)
+        QueueSheet(s, vm, actions, saveQueue)
     }
 }
 
@@ -278,18 +286,18 @@ private fun TasteAndSleep(s: UiState, t: Track?, vm: PlayerEngine) {
 
 /** 曲名・アーティスト・アルバムを 1 行ずつ。big = ①の面（大きめ）、それ以外は曲名とアーティストだけ小さく。 */
 @Composable
-private fun TrackInfo(t: Track?, big: Boolean, onArtist: (String) -> Unit, onAlbum: (Track) -> Unit) {
+private fun TrackInfo(t: Track?, big: Boolean, actions: TrackActions) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = if (big) 8.dp else 2.dp)) {
-        Text(t?.displayTitle ?: "Nothing playing", style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+        NameText(t?.displayTitle ?: tr("Nothing playing"), style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (t == null) return@Column
         // ネットラジオ：いま流れている曲名（放送局が送ってくる場合）
         if (t.live) Radio.nowTitle.value?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        Text(t.displayArtist, style = if (big) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onArtist(t.groupArtist) })
+        NameText(t.displayArtist, style = if (big) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable(enabled = onDevice(t)) { actions.goArtist(t) })
         if (big) t.album?.takeIf { it.isNotBlank() && !t.live && !t.podcast }?.let { al ->
-            Text(al, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clickable(enabled = !t.isRemote) { onAlbum(t) })
+            NameText(al, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clickable(enabled = onDevice(t)) { actions.goAlbum(t) })
         }
     }
 }
@@ -430,6 +438,16 @@ private fun FitCaption(text: String, color: Color) {
 private fun ToggleIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, on: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick) {
         Icon(icon, desc, tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+    }
+}
+
+/** ポッドキャストの秒数送り（矢印と秒数）。 */
+@Composable
+private fun SkipButton(sec: Int, vm: PlayerEngine) = IconButton(onClick = { vm.seekBy(sec * 1000L) },
+    Modifier.semantics { contentDescription = I18n.f(if (sec < 0) "Back {0} seconds" else "Forward {0} seconds", kotlin.math.abs(sec)) }) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(Icons.Undo, null, Modifier.size(20.dp).graphicsLayer { scaleX = if (sec < 0) 1f else -1f }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        androidx.compose.material3.Text("${kotlin.math.abs(sec)}", fontSize = 11.sp, lineHeight = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -610,13 +628,13 @@ private fun LyricsPanel(t: Track, s: UiState, vm: PlayerEngine, actions: TrackAc
                     DropdownMenuItem(text = { Text("Read lyrics from a photo") }, leadingIcon = { Icon(Icons.Photo, null) }, onClick = { open = false; fromPhoto() })
                     DropdownMenuItem(text = { Text(if (showTrans) "Hide translation" else "Show translation") }, leadingIcon = { Icon(Icons.Globe, null) },
                         onClick = { open = false; showTrans = !showTrans; uiPrefs.edit().putBoolean("lyricsTrans", showTrans).apply() })
-                    if ((!l.fromTag || l.changed || adj != 0L) && !aligning && !saved && actions.saveLyrics != null && TagEditor.editable(t))
+                    if ((!l.fromTag || l.changed || adj != 0L) && !aligning && !saved && TagEditor.editable(t))
                         DropdownMenuItem(text = { Text("Save to tags") }, leadingIcon = { Icon(Icons.Save, null) }, onClick = {
                             open = false
                             val lines = if (adj != 0L) l.lines.map { if (it.timeMs < 0) it else it.copy(timeMs = (it.timeMs + adj).coerceAtLeast(0), words = it.words.map { (w, x) -> (w + adj).coerceAtLeast(0) to x }) } else l.lines
                             val text = if (l.synced && (adj != 0L || l.changed)) LyricsAlign.toLrc(lines) else l.text
                             LyricsStore.logSaved(t, lines)
-                            actions.saveLyrics.invoke(t, text)
+                            actions.saveLyrics(t, text)
                             val nl = l.copy(lines = lines, text = text, fromTag = true, source = "Tag", changed = false, original = null)
                             LyricsStore.remember(t, nl); lyr = nl; setAdj(0); saved = true
                         })
@@ -722,67 +740,31 @@ private fun VolumeRow(db: Float, onChange: (Float) -> Unit) {
 }
 
 @Composable
-private fun QueueSheet(s: UiState, vm: PlayerEngine) {
-    val listState = rememberLazyListState()
-    LaunchedEffect(Unit) { if (s.index > 2) listState.scrollToItem(s.index - 2) }
+private fun QueueSheet(s: UiState, vm: PlayerEngine, actions: TrackActions, saveQueue: (List<Track>) -> Unit) {
+    val state = rememberLazyListState()
+    LaunchedEffect(Unit) { if (s.index > 2) state.scrollToItem(s.index - 2) }
     Column {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Queue", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text("Queue", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                if (s.queue.isNotEmpty()) androidx.compose.material3.Text("${s.index + 1} / ${s.queue.size} · " + totalTime(s.queue), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val songs = s.queue.filter { !it.live && !it.podcast }
+            if (songs.isNotEmpty()) IconButton(onClick = { saveQueue(songs.map(vm::original)) }) { Icon(Icons.Playlist, "Save queue as playlist") }
             if (s.queue.isNotEmpty()) TextButton(onClick = vm::clearQueue) { Text("Clear all") }
         }
-        if (s.queue.isEmpty()) Text("The queue is empty. Pick something from Music or Podcasts.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        // 右端のつまみを上下に動かして並べ替える。動かしている間は画面の中だけで並べ替え、離したときに確定する
-        val rows = remember(s.queue) { androidx.compose.runtime.mutableStateListOf<Pair<Int, Track>>().apply { addAll(s.queue.mapIndexed { i, t -> i to t }) } }
-        var dragId by remember(s.queue) { mutableStateOf(-1) }
-        var dragY by remember(s.queue) { androidx.compose.runtime.mutableFloatStateOf(0f) }
-        val scope = androidx.compose.runtime.rememberCoroutineScope()
-        fun onDrag(dy: Float) {
-            dragY += dy
-            val cur = rows.indexOfFirst { it.first == dragId }; val info = listState.layoutInfo
-            val me = info.visibleItemsInfo.firstOrNull { it.index == cur } ?: return
-            val top = me.offset + dragY; val mid = top + me.size / 2
-            val to = info.visibleItemsInfo.firstOrNull { it.index != cur && mid >= it.offset && mid < it.offset + it.size }
-            if (to != null) {
-                // 一番上の行が入れ替わると一覧がその行を追いかけて動くので、今の位置に留める
-                if (cur == listState.firstVisibleItemIndex || to.index == listState.firstVisibleItemIndex)
-                    listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
-                rows.add(to.index, rows.removeAt(cur))
-                dragY += me.offset - to.offset
-            }
-            // 上下の端まで動かしたら一覧を送る
-            val by = if (top < info.viewportStartOffset) -24f else if (top + me.size > info.viewportEndOffset) 24f else 0f
-            if (by != 0f) scope.launch { dragY += listState.scrollBy(by) }
-        }
-        LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 32.dp)) {
-            itemsIndexed(rows, key = { _, r -> "${r.first}/${r.second.uri}" }) { i, (id, t) ->
-                val dragging = dragId == id
-                Row(
-                    Modifier.zIndex(if (dragging) 1f else 0f).graphicsLayer { translationY = if (dragging) dragY else 0f }
-                        .background(if (dragging) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.weight(1f)) {
-                        TrackRow(
-                            t, { vm.playAt(i) },
-                            TrackActions({ vm.playNext(listOf(it)) }, { vm.enqueue(listOf(it)) }, {}),
-                            highlighted = id == s.index, selectable = false,
-                            extraMenu = listOfNotNull(
-                                ("Move up" to { vm.moveInQueue(i, i - 1) }).takeIf { i > 0 },
-                                ("Move down" to { vm.moveInQueue(i, i + 1) }).takeIf { i < rows.lastIndex },
-                                "Remove from queue" to { vm.removeFromQueue(i) },
-                            ),
-                        )
-                    }
-                    Icon(Icons.Drag, "Drag to reorder", Modifier.size(48.dp).pointerInput(id, s.queue) {
-                        detectDragGestures(
-                            onDragStart = { dragId = id; dragY = 0f },
-                            onDrag = { ch, d -> ch.consume(); onDrag(d.y) },
-                            onDragEnd = { val to = rows.indexOfFirst { it.first == id }; dragId = -1; dragY = 0f; vm.moveInQueue(id, to) },
-                            onDragCancel = { val to = rows.indexOfFirst { it.first == id }; dragId = -1; dragY = 0f; vm.moveInQueue(id, to) },
-                        )
-                    }.padding(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+        if (s.queue.isEmpty()) {
+            Text("The queue is empty. Pick something from Music or Podcasts.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (s.canRestore) TextButton(onClick = vm::restoreQueue, Modifier.padding(start = 8.dp, bottom = 24.dp)) { Text("Undo") }
+        } else ReorderableTracks(s.queue, state, vm::moveInQueue) { i, id, t ->
+            TrackRow(
+                t, { vm.playAt(i) }, actions, highlighted = id == s.index, selectable = false,
+                extraMenu = listOfNotNull(
+                    "Remove from queue" to { vm.removeFromQueue(i) },
+                    ("Move up" to { vm.moveInQueue(i, i - 1) }).takeIf { i > 0 },
+                    ("Move down" to { vm.moveInQueue(i, i + 1) }).takeIf { i < s.queue.lastIndex },
+                ),
+            )
         }
     }
 }

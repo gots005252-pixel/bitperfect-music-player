@@ -71,6 +71,9 @@ sealed interface Route {
     data object OriginalNamesR : Route // 英語名・原題に直す（対象は TagSession）
     data object CoverR : Route        // ジャケット画像をネットから（対象は TagSession）
     data object CoverBatchR : Route   // 保存済みの曲にジャケット画像をまとめて付ける
+    data class GroupListR(val kind: String) : Route      // "genre"・"folder" の一覧
+    data class GroupR(val kind: String, val key: String) : Route
+    data object AiR : Route           // AI と翻訳の鍵
     data class SmartR(val kind: String) : Route // 自動のプレイリスト（編集・CD 書き込み不可）
 }
 
@@ -82,7 +85,7 @@ class TopBar(val search: () -> Unit, val settings: () -> Unit, val menu: List<Pa
 val LocalTopBar = androidx.compose.runtime.staticCompositionLocalOf<TopBar?> { null }
 
 /**
- * 右上の 3 つのボタン：検索・⋮（その画面の項目＋共通の項目）・設定（歯車）。
+ * 右上の 3 つのボタン：検索・⋮（その画面の項目。音楽の最初の画面だけ、ライブラリ全体の操作。無ければ出さない）・設定（歯車）。
  * onSearch を渡すとその画面の検索（ラジオ局・番組の検索など）、無ければ音楽の検索。showSearch=false で検索を出さない（検索中など）。
  */
 @Composable
@@ -90,14 +93,11 @@ fun TopActions(extra: List<Pair<String, () -> Unit>> = emptyList(), onSearch: ((
     val bar = LocalTopBar.current ?: return
     var open by remember { mutableStateOf(false) }
     if (showSearch) IconButton(onClick = onSearch ?: bar.search) { Icon(Icons.Search, "Search") }
-    Box {
+    if (extra.isNotEmpty() || bar.menu.isNotEmpty()) Box {
         IconButton(onClick = { open = true }) { Icon(Icons.More, "Menu") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             extra.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
-            // 画面ごとの項目と同じ名前の共通項目（「タグ編集」など）は出さない（同じ名前のボタンが 2 つ並ばないように）
-            val common = bar.menu.filter { (l, _) -> extra.none { it.first == l } }
-            if (extra.isNotEmpty() && common.isNotEmpty()) androidx.compose.material3.HorizontalDivider()
-            common.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
+            bar.menu.forEach { (l, f) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; f() }) }
         }
     }
     IconButton(onClick = bar.settings) { Icon(Icons.Settings, "Settings") }
@@ -111,11 +111,18 @@ class LibNav(
     val playEpisode: (List<Track>, Int) -> Unit,   // podcast：その回から続けて再生（各回とも続きから）
     val actions: TrackActions,
     val addAllToPlaylist: (List<Track>) -> Unit,
+    val playNextAll: (List<Track>) -> Unit,
+    val enqueueAll: (List<Track>) -> Unit,
     val openFiles: () -> Unit,
     val requestPermission: () -> Unit,
     val currentUri: android.net.Uri?,
     val repeat: Repeat = Repeat.OFF,
     val cycleRepeat: () -> Unit = {},
+)
+
+/** アルバム・アーティスト・プレイリストなど、曲のまとまりのメニュー（どの画面でも同じ並び）。 */
+fun groupMenu(nav: LibNav, tracks: List<Track>): List<Pair<String, () -> Unit>> = if (tracks.isEmpty()) emptyList() else listOf(
+    "Play next" to { nav.playNextAll(tracks) }, "Add to queue" to { nav.enqueueAll(tracks) }, "Add all to playlist…" to { nav.addAllToPlaylist(tracks) },
 )
 
 private val TABS = listOf("Songs", "Albums", "Artists", "Playlists")
@@ -144,6 +151,19 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     // 曲名・アーティスト名の索引：横並びタブ＝文字の種類、縦並びタブ＝文字の順に 5〜9 区切り
     var songScript by rememberSaveable { mutableStateOf("") }   // "" = 先頭の文字の種類
     var artistScript by rememberSaveable { mutableStateOf("") }
+    // 並び順（名前なら索引つき。それ以外は全部の曲を 1 つの一覧で）
+    var songSort by remember { mutableStateOf(Browse.sortOf(themeCtx, "songs")) }
+    var albumSort by remember { mutableStateOf(Browse.sortOf(themeCtx, "albums")) }
+    val sortedSongs = remember(lib.tracks, songSort) { if (songSort == SortBy.NAME) emptyList() else Browse.songs(lib.tracks, songSort) }
+    val sortedAlbums = remember(lib.albums, albumSort) { if (albumSort == SortBy.NAME) emptyList() else Browse.albums(lib.albums, albumSort) }
+    val songChip = @Composable {
+        SortChip(listOf(SortBy.NAME, SortBy.ADDED, SortBy.YEAR, SortBy.LENGTH), songSort,
+            more = listOf("By genre" to { nav.go(Route.GroupListR("genre")) }, "By folder" to { nav.go(Route.GroupListR("folder")) })) {
+            songSort = it; Browse.setSort(themeCtx, "songs", it); scope.launch { songsState.scrollToItem(0) } }
+    }
+    val albumChip = @Composable {
+        SortChip(listOf(SortBy.NAME, SortBy.ADDED, SortBy.YEAR, SortBy.ARTIST), albumSort) { albumSort = it; Browse.setSort(themeCtx, "albums", it); scope.launch { albumsState.scrollToItem(0) } }
+    }
     val songIdx = remember(lib.tracks, songScript, I18n.lang) { IndexedNames.build(lib.tracks, { it.displayTitle }, songScript) }
     val artistIdx = remember(lib.artists, artistScript, I18n.lang) { IndexedNames.build(lib.artists, { it.name }, artistScript) }
     var albumScript by rememberSaveable { mutableStateOf("") }
@@ -173,8 +193,16 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
             return@Column
         }
         when (tab) {
-            0 -> Column {
-                ScriptTabs(songIdx.scripts, songIdx.script) { songScript = it; scope.launch { songsState.scrollToItem(0) } }
+            0 -> if (songSort != SortBy.NAME) Column {
+                ScriptTabs(emptyList(), "", lead = songChip) {}
+                LazyColumn(state = songsState, contentPadding = PaddingValues(bottom = 16.dp)) {
+                    item { PlayShuffleRow(countLabel(sortedSongs.size, "song"), sortedSongs, nav) }
+                    itemsIndexed(sortedSongs, key = { _, t -> t.uri.toString() }) { i, t ->
+                        TrackRow(t, { nav.play(sortedSongs, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri)
+                    }
+                }
+            } else Column {
+                ScriptTabs(songIdx.scripts, songIdx.script, lead = songChip) { songScript = it; scope.launch { songsState.scrollToItem(0) } }
                 IndexedList(songIdx, songsState, header = 1) {
                     item { PlayShuffleRow(countLabel(songs.size, "song"), songs, nav) }
                     itemsIndexed(songs, key = { _, t -> t.uri.toString() }) { i, t ->
@@ -182,15 +210,15 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                     }
                 }
             }
-            1 -> Column {
-                ScriptTabs(albumIdx.scripts, albumIdx.script) { albumScript = it; scope.launch { albumsState.scrollToItem(0) } }
+            1 -> if (albumSort != SortBy.NAME) Column {
+                ScriptTabs(emptyList(), "", lead = albumChip) {}
+                LazyColumn(state = albumsState, contentPadding = PaddingValues(bottom = 16.dp)) {
+                    items(sortedAlbums, key = { "${it.id}/${it.title}" }) { a -> AlbumRow(a) { nav.go(Route.AlbumR(a.id, a.title)) } }
+                }
+            } else Column {
+                ScriptTabs(albumIdx.scripts, albumIdx.script, lead = albumChip) { albumScript = it; scope.launch { albumsState.scrollToItem(0) } }
                 IndexedList(albumIdx, albumsState, header = 0) {
-                    items(albumIdx.items, key = { "${it.id}/${it.title}" }) { a ->
-                        ListRow(
-                            lead = { AlbumArt(a.id, Modifier.size(48.dp), 6.dp, track = a.tracks.firstOrNull()?.uri) }, title = a.title,
-                            sub = listOfNotNull(a.artist.ifBlank { null }, a.year.takeIf { it > 0 }?.toString(), countLabel(a.tracks.size, "song")).joinToString(" · "),
-                        ) { nav.go(Route.AlbumR(a.id, a.title)) }
-                    }
+                    items(albumIdx.items, key = { "${it.id}/${it.title}" }) { a -> AlbumRow(a) { nav.go(Route.AlbumR(a.id, a.title)) } }
                 }
             }
             2 -> Column {
@@ -206,20 +234,20 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
             }
             3 -> LazyColumn(state = playlistsState, contentPadding = PaddingValues(bottom = 16.dp)) {
                 item {
-                    ListRow(lead = { IconBox(Icons.Add, accent = true) }, title = "New playlist", sub = "You can also use a song’s ⋮ → Add to playlist") { newPlaylist = true }
+                    ListRow(lead = { IconBox(Icons.Add, accent = true) }, title = tr("New playlist"), sub = tr("You can also use a song’s ⋮ → Add to playlist")) { newPlaylist = true }
                 }
                 // 自動のプレイリスト（編集・CD 書き込みはできない）
                 item { Text("Automatic", Modifier.padding(start = 20.dp, top = 12.dp, bottom = 2.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
                 // 好きなテーマで作る（作ったテーマは下に並び、次からすぐ開ける）
                 item {
-                    ListRow(lead = { IconBox(Icons.Search, accent = true) }, title = "Make one from a theme…", sub = "e.g. rain, drive, love, 80s Western, jazz, an artist") { themeDialog = true }
+                    ListRow(lead = { IconBox(Icons.Search, accent = true) }, title = tr("Make one from a theme…"), sub = tr("e.g. rain, drive, love, 80s Western, jazz, an artist")) { themeDialog = true }
                 }
                 items(themes, key = { "theme:$it" }) { th ->
                     ListRow(lead = { IconBox(Icons.Playlist, accent = true) }, title = th, sub = tr("Theme playlist")) { nav.go(Route.SmartR("theme:$th")) }
                 }
                 items(SmartLists.kinds, key = { "smart:$it" }) { k ->
-                    ListRow(lead = { IconBox(when (k) { "recommend" -> Icons.Note; "discover" -> Icons.Globe; "ranking" -> Icons.Queue; "anime" -> Icons.Person; "drama" -> Icons.Disc; else -> Icons.Play }, accent = true) },
-                        title = tr(SmartLists.title(k)), sub = tr(when (k) { "recommend" -> "Picked per listening style: voice, energy, key, tempo, popularity, time of day"; "discover" -> "Not in your library: 30-second previews from artists you play and similar artists"; "ranking" -> "By how often you play"; "anime" -> "Opening/ending and theme songs of anime"; "drama" -> "Theme songs of TV dramas"; "cm" -> "Songs used in TV commercials"; else -> "Theme songs of films" })) {
+                    ListRow(lead = { IconBox(when (k) { "recommend" -> Icons.Note; "liked" -> Icons.Heart; "played" -> Icons.Undo; "discover" -> Icons.Globe; "ranking" -> Icons.Queue; "anime" -> Icons.Person; "drama" -> Icons.Disc; else -> Icons.Play }, accent = true) },
+                        title = tr(SmartLists.title(k)), sub = tr(when (k) { "recommend" -> "Picked per listening style: voice, energy, key, tempo, popularity, time of day"; "discover" -> "Not in your library: 30-second previews from artists you play and similar artists"; "ranking" -> "By how often you play"; "liked" -> "Songs you marked with a heart"; "played" -> "The last 100 songs you listened to"; "anime" -> "Opening/ending and theme songs of anime"; "drama" -> "Theme songs of TV dramas"; "cm" -> "Songs used in TV commercials"; else -> "Theme songs of films" })) {
                         nav.go(Route.SmartR(k))
                     }
                 }
@@ -260,13 +288,19 @@ private fun Empty(msg: String, nav: LibNav) {
 }
 
 @Composable
+private fun AlbumRow(a: Album, onClick: () -> Unit) = ListRow(
+    lead = { AlbumArt(a.id, Modifier.size(48.dp), 6.dp, track = a.tracks.firstOrNull()?.uri) }, title = a.title,
+    sub = listOfNotNull(shown(a.artist).ifBlank { null }, a.year.takeIf { it > 0 }?.toString(), countLabel(a.tracks.size, "song")).joinToString(" · "), onClick = onClick,
+)
+
+@Composable
 fun ListRow(lead: @Composable () -> Unit, title: String, sub: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         lead()
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            NameText(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            NameText(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -311,8 +345,7 @@ fun DetailTop(nav: LibNav, menu: List<Pair<String, () -> Unit>> = emptyList()) {
 @Composable
 fun AlbumDetail(album: Album?, nav: LibNav) {
     Column(Modifier.fillMaxSize()) {
-        DetailTop(nav, album?.let { listOf(
-            "Add all to playlist…" to { nav.addAllToPlaylist(it.tracks) },
+        DetailTop(nav, album?.let { groupMenu(nav, it.tracks) + listOf(
             "Edit tags…" to { nav.go(Route.TagSelectR("album", "${it.id}/${it.title}", it.title)) },
             "Get cover art…" to { TagSession.tracks = it.tracks; TagSession.coverItem = null; nav.go(Route.CoverR) },
         ) } ?: emptyList())
@@ -324,8 +357,8 @@ fun AlbumDetail(album: Album?, nav: LibNav) {
                     AlbumArt(album.id, Modifier.size(132.dp), 12.dp, track = album.tracks.firstOrNull()?.uri)
                     Spacer(Modifier.width(16.dp))
                     Column {
-                        Text(album.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        Text(album.artist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { nav.go(Route.ArtistR(album.artist)) })
+                        NameText(album.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        NameText(album.artist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { nav.go(Route.ArtistR(album.artist)) })
                         Text(listOfNotNull(album.year.takeIf { it > 0 }?.toString(), countLabel(album.tracks.size, "song"), totalTime(album.tracks)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -350,7 +383,7 @@ fun AlbumDetail(album: Album?, nav: LibNav) {
 @Composable
 fun ArtistDetail(artist: Artist?, nav: LibNav) {
     Column(Modifier.fillMaxSize()) {
-        DetailTop(nav, artist?.let { listOf(
+        DetailTop(nav, artist?.let { groupMenu(nav, it.tracks) + listOf(
             "Edit tags…" to { nav.go(Route.TagSelectR("artist", it.name, it.name)) },
             "Unify artist names…" to { nav.go(Route.ArtistUnifyR) },
         ) } ?: emptyList())
@@ -382,62 +415,86 @@ fun ArtistDetail(artist: Artist?, nav: LibNav) {
 }
 
 @Composable
-fun TrackListDetail(title: String, sub: String, tracks: List<Track>, nav: LibNav, menu: List<Pair<String, () -> Unit>> = emptyList(), extraMenu: (Int) -> List<Pair<String, () -> Unit>> = { emptyList() }) {
+fun TrackListDetail(title: String, sub: String, tracks: List<Track>, nav: LibNav, menu: List<Pair<String, () -> Unit>> = emptyList(), extraMenu: (Int) -> List<Pair<String, () -> Unit>> = { emptyList() }, onMove: ((Int, Int) -> Unit)? = null) {
+    val state = rememberLazyListState()
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav, menu)
-        LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+        val head: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
             item {
                 Column(Modifier.padding(horizontal = 20.dp)) {
-                    Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    NameText(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (tracks.isEmpty()) item { Text("No songs yet. Use a song’s ⋮ → Add to playlist.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             else item { PlayShuffleRow("${countLabel(tracks.size, "song")} · ${totalTime(tracks)}", tracks, nav) }
-            itemsIndexed(tracks, key = { i, t -> "$i/${t.uri}" }) { i, t ->
-                TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri, extraMenu = extraMenu(i))
-            }
+        }
+        val row = @Composable { i: Int, t: Track -> TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri, extraMenu = extraMenu(i)) }
+        if (onMove != null && tracks.size > 1) ReorderableTracks(tracks, state, onMove, topCount = 2, top = head) { _, id, t -> row(id, t) }
+        else LazyColumn(state = state, contentPadding = PaddingValues(bottom = 16.dp)) {
+            head()
+            itemsIndexed(tracks, key = { i, t -> "$i/${t.uri}" }) { i, t -> row(i, t) }
         }
     }
 }
 
 @Composable
-fun SearchScreen(vm: LibraryViewModel, lib: LibState, nav: LibNav) {
+fun SearchScreen(lib: LibState, nav: LibNav) {
     var q by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    val tracks = remember(q, lib.tracks) { vm.search(q) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val words = remember(q) { Search.words(q) }
+    var recent by remember { mutableStateOf(Search.recent(ctx)) }
+    val tracks = remember(q, lib.tracks) { Search.tracks(lib.tracks, q) }
+    // 結果を開いたときの言葉を覚える（次に検索を開くと並ぶ）
+    val open: (Route) -> Unit = { r -> Search.remember(ctx, q); nav.go(r) }
     // アーティスト名での一致（アーティストの画面へ移動できる）
-    val artists = remember(q, lib.artists) { if (q.isBlank()) emptyList() else lib.artists.filter { it.name.contains(q.trim(), true) } }
-    val albums = remember(q, lib.albums) { if (q.isBlank()) emptyList() else lib.albums.filter { it.title.contains(q.trim(), true) || it.artist.contains(q.trim(), true) } }
+    val artists = remember(q, lib.artists) { lib.artists.filter { Search.hit(words, it.name) } }
+    val albums = remember(q, lib.albums) { lib.albums.filter { Search.hit(words, it.title, it.artist) } }
+    val lists = remember(q, lib.playlists) { lib.playlists.filter { Search.hit(words, it.name) } }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = nav.back) { Icon(Icons.Back, "Back") }
             TextField(
                 q, { q = it }, Modifier.weight(1f).focusRequester(focus), placeholder = { Text("Songs, artists, albums") }, singleLine = true,
+                trailingIcon = if (q.isNotEmpty()) ({ IconButton(onClick = { q = ""; focus.requestFocus() }) { Icon(Icons.Close, "Clear") } }) else null,
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent),
             )
             TopActions(showSearch = false)
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+            if (q.isBlank() && recent.isNotEmpty()) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Recent searches", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        androidx.compose.material3.TextButton(onClick = { Search.clearRecent(ctx); recent = emptyList() }) { Text("Clear") }
+                    }
+                }
+                items(recent, key = { "q$it" }) { r -> NameText(r, Modifier.fillMaxWidth().clickable { q = r }.padding(horizontal = 16.dp, vertical = 12.dp)) }
+            }
             if (artists.isNotEmpty()) {
                 item { Text("Artists", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
                 items(artists.take(10), key = { "r${it.name}" }) { a ->
-                    ListRow(lead = { ArtistAvatar(a.name, Modifier.size(48.dp), albums = a.albums) }, title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}") { nav.go(Route.ArtistR(a.name)) }
+                    ListRow(lead = { ArtistAvatar(a.name, Modifier.size(48.dp), albums = a.albums) }, title = a.name, sub = "${countLabel(a.albums.size, "album")} · ${countLabel(a.trackCount, "song")}") { open(Route.ArtistR(a.name)) }
                 }
             }
             if (albums.isNotEmpty()) {
                 item { Text("Albums", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
                 items(albums.take(10), key = { "a${it.id}/${it.title}" }) { a ->
-                    ListRow(lead = { AlbumArt(a.id, Modifier.size(48.dp), 6.dp) }, title = a.title, sub = a.artist) { nav.go(Route.AlbumR(a.id, a.title)) }
+                    ListRow(lead = { AlbumArt(a.id, Modifier.size(48.dp), 6.dp) }, title = a.title, sub = a.artist) { open(Route.AlbumR(a.id, a.title)) }
                 }
             }
-            if (tracks.isNotEmpty()) item { Text("Songs (${tracks.size})", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
+            if (lists.isNotEmpty()) {
+                item { Text("Playlists", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
+                items(lists, key = { "p${it.id}" }) { p -> ListRow(lead = { IconBox(Icons.Queue) }, title = p.name, sub = countLabel(p.uris.size, "song")) { open(Route.PlaylistR(p.id)) } }
+            }
+            if (tracks.isNotEmpty()) item { Text(tr("Songs") + " (${tracks.size})", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleSmall) }
             // 曲名の下にアーティスト名（とアルバム名）を必ず出す
             itemsIndexed(tracks, key = { _, t -> "t${t.uri}" }) { i, t ->
-                TrackRow(t, { nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri, secondary = "${t.displayArtist} · ${t.displayAlbum}")
+                TrackRow(t, { Search.remember(ctx, q); nav.play(tracks, i, false) }, nav.actions, highlighted = t.uri == nav.currentUri, secondary = "${shown(t.displayArtist)} · ${shown(t.displayAlbum)}")
             }
-            if (q.isNotBlank() && tracks.isEmpty() && albums.isEmpty() && artists.isEmpty()) item { Text("No results", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (q.isNotBlank() && tracks.isEmpty() && albums.isEmpty() && artists.isEmpty() && lists.isEmpty()) item { Text("No results", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }
@@ -454,7 +511,7 @@ fun DlnaBrowse(route: Route.DlnaR, vm: LibraryViewModel, nav: LibNav) {
     }
     Column(Modifier.fillMaxSize()) {
         DetailTop(nav, listOf("Reload" to { reload++ }))
-        Text(route.title, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        NameText(route.title, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         val r = page
         when {
             r == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -464,7 +521,7 @@ fun DlnaBrowse(route: Route.DlnaR, vm: LibraryViewModel, nav: LibNav) {
                 LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
                     if (p.tracks.isNotEmpty()) item { PlayShuffleRow("${countLabel(p.tracks.size, "song")} · ${totalTime(p.tracks)}", p.tracks, nav) }
                     items(p.folders, key = { "f" + it.id }) { f ->
-                        ListRow(lead = { IconBox(Icons.Folder) }, title = f.title, sub = if (f.childCount >= 0) countLabel(f.childCount, "item") else "Folder") {
+                        ListRow(lead = { IconBox(Icons.Folder) }, title = f.title, sub = if (f.childCount >= 0) countLabel(f.childCount, "item") else tr("Folder")) {
                             nav.go(Route.DlnaR(route.location, f.id, f.title))
                         }
                     }

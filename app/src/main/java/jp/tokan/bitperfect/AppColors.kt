@@ -41,9 +41,18 @@ object AppColors {
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("ui", Context.MODE_PRIVATE)
     var bg by mutableIntStateOf(0); private set
     var fg by mutableIntStateOf(0); private set
+    /** 明るい・暗いの選択（端末に合わせる／明るい／暗い）。 */
+    const val LIGHT = 1; const val DARK = 2
+    var theme by mutableIntStateOf(0); private set
     private var loaded = false
 
-    fun load(ctx: Context) { if (loaded) return; loaded = true; val p = prefs(ctx); bg = p.getInt("colorBg", 0); fg = p.getInt("colorFg", 0) }
+    /** 起動したら前回の続きを自動で流すか（初期値はオン）。 */
+    fun resumeOnLaunch(ctx: Context) = prefs(ctx).getBoolean("resumeOnLaunch", true)
+    fun setResumeOnLaunch(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("resumeOnLaunch", on).apply()
+
+    fun load(ctx: Context) { if (loaded) return; loaded = true; val p = prefs(ctx); bg = p.getInt("colorBg", 0); fg = p.getInt("colorFg", 0); theme = p.getInt("theme", 0) }
+
+    fun setTheme(ctx: Context, v: Int) { theme = v; prefs(ctx).edit().putInt("theme", v).apply() }
 
     fun set(ctx: Context, background: Int, text: Int) { bg = background; fg = text; prefs(ctx).edit().putInt("colorBg", background).putInt("colorFg", text).apply() }
 
@@ -102,6 +111,7 @@ fun ColorPicker(ctx: Context, onDone: () -> Unit) {
     val curBg = MaterialTheme.colorScheme.background.toArgb()
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Text and background colors", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Segmented(listOf("0" to tr("System default"), "1" to tr("Light"), "2" to tr("Dark")), AppColors.theme.toString()) { AppColors.setTheme(ctx, it.toInt()) }
         // 見本
         val sb = if (b != 0) Color(b) else MaterialTheme.colorScheme.background
         val sf = if (f != 0) Color(f) else MaterialTheme.colorScheme.onBackground

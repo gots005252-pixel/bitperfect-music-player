@@ -20,7 +20,6 @@ data class LibState(
     val tracks: List<Track> = emptyList(),
     val albums: List<Album> = emptyList(),
     val artists: List<Artist> = emptyList(),
-    val folders: List<Folder> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val dlnaServers: List<DlnaServer> = emptyList(),
     val dlnaSearching: Boolean = false,
@@ -53,6 +52,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         _state.update { it.copy(playlists = Library.loadPlaylists(ctx)) }
+        extra += Library.loadExtras(ctx)
         refresh()
         runCatching { ctx.contentResolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer) }
         // Wikipedia の結果が増えたら、主題歌の一覧を裏で作り直しておく（続けて増えたときは最後の 1 回だけ）
@@ -97,11 +97,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (!quiet) _state.update { it.copy(loading = true) }
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            val (tracks, albums, artists, folders) = withContext(Dispatchers.IO) {
+            val (tracks, albums, artists) = withContext(Dispatchers.IO) {
                 runCatching {
                     val t = with(Library) { Library.queryMediaStore(ctx).sortedByName { it.displayTitle } }
                     val al = Library.albumsOf(t)
-                    Quad(t, al, Library.artistsOf(al), Library.foldersOf(t))
+                    Triple(t, al, Library.artistsOf(al))
                 }
             }.getOrElse { e ->
                 // 読み込みに失敗しても落とさない（記録に残し、前の一覧のまま）
@@ -110,7 +110,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             byUri = tracks.associateBy { it.uri }
-            _state.update { it.copy(loading = false, tracks = tracks, albums = albums, artists = artists, folders = folders) }
+            _state.update { it.copy(loading = false, tracks = tracks, albums = albums, artists = artists) }
             // 以下の裏の処理（通信・計算が多い）は、CD ドライブを使っている間は終わるまで待つ
             while (RipService.driveBusy) kotlinx.coroutines.delay(5000)
             val sig = withContext(Dispatchers.Default) { SmartLists.signature(tracks) }
@@ -127,20 +127,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private data class Quad(val a: List<Track>, val b: List<Album>, val c: List<Artist>, val d: List<Folder>)
-
     fun remember(t: Track) { if (t.uri !in byUri) extra[t.uri] = t }
 
     /** プレイリストの URI を曲に解決（端末から消えた曲は除外）。 */
-    fun tracksOf(p: Playlist): List<Track> = p.uris.mapNotNull { byUri[it] ?: extra[it] }
+    fun tracksOf(p: Playlist): List<Track> = entriesOf(p).map { it.second }
 
-    fun search(q: String): List<Track> {
-        val k = q.trim().lowercase()
-        if (k.isEmpty()) return emptyList()
-        return _state.value.tracks.filter { t ->
-            listOfNotNull(t.title, t.artist, t.albumArtist, t.album, t.fileName).any { it.lowercase().contains(k) }
-        }
-    }
+    /** プレイリストの曲と、保存データの中での番号（端末から消えた曲が間にあるとずれるため）。 */
+    fun entriesOf(p: Playlist): List<Pair<Int, Track>> = p.uris.mapIndexedNotNull { i, u -> (byUri[u] ?: extra[u])?.let { i to it } }
 
     // ---------- DLNA（ネットワーク上のメディアサーバー）----------
 
@@ -175,9 +168,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         return id
     }
 
-    fun addToPlaylist(id: Long, tracks: List<Track>) {
-        tracks.forEach(::remember)
-        edit { ls -> ls.map { if (it.id == id) it.copy(uris = it.uris + tracks.map(Track::uri)) else it } }
+    /** すでに入っている曲は足さない。足した曲数を返す。 */
+    fun addToPlaylist(id: Long, tracks: List<Track>): Int {
+        val have = _state.value.playlists.firstOrNull { it.id == id }?.uris?.toSet() ?: return 0
+        val new = tracks.filter { it.uri !in have }.distinctBy { it.uri }
+        new.forEach(::remember)
+        if (new.isNotEmpty()) edit { ls -> ls.map { if (it.id == id) it.copy(uris = it.uris + new.map(Track::uri)) else it } }
+        return new.size
     }
 
     fun removeFromPlaylist(id: Long, index: Int) =
@@ -185,7 +182,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun moveInPlaylist(id: Long, from: Int, to: Int) = edit { ls ->
         ls.map {
-            if (it.id != id || to !in it.uris.indices) it
+            if (it.id != id || to !in it.uris.indices || from !in it.uris.indices) it
             else it.copy(uris = it.uris.toMutableList().apply { add(to, removeAt(from)) })
         }
     }
@@ -204,6 +201,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private fun edit(f: (List<Playlist>) -> List<Playlist>) {
         _state.update { it.copy(playlists = f(it.playlists)) }
         val snapshot = _state.value.playlists
-        viewModelScope.launch(saveDispatcher) { Library.savePlaylists(ctx, snapshot) }
+        val used = snapshot.flatMapTo(HashSet()) { it.uris }
+        val extras = extra.filterKeys { it in used }.values.toList()
+        viewModelScope.launch(saveDispatcher) { Library.savePlaylists(ctx, snapshot, extras) }
     }
 }

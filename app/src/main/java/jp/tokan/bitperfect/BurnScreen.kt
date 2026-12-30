@@ -155,7 +155,7 @@ fun BurnScreen(lib: LibState, lvm: LibraryViewModel, nav: LibNav, initialPlaylis
                     val t = tracks[i]
                     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("%2d".format(i + 1), Modifier.width(28.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(t.displayTitle, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        NameText(t.displayTitle, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(fmt(t.durationMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) {
                             if (s.busy && s.current == i + 1) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)

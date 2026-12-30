@@ -349,7 +349,7 @@ private fun ArtTile(show: PodcastShow, nav: LibNav, modifier: Modifier, rank: In
                 color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium,
             )
         }
-        Text(show.title, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        NameText(show.title, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -375,7 +375,7 @@ private fun ShowRow(show: PodcastShow, nav: LibNav, compact: Boolean = false) {
         AlbumArt(0, Modifier.size(if (compact) 44.dp else 56.dp), 8.dp, artUrl = show.artUrl)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(show.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            NameText(show.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOf(show.author, show.genre.takeIf { !compact } ?: "", if (Podcasts.isSubscribed(show)) tr("Subscribed") else "")
                     .filter { it.isNotEmpty() }.joinToString(" · "),
@@ -408,7 +408,7 @@ fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
         when {
             r == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             r.isFailure -> Column(Modifier.padding(20.dp)) {
-                Text(route.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                NameText(route.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 3)
                 Spacer(Modifier.height(8.dp))
                 Text("Couldn't load this show: ${r.exceptionOrNull()?.message}", color = MaterialTheme.colorScheme.error)
                 if (Podcasts.isSubscribed(route.feedUrl)) TextButton(onClick = { Podcasts.unsubscribe(route.feedUrl); nav.back() }) { Text("Unsubscribe") }
@@ -422,7 +422,7 @@ fun PodcastDetail(route: Route.PodcastR, nav: LibNav) {
                             AlbumArt(0, Modifier.size(112.dp), 12.dp, artUrl = f.show.artUrl)
                             Spacer(Modifier.width(16.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(f.show.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                NameText(f.show.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                 if (f.show.author.isNotEmpty()) Text(f.show.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (subscribed) OutlinedButton(onClick = { Podcasts.unsubscribe(f.show.feedUrl) }) { Text("Subscribed") }
                                 else Button(onClick = { Podcasts.subscribe(f.show.copy(appleId = route.appleId.ifEmpty { f.show.appleId })) }) { Text("Subscribe") }

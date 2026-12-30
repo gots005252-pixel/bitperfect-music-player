@@ -146,12 +146,12 @@ object TagRewrite {
         }
     }
 
-    /** p から end までのフレーム（ID, フラグ 2 バイト＋本体）。途中で形が崩れていれば null。 */
-    private fun readFrames(tag: ByteArray, from: Int, end: Int, size: (ByteArray, Int) -> Int): List<Pair<String, ByteArray>>? {
+    /** p から end までのフレーム（ID, フラグ 2 バイト＋本体）。途中で形が崩れていれば null。strict なら、余白とみなした所から後ろが全部 0 であることも確かめる。 */
+    private fun readFrames(tag: ByteArray, from: Int, end: Int, strict: Boolean, size: (ByteArray, Int) -> Int): List<Pair<String, ByteArray>>? {
         val out = ArrayList<Pair<String, ByteArray>>()
         var p = from
         while (p + 10 <= end) {
-            if (tag[p].toInt() == 0) break // 余白
+            if (tag[p].toInt() == 0) { if (strict && (p until minOf(end, tag.size)).any { tag[it].toInt() != 0 }) return null; break } // 余白
             val id = String(tag, p, 4, Charsets.ISO_8859_1)
             val len = size(tag, p + 4)
             if (id.any { it !in 'A'..'Z' && it !in '0'..'9' && it != ' ' && it != '\u0000' } || len < 0 || p + 10 + len > end) return null
@@ -179,7 +179,9 @@ object TagRewrite {
             if (flags and 0x40 != 0) p += if (major == 3) 4 + be32(tag, 10) else syncsafe(tag, 10)
             // v2.4 でも、フレームの大きさを v2.3 と同じ数え方で書くソフトがある。正しい数え方で読めなければ、そちらで読む。
             // どちらでも最後まで読めなければ書き換えない（読めなかったジャケットや歌詞を黙って消さないように。版195）
-            frames += (if (major == 4) readFrames(tag, p, end, ::syncsafe) else null) ?: readFrames(tag, p, end, ::be32)
+            val found = (if (major == 3) readFrames(tag, p, end, false, ::be32) else
+                readFrames(tag, p, end, true) { b, i -> if ((i until i + 4).any { b[it] < 0 }) -1 else syncsafe(b, i) } ?: readFrames(tag, p, end, true, ::be32) ?: readFrames(tag, p, end, false, ::syncsafe))
+            frames += found
                 ?: throw IOException("The tag is damaged, so it was left as it is")
         }
         fun text(id: String): String? = frames.firstOrNull { it.first == id }?.second?.let { decodeText(it.copyOfRange(2, it.size)) }

@@ -50,7 +50,7 @@ object CarBrowser {
         val all = library(ctx); val v = id.substringAfter(':')
         return when (id.substringBefore(':')) {
             // 前に作った一覧をすぐ出す（作り直しはアプリの画面で。運転中に待たせない）。無ければ作る
-            "auto", "theme" -> (if (id.startsWith("auto:")) v else id).let { k -> (SmartLists.saved(ctx, k, all)?.first ?: SmartLists.ensure(ctx, k, all)).tracks }
+            "auto", "theme" -> (if (id.startsWith("auto:")) v else id).let { k -> (SmartLists.saved(ctx, k, all)?.first?.takeIf { k !in SmartLists.live } ?: SmartLists.ensure(ctx, k, all)).tracks }
             "p" -> (Library.loadExtras(ctx) + all.associateBy { it.uri }).let { by -> Library.loadPlaylists(ctx).firstOrNull { it.id.toString() == v }?.uris.orEmpty().mapNotNull { by[it] } }
             "ar" -> Library.artistsOf(Library.albumsOf(all)).firstOrNull { it.name == v }?.tracks.orEmpty()
             "al" -> Library.albumsOf(all).firstOrNull { it.id.toString() == v }?.tracks.orEmpty()

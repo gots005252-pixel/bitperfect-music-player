@@ -34,6 +34,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         private const val CHANNEL = "playback"
         private const val NOTIF_ID = 1
         private const val QUEUE_BLOCK = 50
+        private const val ART_WAIT_MS = 1000L
         private const val ACTION_TOGGLE = "toggle"
         private const val ACTION_NEXT = "next"
         private const val ACTION_PREV = "prev"
@@ -119,7 +120,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
 
     /** 通知の作り直しが必要な項目だけ（再生位置の毎秒更新では作り直さない）。 */
     private data class Key(val track: Track?, val state: PlayState, val art: Bitmap?, val durationMs: Long, val seekMark: Long,
-                           val queue: List<Track> = emptyList(), val index: Int = -1)
+                           val queue: List<Track> = emptyList(), val index: Int = -1, val artDone: Boolean = true)
 
     /**
      * 車・Bluetooth 機器へ渡すキュー。Android は「再生中の曲の番号（activeQueueItemId）」が無いと、曲が変わったことを
@@ -137,7 +138,58 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         })
     }
     private var sentFrom = -1
-    private var loggedTrack: Track? = null
+
+    /**
+     * 曲の情報は1曲につき1回で渡す（版192）。Android は情報が少しでも変わるたびに（画像が付いた・長さが数ミリ秒変わった）
+     * 「曲が変わった」と車へ知らせ、車はそのたびに曲名・アーティスト・アルバムを読み直す。読んでいる途中で次の知らせが届くと、
+     * 一部が空のままになる車がある。ジャケットを読み終えるまで（最大 1 秒）待ってから、まとめて渡す。
+     */
+    private var sentTrack: Track? = null
+    private var sentIndex = -1
+    private var sentArt: Bitmap? = null
+    private var sentDuration = 0L
+    private var newSince = 0L
+    private var newKey: Pair<Track, Int>? = null
+    private var holdJob: kotlinx.coroutines.Job? = null
+    private var songSends = 0
+
+    private fun sendSong(k: Key, t: Track, playing: Boolean) {
+        holdJob?.cancel()
+        val isNew = t != sentTrack || k.index != sentIndex
+        if (isNew && !k.artDone) {
+            val now = SystemClock.elapsedRealtime()
+            if (newKey != t to k.index) { newKey = t to k.index; newSince = now }
+            val left = newSince + ART_WAIT_MS - now
+            if (left > 0) { holdJob = scope.launch { kotlinx.coroutines.delay(left); update(k) }; return }
+        }
+        newKey = null
+        sendQueue(k) // キュー → 曲の情報 → 再生中の番号 の順（最後の番号がそろったところで車へ伝わる）
+        // 長さは、読み込み後のわずかな補正では送り直さない
+        val dur = if (!isNew && sentDuration > 0 && kotlin.math.abs(k.durationMs - sentDuration) < 2000) sentDuration else k.durationMs
+        val art = if (!isNew && (!k.artDone || (k.art !== sentArt && k.art != null && sentArt?.sameAs(k.art) == true))) sentArt else k.art // 同じ曲の開き直し（切断から戻ったときなど）では画像を消して送り直さない
+        if (isNew || art !== sentArt || dur != sentDuration) {
+            songSends = if (isNew) 1 else songSends + 1
+            sentTrack = t; sentIndex = k.index; sentArt = art; sentDuration = dur
+            session.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, t.displayTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, t.displayArtist)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, t.displayAlbum)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, dur)
+                    .apply { art?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
+                    .build()
+            )
+            DiagLog.add("control", if (songSends == 1) "song info for car / Bluetooth: “${t.displayTitle}” / “${t.displayArtist}” / “${t.displayAlbum}” (queue item ${k.index}, cover=${art != null})"
+                else "song info sent again (#$songSends, cover=${art != null}, ${dur} ms)")
+        }
+        session.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(ACTIONS)
+                .setActiveQueueItemId(k.index.toLong())
+                .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, engine.state.value.positionMs, if (playing) 1f else 0f, SystemClock.elapsedRealtime())
+                .build()
+        )
+    }
 
     // ------------------------------------------------ Android Auto（車の画面）に出す一覧
 
@@ -230,9 +282,9 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
             }
         }
         scope.launch {
-            combine(engine.state, engine.artwork) { s, art ->
+            combine(engine.state, engine.artwork, engine.artDone) { s, art, done ->
                 // シーク時だけ通知の位置を更新するため、位置の「飛び」を検出する目印を作る
-                Key(s.current, s.playState, art, s.durationMs, s.seekMark, s.queue, s.index)
+                Key(s.current, s.playState, art, s.durationMs, s.seekMark, s.queue, s.index, done == s.current)
             }.distinctUntilChanged().collect { update(it) }
         }
     }
@@ -255,7 +307,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
             }
             return START_NOT_STICKY
         }
-        engine.state.value.let { s -> update(Key(s.current, s.playState, engine.artwork.value, s.durationMs, 0, s.queue, s.index)) }
+        engine.state.value.let { s -> update(Key(s.current, s.playState, engine.artwork.value, s.durationMs, 0, s.queue, s.index, engine.artDone.value == s.current)) }
         action?.let { DiagLog.add("control", "notification: $it") }
         when (action) {
             ACTION_TOGGLE -> engine.togglePlay()
@@ -269,6 +321,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
     private fun update(k: Key) {
         val t = k.track
         if (t == null || k.state == PlayState.IDLE) {
+            holdJob?.cancel()
             if (waitJob?.isActive == true) return // 車の接続待ち
             // 曲送りの瞬間も一時的に「停止」を通るので、2 秒続いたときだけ常駐をやめる
             if (stopJob?.isActive != true) stopJob = scope.launch {
@@ -304,24 +357,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
 
     private fun updateNotification(k: Key, t: Track, playing: Boolean) {
         if (!session.isActive) session.isActive = true
-        sendQueue(k) // キュー → 曲の情報 → 再生中の番号 の順（最後の番号がそろったところで車へ伝わる）
-        session.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, t.displayTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, t.displayArtist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, t.displayAlbum)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, k.durationMs)
-                .apply { k.art?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
-                .build()
-        )
-        session.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(ACTIONS)
-                .setActiveQueueItemId(k.index.toLong())
-                .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, engine.state.value.positionMs, if (playing) 1f else 0f, SystemClock.elapsedRealtime())
-                .build()
-        )
-        if (t != loggedTrack) { loggedTrack = t; DiagLog.add("control", "song info for car / Bluetooth: “${t.displayTitle}” / “${t.displayArtist}” / “${t.displayAlbum}” (queue item ${k.index})") }
+        sendSong(k, t, playing)
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_tuneingam)
             .setContentTitle(t.displayTitle)

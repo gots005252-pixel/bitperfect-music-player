@@ -113,6 +113,14 @@ class PlayerEngine private constructor(private val app: Application) {
     val state: StateFlow<UiState> = _state
     private val _artwork = MutableStateFlow<Bitmap?>(null)
     val artwork: StateFlow<Bitmap?> = _artwork
+    /** ジャケットを読み終えた曲（画像が無かった曲も）。車へ曲の情報を1回で渡すため、読み終わりを知らせる（版192）。 */
+    val artDone = MutableStateFlow<Track?>(null)
+    private suspend fun loadArt(track: Track) {
+        val b = withContext(Dispatchers.IO) { runCatching { Library.artwork(ctx, track) }.getOrNull() }
+        if (_state.value.current != track) return // 読んでいる間に次の曲へ移った
+        _artwork.value = b
+        artDone.value = track
+    }
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     private var pcm: PcmFormat? = null           // 今の曲のデコーダー出力形式
@@ -766,6 +774,7 @@ class PlayerEngine private constructor(private val app: Application) {
         pcm = null
         enhancer = null
         loudText = null
+        artDone.value = null
         _artwork.value = null
         _state.update {
             it.copy(index = i, playState = PlayState.LOADING, positionMs = startMs, durationMs = maxOf(0, track.durationMs),
@@ -775,7 +784,7 @@ class PlayerEngine private constructor(private val app: Application) {
         if (!track.live && !track.podcast) scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, track) } } // 一巡するまで同じ曲をかけないための記録
         renderer?.let { r -> loadJob = scope.launch { castStart(r, track, startMs) }; return }
         loadJob = scope.launch {
-            launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
+            launch { loadArt(track) }
             // ヘッダー解析とデコーダー起動は UI スレッド外で。開いたデコーダー（ネットの曲なら接続も）は閉じずに再生に使い回す
             val t0 = SystemClock.elapsedRealtime()
             val probe = withContext(Dispatchers.IO) {
@@ -1190,7 +1199,7 @@ class PlayerEngine private constructor(private val app: Application) {
     private suspend fun castStart(r: DlnaRenderer, track: Track, startMs: Long, attempt: Int = 0) {
         // 「次へ」を続けて押したとき、途中の曲をアンプへ次々に送らない（アンプが読み込み直しを繰り返して途切れる）。最後に選んだ曲だけ送る
         if (attempt == 0) delay(300)
-        if (attempt == 0) scope.launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
+        if (attempt == 0) scope.launch { loadArt(track) }
         LocalServer.log = { m -> scope.launch { addMessage(m) } }
         val mime = withContext(castIo) {
             runCatching {
@@ -1427,13 +1436,14 @@ class PlayerEngine private constructor(private val app: Application) {
         val track = _state.value.queue[i]
         addMessage("${r.name}: moved on to the next song without a gap")
         castPcm = false; castToneOn = false; castBaseMs = 0; castSetAt = SystemClock.elapsedRealtime(); castRecovered = null
+        artDone.value = null
         _artwork.value = null
-        scope.launch { _artwork.value = withContext(Dispatchers.IO) { Library.artwork(ctx, track) } }
         if (!track.live && !track.podcast) scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, track) } }
         _state.update {
             it.copy(index = i, playState = PlayState.PLAYING, positionMs = 0, durationMs = maxOf(0, track.durationMs), seekMark = SystemClock.elapsedRealtime(),
                 banner = null, sourceShort = track.ext.ifEmpty { it.sourceShort })
         }
+        scope.launch { loadArt(track) }
         castWatch(r, track, 0, alreadyPlaying = true)
     }
 

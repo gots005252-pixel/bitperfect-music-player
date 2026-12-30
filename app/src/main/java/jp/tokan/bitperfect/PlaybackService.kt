@@ -35,14 +35,21 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         private const val NOTIF_ID = 1
         private const val QUEUE_BLOCK = 50
         private const val ART_WAIT_MS = 1000L
-        private const val ACTION_TOGGLE = "toggle"
-        private const val ACTION_NEXT = "next"
-        private const val ACTION_PREV = "prev"
+        const val ACTION_TOGGLE = "toggle"
+        const val ACTION_NEXT = "next"
+        const val ACTION_PREV = "prev"
         private const val ACTION_STOP = "stop"
 
         private const val ACTION_RESUME_ON = "resumeOn"
         // Android Auto から見えるようサービスを公開しているので、他のアプリからの操作の命令は受け付けない（この鍵の付いたものだけ）
-        private val KEY = java.util.UUID.randomUUID().toString()
+        // ウィジェットのボタンはアプリの終了後も残るので、鍵は端末内に保存して使い続ける（版194）
+        @Volatile private var savedKey: String? = null
+        private fun key(ctx: Context): String = savedKey ?: ctx.applicationContext.getSharedPreferences("service_key", Context.MODE_PRIVATE).let { p ->
+            (p.getString("k", null) ?: java.util.UUID.randomUUID().toString().also { p.edit().putString("k", it).apply() }).also { savedKey = it } }
+
+        /** ウィジェットのボタン。アプリが動いていないときも押せるよう、常駐の開始として送る。 */
+        fun widgetAction(ctx: Context, what: String): PendingIntent = PendingIntent.getForegroundService(ctx, ("w$what").hashCode(),
+            Intent(ctx, PlaybackService::class.java).setAction(what).putExtra("key", key(ctx)), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
         private const val ACTIONS = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
             PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_STOP or
@@ -50,7 +57,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
 
         /** 選んだ Bluetooth 機器がつながった：音の出力先になるのを待って、前回の続きを流す（版191）。 */
         fun resumeOn(ctx: Context, names: Array<String>) {
-            try { ctx.startForegroundService(Intent(ctx, PlaybackService::class.java).setAction(ACTION_RESUME_ON).putExtra("key", KEY).putExtra("names", names)) }
+            try { ctx.startForegroundService(Intent(ctx, PlaybackService::class.java).setAction(ACTION_RESUME_ON).putExtra("key", key(ctx)).putExtra("names", names)) }
             catch (e: Exception) { DiagLog.add("device", "couldn’t start for auto-resume: $e") }
         }
 
@@ -186,7 +193,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
             PlaybackState.Builder()
                 .setActions(ACTIONS)
                 .setActiveQueueItemId(k.index.toLong())
-                .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, engine.state.value.positionMs, if (playing) 1f else 0f, SystemClock.elapsedRealtime())
+                .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, engine.state.value.positionMs, if (!playing) 0f else if (t.podcast && engine.state.value.castName == null) engine.state.value.podSpeed else 1f, SystemClock.elapsedRealtime())
                 .build()
         )
     }
@@ -294,7 +301,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         // 版 166〜：startForegroundService のたびに startForeground が要る（常駐中でも）。
         // 以前は常駐中なら呼ばず、その後に止めると「startForeground を呼ばなかった」で落ちていた（USB DAC が抜けて戻った直後など）
         foreground = false
-        val action = intent?.action?.takeIf { intent.getStringExtra("key") == KEY }
+        val action = intent?.action?.takeIf { intent.getStringExtra("key") == key(this) }
         if (action == ACTION_RESUME_ON && engine.state.value.playState == PlayState.IDLE) {
             // 音の出力先になるまで（最大 20 秒）待つ。待つ間も常駐の通知が要る
             startFg(Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat_tuneingam).setContentTitle(tr("Connecting…")).build())
@@ -304,6 +311,26 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
                 val ok = engine.resumeOn(intent.getStringArrayExtra("names")?.toList().orEmpty())
                 waitJob = null
                 if (!ok && engine.state.value.playState == PlayState.IDLE) shutdown()
+            }
+            return START_NOT_STICKY
+        }
+        if (engine.state.value.playState == PlayState.IDLE && (action == ACTION_TOGGLE || action == ACTION_NEXT || action == ACTION_PREV)) {
+            // 止まっているとき（アプリの終了後も）にウィジェットから押された：前回の続きを流す。鳴り始めるまで常駐の通知を出しておく
+            DiagLog.add("control", "widget: $action")
+            startFg(Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat_tuneingam).setContentTitle(getString(R.string.app_name)).build())
+            foreground = true
+            stopJob?.cancel(); waitJob?.cancel()
+            waitJob = scope.launch {
+                if (!engine.resumeLast()) { if (action == ACTION_NEXT) engine.next() else engine.togglePlay() }
+                for (i in 0 until 40) {
+                    kotlinx.coroutines.delay(250)
+                    if (engine.state.value.let { it.playState == PlayState.PLAYING || it.playState == PlayState.PAUSED || it.askSpeaker }) break
+                }
+                waitJob = null
+                if (engine.state.value.playState == PlayState.IDLE) {
+                    shutdown()
+                    if (engine.state.value.askSpeaker) PlayerWidget.push(this@PlaybackService, null, null, false, tr("Tap to choose where to play"))
+                }
             }
             return START_NOT_STICKY
         }
@@ -351,6 +378,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
             foreground = false
             session.setPlaybackState(PlaybackState.Builder().setActions(ACTIONS).setState(PlaybackState.STATE_STOPPED, 0, 0f).build())
             session.isActive = false
+            PlayerWidget.push(this, engine.state.value.current, engine.artwork.value, false)
             stopSelf()
         }
     }
@@ -383,6 +411,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
         } else {
             getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
         }
+        PlayerWidget.push(this, t, k.art, playing)
         // ネットワーク（DLNA）の曲を画面オフで流し続けるため Wi-Fi を起こしておく
         // AV アンプへ送っている間も（アンプがスマホから曲を取りに来るため）
         if (playing && (t.isRemote || PlayerEngine.get(application).state.value.castName != null)) acquireWifi() else releaseWifi()
@@ -413,7 +442,7 @@ class PlaybackService : androidx.media.MediaBrowserServiceCompat() {
     )
 
     private fun action(a: String) = PendingIntent.getService(
-        this, a.hashCode(), Intent(this, PlaybackService::class.java).setAction(a).putExtra("key", KEY), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        this, a.hashCode(), Intent(this, PlaybackService::class.java).setAction(a).putExtra("key", key(this)), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
     @Suppress("DEPRECATION")

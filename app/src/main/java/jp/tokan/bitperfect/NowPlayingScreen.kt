@@ -60,7 +60,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -242,6 +246,17 @@ private fun TasteAndSleep(s: UiState, t: Track?, vm: PlayerEngine) {
             }
         }
         Spacer(Modifier.weight(1f))
+        // ポッドキャストの再生速度（アンプへ送っている間はアンプが再生するので使えない）
+        if (t?.podcast == true && s.castName == null) Box {
+            var open by remember { mutableStateOf(false) }
+            fun label(v: Float) = "%.2f".format(java.util.Locale.US, v).trimEnd('0').trimEnd('.') + "×"
+            TextButton(onClick = { open = true }, Modifier.semantics { contentDescription = tr("Playback speed") + " " + label(s.podSpeed) }) { androidx.compose.material3.Text(label(s.podSpeed)) }
+            DropdownMenu(open, onDismissRequest = { open = false }) {
+                Text("Playback speed", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                for (v in listOf(0.8f, 1f, 1.2f, 1.5f, 1.75f, 2f)) DropdownMenuItem(
+                    text = { androidx.compose.material3.Text(label(v), fontWeight = if (v == s.podSpeed) FontWeight.Bold else null) }, onClick = { open = false; vm.setPodSpeed(v) })
+            }
+        }
         Box {
             var open by remember { mutableStateOf(false) }
             // 残り時間（分）。タイマーが動いている間だけ 10 秒ごとに見直す
@@ -716,14 +731,57 @@ private fun QueueSheet(s: UiState, vm: PlayerEngine) {
             if (s.queue.isNotEmpty()) TextButton(onClick = vm::clearQueue) { Text("Clear all") }
         }
         if (s.queue.isEmpty()) Text("The queue is empty. Pick something from Music or Podcasts.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // 右端のつまみを上下に動かして並べ替える。動かしている間は画面の中だけで並べ替え、離したときに確定する
+        val rows = remember(s.queue) { androidx.compose.runtime.mutableStateListOf<Pair<Int, Track>>().apply { addAll(s.queue.mapIndexed { i, t -> i to t }) } }
+        var dragId by remember(s.queue) { mutableStateOf(-1) }
+        var dragY by remember(s.queue) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        fun onDrag(dy: Float) {
+            dragY += dy
+            val cur = rows.indexOfFirst { it.first == dragId }; val info = listState.layoutInfo
+            val me = info.visibleItemsInfo.firstOrNull { it.index == cur } ?: return
+            val top = me.offset + dragY; val mid = top + me.size / 2
+            val to = info.visibleItemsInfo.firstOrNull { it.index != cur && mid >= it.offset && mid < it.offset + it.size }
+            if (to != null) {
+                // 一番上の行が入れ替わると一覧がその行を追いかけて動くので、今の位置に留める
+                if (cur == listState.firstVisibleItemIndex || to.index == listState.firstVisibleItemIndex)
+                    listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+                rows.add(to.index, rows.removeAt(cur))
+                dragY += me.offset - to.offset
+            }
+            // 上下の端まで動かしたら一覧を送る
+            val by = if (top < info.viewportStartOffset) -24f else if (top + me.size > info.viewportEndOffset) 24f else 0f
+            if (by != 0f) scope.launch { dragY += listState.scrollBy(by) }
+        }
         LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 32.dp)) {
-            itemsIndexed(s.queue, key = { i, t -> "$i/${t.uri}" }) { i, t ->
-                TrackRow(
-                    t, { vm.playAt(i) },
-                    TrackActions({ vm.playNext(listOf(it)) }, { vm.enqueue(listOf(it)) }, {}),
-                    highlighted = i == s.index,
-                    extraMenu = listOf("Remove from queue" to { vm.removeFromQueue(i) }),
-                )
+            itemsIndexed(rows, key = { _, r -> "${r.first}/${r.second.uri}" }) { i, (id, t) ->
+                val dragging = dragId == id
+                Row(
+                    Modifier.zIndex(if (dragging) 1f else 0f).graphicsLayer { translationY = if (dragging) dragY else 0f }
+                        .background(if (dragging) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        TrackRow(
+                            t, { vm.playAt(i) },
+                            TrackActions({ vm.playNext(listOf(it)) }, { vm.enqueue(listOf(it)) }, {}),
+                            highlighted = id == s.index, selectable = false,
+                            extraMenu = listOfNotNull(
+                                ("Move up" to { vm.moveInQueue(i, i - 1) }).takeIf { i > 0 },
+                                ("Move down" to { vm.moveInQueue(i, i + 1) }).takeIf { i < rows.lastIndex },
+                                "Remove from queue" to { vm.removeFromQueue(i) },
+                            ),
+                        )
+                    }
+                    Icon(Icons.Drag, "Drag to reorder", Modifier.size(48.dp).pointerInput(id, s.queue) {
+                        detectDragGestures(
+                            onDragStart = { dragId = id; dragY = 0f },
+                            onDrag = { ch, d -> ch.consume(); onDrag(d.y) },
+                            onDragEnd = { val to = rows.indexOfFirst { it.first == id }; dragId = -1; dragY = 0f; vm.moveInQueue(id, to) },
+                            onDragCancel = { val to = rows.indexOfFirst { it.first == id }; dragId = -1; dragY = 0f; vm.moveInQueue(id, to) },
+                        )
+                    }.padding(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

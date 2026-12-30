@@ -1,4 +1,4 @@
-# Tuneingam 引き継ぎメモ（版193、2026-12-30）
+# Tuneingam 引き継ぎメモ（版194・表示 1.2、2026-12-30）
 
 詳しい設計は Claude Docs の引継書（版177時点）を参照。ここは版178〜181 の差分と次の一手だけ。
 
@@ -90,3 +90,10 @@
   - 直した不具合：通話中に音声フォーカスを断られても鳴らしていた（requestFocus が false なら一時停止のまま。裏からの再開は断られても従来どおり鳴らす＝audio mode で区別）／ランダム中にキューから消した曲が解除で戻る／最後の曲で「次へ」を押すとスキップと記録／同じ曲が2回あるキューで、アンプの先送り後に前へ戻る／「スピーカーで再生しますか」が、機器がつながっても残る（閉じて、30 秒以内ならその機器で再生）／リピートの設定が保存されない。
   - 無駄：再生位置の保存（5 秒ごと）で最大 600 曲のキューを毎回書いていた → 位置は prefs "history_now"、キューは変わったときだけ／Wi-Fi が無いときの起動時のアンプ探索をやめた／画面に出していない処理状態の文字を 250 ms ごとに作っていた／同じ経路の説明を曲ごとに記録していた。
   - 整理：使われていない画面部品（SoundSheet・DetailsSheet など）・歌詞の試験機能（autoAlign）・アイコン・import・訳文・DEEPL_KEY の埋め込みを削除。start 行にデコーダー名を追加。README を現状に合わせた。
+- 版194（機能追加 5 つ。どれも実機未確認）：
+  - 曲間の無音をなくす：終わりの 15 秒前に次の曲を開き（PlayerEngine.prepareNext）、PcmPlayer.setNext で渡す。feed は今の曲を書き終えたら同じ AudioTrack に続けて書く。聞こえ始めた所（crossed）で adoptIfCrossed が表示・記録だけ移す。出力形式（レート・ch・ビット）が同じ端末内の曲だけ。1曲リピート・一巡の折り返し・タイマーの終わり・形式違い・ネットの曲は従来どおり。ログ「next song without a gap」。LAME の情報が無い MP3 は、ファイル自体の詰め物の分だけ短い無音が残る。
+  - キューの並べ替え：QueueSheet のつまみ、または ⋮ の「上へ・下へ移動」（moveInQueue）。アンプへ先送り済みなら取り消して知らせ直す（castWatch）。
+  - ポッドキャストの速度：UiState.podSpeed（prefs "podSpeed"、AudioTrack の PlaybackParams）。等倍以外では DAC 直結にしない。アンプへ送っている間は使えない。
+  - ウィジェット：PlayerWidget.kt。ボタンは PlaybackService.widgetAction（getForegroundService）。鍵は prefs "service_key" に保存。停止中・終了後に押すと前回の続きから。
+  - 複数選択：Components.kt の Selection（長押しで開始）と SelectionBar。
+  - 直した不具合：曲の最後の一瞬で一時停止すると、次の曲へ進んでしまうことがあった。

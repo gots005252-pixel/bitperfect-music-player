@@ -50,6 +50,7 @@ data class UiState(
     val wholeTrack: Boolean = true,      // 曲全体の解析が終わったら、その値で一定に（それまでは連続可変）
     val crossfeed: Boolean = false,      // ヘッドホン用クロスフィード
     val loudComp: Boolean = false,       // ラウドネス補償（アプリ内音量を下げたとき低域・高域を持ち上げる）
+    val podSpeed: Float = 1f,            // ポッドキャストの再生速度
     val tone: ToneSettings = ToneSettings(), // 音色（カセット・レコード・真空管）と声の明瞭化
     // 表示
     val route: String = "",              // 例「DAC 直結 24bit / 96kHz」「OS ミキサー経由」
@@ -158,9 +159,10 @@ class PlayerEngine private constructor(private val app: Application) {
         override fun onRouted(device: AudioDeviceInfo?) {
             DiagLog.add("audio", "routed to " + (device?.let(UsbAudioMonitor::short) ?: "unknown"))
         }
-        override fun onFinished(inexactSamples: Long) = advanceAfterEnd()
+        override fun onFinished(inexactSamples: Long) { adoptIfCrossed(); advanceAfterEnd() }
         override fun onDiag(message: String) = DiagLog.add("audio", message)
         override fun onError(message: String) {
+            adoptIfCrossed()
             addMessage("Error: $message", banner = true)
             // 曲の途中で読めなくなった（ファイルの傷・デコーダーやネットの停止）→ 止めずに次の曲へ。
             // 出力機器が無くなったときは止める（次々に飛ばさないように）
@@ -229,6 +231,7 @@ class PlayerEngine private constructor(private val app: Application) {
             it.copy(
                 // 初回は耳を守るため少し下げて始める（目標 −14 LUFS に合わせて −12 dB）
                 volumeDb = prefs.getFloat("volumeDb", -12f),
+                podSpeed = prefs.getFloat("podSpeed", 1f),
                 repeat = Repeat.entries.getOrElse(prefs.getInt("repeat", 0)) { Repeat.OFF },
                 bandOpt = prefs.getBoolean("enhance", false),
                 normalize = prefs.getBoolean("normalize", true),
@@ -529,6 +532,16 @@ class PlayerEngine private constructor(private val app: Application) {
         preAnalyzeNext()
     }
 
+    /** キューの from 番目を to 番目へ動かす（今の曲はそのまま流し続ける）。 */
+    fun moveInQueue(from: Int, to: Int) {
+        val s = _state.value
+        if (from == to || from !in s.queue.indices || to !in s.queue.indices) return
+        val i = s.index
+        val ni = if (from == i) to else if (from < i && to >= i) i - 1 else if (from > i && to <= i) i + 1 else i
+        _state.update { it.copy(queue = it.queue.toMutableList().apply { add(to, removeAt(from)) }, index = ni) }
+        preAnalyzeNext()
+    }
+
     fun clearQueue() {
         stop()
         _artwork.value = null
@@ -590,14 +603,14 @@ class PlayerEngine private constructor(private val app: Application) {
     fun setCrossfeed(on: Boolean) {
         _state.update { it.copy(crossfeed = on) }
         prefs.edit().putBoolean("crossfeed", on).apply()
-        enhancer?.crossfeed = on
+        enhancer?.crossfeed = on; nextUp?.fx?.crossfeed = on
     }
 
     /** ラウドネス補償の ON/OFF（再生中もそのまま切り替わる）。初期値はオフ（音量を下げても音色を変えない）。 */
     fun setLoudComp(on: Boolean) {
         _state.update { it.copy(loudComp = on) }
         prefs.edit().putBoolean("loudComp", on).apply()
-        enhancer?.loudComp = on
+        enhancer?.loudComp = on; nextUp?.fx?.loudComp = on
     }
 
     /** 音色（音源・アンプ・ステレオ／モノラル・カラオケ。再生画面のボタン。再生中もそのまま切り替わる。保存して次回も使う）。 */
@@ -608,11 +621,20 @@ class PlayerEngine private constructor(private val app: Application) {
         _state.update { it.copy(tone = v) }
         prefs.edit().putString("toneSource", v.source).putString("toneAmp", v.amp).putString("toneSpeaker", v.speaker).putBoolean("toneKaraoke", v.karaoke).putBoolean("toneKaraokeGuide", v.karaokeGuide)
             .remove("toneMono").remove("toneCharacter").remove("toneVocal").remove("toneNoise").remove("toneBass").remove("toneTreble").apply()
-        enhancer?.tone = v
+        enhancer?.tone = v; nextUp?.fx?.tone = v
         // アンプへ送っている間：音色を付ける／外すときは送り方（元のファイル ⇔ 音色をかけた WAV）が変わるので、今の位置から送り直す。
         // 音色どうしの切り替えは、送っている WAV にそのまま効く（アンプが先読みした数秒分のあとから）
         val s = _state.value
         if (renderer != null && old.isFlat != v.isFlat && s.playState == PlayState.PLAYING && s.current?.live != true) playIndex(s.index, s.positionMs)
+    }
+
+    /** ポッドキャストの再生速度（音楽・ラジオには使わない）。 */
+    fun setPodSpeed(v: Float) {
+        _state.update { it.copy(podSpeed = v, seekMark = SystemClock.elapsedRealtime()) }
+        prefs.edit().putFloat("podSpeed", v).apply()
+        val s = _state.value
+        if (s.current?.podcast != true || renderer != null || !isActive()) return
+        if (s.routeOk == true) reopen() else player.setSpeed(v)
     }
 
     /** 帯域最適化の ON/OFF。再生中なら今の位置から切り替える。 */
@@ -814,26 +836,8 @@ class PlayerEngine private constructor(private val app: Application) {
             decoderName = p.decoder
             _state.update { it.copy(durationMs = dur) }
 
-            val st = _state.value
-            var needWhole = false
-            run {
-                // 処理系は常に通す（音量に連動するラウドネス補償・クロスフィードを再生中に切り替えられるように）。
-                // 何も有効でなく音量 0 dB なら、値はほぼそのまま（64bit 浮動小数点で計算し 24bit 以上で出力）。
-                val fx = Enhancer(p.output.sampleRate, p.output.channels, bandLimit = st.bandOpt, autoGain = st.normalize)
-                fx.crossfeed = st.crossfeed
-                fx.loudComp = st.loudComp
-                fx.tone = st.tone
-                fx.toneVary(toneKey(track.uri))
-                // ポッドキャストは曲全体の解析をしない（もう一度まるごと通信することになるため）。連続可変で整える
-                val whole = st.normalize && st.wholeTrack && !track.podcast && !track.live
-                val cached = if (whole) Loudness.cached(ctx, track.uri, dur) else null
-                // 待ち時間を作らないよう、下見は 1 か所 4 秒だけ（ローカルの曲のみ）。
-                // 音量の解析結果が手元にあり帯域最適化も使わないなら、下見は不要なので省く（再生開始を早める）
-                if ((st.bandOpt || (st.normalize && cached == null)) && !track.isRemote) withContext(Dispatchers.Default) { quickPrime(fx, track, p.output, dur) }
-                fx.finishPrime()
-                if (whole) { if (cached != null) applyWhole(fx, cached, smooth = false) else needWhole = true }
-                enhancer = fx
-            }
+            val (fx, needWhole) = makeFx(track, p.output, dur)
+            enhancer = fx
             val tPrime = SystemClock.elapsedRealtime() - t0 - tProbe
             startOutput(startMs, resumePaused = paused)
             // 実際に鳴らし始めたときだけ記録（出力機器がなく確認待ちのときは書かない）
@@ -841,6 +845,89 @@ class PlayerEngine private constructor(private val app: Application) {
                 DiagLog.add("play", "start-up: decoder ${tProbe} ms, pre-analysis ${tPrime} ms" + if (usb?.let(UsbAudioMonitor::isBluetooth) == true) " (Bluetooth adds its own link and codec delay)" else "")
             if (needWhole) measureInBackground(track, p.output, dur)
         }
+    }
+
+    /** 曲ごとの処理系を用意する。second = 曲全体の音量の解析がまだ（再生しながら測る）。 */
+    private suspend fun makeFx(track: Track, fmt: PcmFormat, dur: Long): Pair<Enhancer, Boolean> {
+        // 処理系は常に通す（音量に連動するラウドネス補償・クロスフィードを再生中に切り替えられるように）。
+        // 何も有効でなく音量 0 dB なら、値はほぼそのまま（64bit 浮動小数点で計算し 24bit 以上で出力）。
+        val st = _state.value
+        val fx = Enhancer(fmt.sampleRate, fmt.channels, bandLimit = st.bandOpt, autoGain = st.normalize)
+        fx.crossfeed = st.crossfeed
+        fx.loudComp = st.loudComp
+        fx.tone = st.tone
+        fx.toneVary(toneKey(track.uri))
+        // ポッドキャストは曲全体の解析をしない（もう一度まるごと通信することになるため）。連続可変で整える
+        val whole = st.normalize && st.wholeTrack && !track.podcast && !track.live
+        val cached = if (whole) Loudness.cached(ctx, track.uri, dur) else null
+        // 待ち時間を作らないよう、下見は 1 か所 4 秒だけ（ローカルの曲のみ）。
+        // 音量の解析結果が手元にあり帯域最適化も使わないなら、下見は不要なので省く（再生開始を早める）
+        if ((st.bandOpt || (st.normalize && cached == null)) && !track.isRemote) withContext(Dispatchers.Default) { quickPrime(fx, track, fmt, dur) }
+        fx.finishPrime()
+        if (cached != null) applyWhole(fx, cached, smooth = false)
+        return fx to (whole && cached == null)
+    }
+
+    // ---------- 曲間の無音をなくす（次の曲を先に開いて、同じ出力へ続けて流す。版194）----------
+
+    private class NextUp(val track: Track, val dur: Long, val fx: Enhancer, val needWhole: Boolean, val decoder: String)
+    private var nextUp: NextUp? = null
+    private var nextTried: Uri? = null      // 用意した（または用意できなかった）次の曲
+    private var nextJob: Job? = null
+    private fun dropNext() { nextJob?.cancel(); nextJob = null; nextUp = null; nextTried = null; player.setNext(null) }
+
+    /** 続けて流せる次の曲。リピート（1曲・一巡の折り返し）・スリープタイマー・ラジオなどは従来どおりの切り替え。 */
+    private fun gaplessNext(s: UiState, leftMs: Long): Track? {
+        val c = s.current ?: return null
+        if (renderer != null || s.repeat == Repeat.ONE || c.live || c.podcast || c.isRemote || sleepDue(leftMs + 1_000)) return null
+        return s.queue.getOrNull(s.index + 1)?.takeIf { !it.live && !it.podcast && !it.isRemote }
+    }
+
+    /** 0.25 秒ごとに呼ぶ：終わりの 15 秒前から次の曲を用意する。キューや設定が変わって次の曲が違ってきたら用意し直す。 */
+    private fun prepareNext(s: UiState) {
+        val left = s.durationMs - s.positionMs
+        if (s.durationMs <= 0 || left > 15_000) { if (nextTried != null) dropNext(); return }
+        val want = gaplessNext(s, left)
+        if (want?.uri == nextTried) return
+        dropNext()
+        val t = want ?: return
+        val fmt = pcm ?: return
+        nextTried = t.uri
+        nextJob = scope.launch {
+            var opened: PcmSource? = null // 開いている途中で取り消されても閉じられるように、外で持つ
+            var given = false
+            try {
+                withContext(Dispatchers.IO) { opened = runCatching { PcmSources.open(ctx, t.uri) }.getOrNull() }
+                val src = opened ?: return@launch
+                if (src.output != fmt) { DiagLog.add("play", "next song has another format (${src.output.describe()}) — changing the usual way"); return@launch }
+                val dur = if (src.source.durationMs > 0) src.source.durationMs else t.durationMs
+                val (fx, need) = makeFx(t, fmt, dur)
+                ensureActive()
+                nextUp = NextUp(t, dur, fx, need, src.decoderName)
+                player.setNext(PcmPlayer.Next(src, fx)); given = true
+            } finally { if (!given) runCatching { opened?.close() } }
+        }
+    }
+
+    /** 次の曲が聞こえ始めた：音はそのまま、表示と記録を次の曲へ移す。移したら（または開き直したら）true。 */
+    private fun adoptIfCrossed(): Boolean {
+        val now = player.crossed() ?: return false
+        val s = _state.value; val n = nextUp
+        nextUp = null; nextTried = null; nextJob = null
+        // 切り替わる直前にキュー・リピート・タイマーが変わっていたら（流れ始めた曲と違えば）、そちらに従って開き直す
+        if (n == null || n.fx !== now.enhancer || s.repeat == Repeat.ONE || sleepDue() || s.queue.getOrNull(s.index + 1)?.uri != n.track.uri) { advanceAfterEnd(); return true }
+        measureJob?.cancel()
+        enhancer = n.fx; decoderName = n.decoder
+        positionBaseMs = 0; leaveBase = 0
+        artDone.value = null
+        _artwork.value = null
+        _state.update { it.copy(index = s.index + 1, positionMs = player.positionMs(), durationMs = n.dur, seekMark = SystemClock.elapsedRealtime(), banner = null) }
+        DiagLog.add("play", "next song without a gap (${n.decoder})")
+        scope.launch { loadArt(n.track) }
+        scope.launch(Dispatchers.IO) { runCatching { ShuffleOrder.mark(ctx, n.track) } }
+        pcm?.let { if (n.needWhole) measureInBackground(n.track, it, n.dur) }
+        preAnalyzeNext()
+        return true
     }
 
     /** 曲全体を裏で解析し、終わったら補正量を「一定」へ滑らかに移す（それまでは連続可変）。 */
@@ -933,7 +1020,8 @@ class PlayerEngine private constructor(private val app: Application) {
         val fx = enhancer
 
         // DAC 直結（BIT_PERFECT）は Android 14 から
-        val bitPerfect = if (Build.VERSION.SDK_INT >= 34 && wanted != null) try {
+        val fast = track.podcast && _state.value.podSpeed != 1f // 速さを変えるのは OS のミキサーなので、直結にはしない
+        val bitPerfect = if (Build.VERSION.SDK_INT >= 34 && wanted != null && !fast) try {
             audioManager.getSupportedMixerAttributes(device).filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
         } catch (_: Exception) { emptyList() } else emptyList()
         // 加工なし（音量 0 dB・処理すべてオフ）：デコーダー出力と同じ形式を最優先。無ければ値が変わらない広い形式。
@@ -982,6 +1070,7 @@ class PlayerEngine private constructor(private val app: Application) {
             )
         }
 
+        dropNext()
         positionBaseMs = startMs
         fx?.resetState()
         val attrs = if (bt && !direct) btAttributes else mediaAttributes
@@ -995,6 +1084,7 @@ class PlayerEngine private constructor(private val app: Application) {
             audioManager.abandonAudioFocusRequest(focusRequest)
             return
         }
+        if (fast) player.setSpeed(_state.value.podSpeed)
         if (hold) player.pause()
         PlaybackService.start(app) // 通知・ロック画面の操作とバックグラウンド再生
         preAnalyzeNext()
@@ -1014,7 +1104,8 @@ class PlayerEngine private constructor(private val app: Application) {
             // 止まりの見張り：再生中なのに位置が 10 秒進まなければ、音が止まったとみなして立て直す
             var lastPos = -1L; var still = 0
             while (true) {
-                val exact = (fx?.isIdentity(player.gain) ?: (player.gain == 1f)) && PcmCodec.lossless(fmt, outFmt)
+                adoptIfCrossed()
+                val exact = (enhancer?.isIdentity(player.gain) ?: (player.gain == 1f)) && PcmCodec.lossless(fmt, outFmt)
                 _state.update { it.copy(positionMs = positionBaseMs + player.positionMs(), outputLatencyMs = player.outputLatencyMs(), bitExact = exact) }
                 // 出力の遅れは曲の始めに 1 回だけ記録（約 5 秒後）
                 if (latLogged == 20 && _state.value.playState == PlayState.PLAYING) DiagLog.add("lyrics", "output latency ${_state.value.outputLatencyMs} ms")
@@ -1022,7 +1113,8 @@ class PlayerEngine private constructor(private val app: Application) {
                 val st = _state.value
                 if (st.playState == PlayState.PLAYING) {
                     if (st.positionMs == lastPos) still++ else { still = 0; lastPos = st.positionMs }
-                    if (still >= 40) { still = 0; onStall(track, st.positionMs, st.durationMs); return@launch }
+                    if (still >= 40) { still = 0; onStall(st.current ?: track, st.positionMs, st.durationMs); return@launch }
+                    prepareNext(st)
                 } else { still = 0; lastPos = st.positionMs }
                 // ポッドキャストは 5 秒ごとに再生位置を記録（途中でやめても続きから聴ける）
                 if (track.podcast && ++tick % 20 == 0 && _state.value.playState == PlayState.PLAYING) {
@@ -1066,7 +1158,7 @@ class PlayerEngine private constructor(private val app: Application) {
             }
         }
         finishedUri = null
-        dropHeld()
+        dropHeld(); dropNext()
         renderer?.let { r -> if (isActive() || _state.value.playState == PlayState.LOADING) scope.launch(castIo) { runCatching { Renderers.stop(r) } } }
         onSpeaker = false
         btOut = false
@@ -1315,6 +1407,13 @@ class PlayerEngine private constructor(private val app: Application) {
                 val old = !alreadyPlaying && (castPcm || startMs == 0L) && since < 10_000 && _state.value.seekMark == mark && pd0.first > since + 3_000
                 val pd = if (old) pd0.copy(first = 0L) else pd0
                 if (ts != lastTs) { addMessage("${r.name}: $ts"); lastTs = ts }
+                // 先に知らせたあとでキューが変わった：取り消して知らせ直す（版194）
+                castNext?.let { n ->
+                    if (pd.third != n.url && !pd.third.endsWith(n.url.substringAfterLast('/')) && _state.value.let { it.queue.getOrNull(it.index + 1)?.uri != n.uri || it.repeat == Repeat.ONE }) {
+                        castNext = null; nextTried = false
+                        withContext(castIo) { runCatching { Renderers.setNextUri(r, "", null, null) } }
+                    }
+                }
                 // アンプが先に知らせた次の曲へ自分で進んだ：送り直さず、表示だけ次の曲にする
                 castNext?.let { n ->
                     if (pd.third.isNotEmpty() && (pd.third == n.url || pd.third.endsWith(n.url.substringAfterLast('/')))) {

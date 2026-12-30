@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,7 +83,31 @@ class TrackActions(
     val saveLyrics: ((Track, String) -> Unit)? = null, // 歌詞をタグに書き込む（許可の確認つき）
 )
 
-/** 曲の1行。leading は曲番号やジャケット。extraMenu で画面固有の項目（プレイリストから削除など）を足せる。 */
+/** 曲の複数選択（長押しで始める。画面を移っても選んだまま。版194）。 */
+object Selection {
+    val tracks = androidx.compose.runtime.mutableStateListOf<Track>()
+    fun has(t: Track) = tracks.any { it.uri == t.uri }
+    fun toggle(t: Track) { if (!tracks.removeAll { it.uri == t.uri }) tracks.add(t) }
+}
+
+/** 選んでいる間だけ下に出す帯：曲数と、まとめて行う操作。 */
+@Composable
+fun SelectionBar(playNext: (List<Track>) -> Unit, enqueue: (List<Track>) -> Unit, addToPlaylist: (List<Track>) -> Unit) {
+    if (Selection.tracks.isEmpty()) return
+    fun run(f: (List<Track>) -> Unit) { val l = Selection.tracks.toList(); Selection.tracks.clear(); f(l) }
+    androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { Selection.tracks.clear() }) { Icon(Icons.Close, "Clear selection") }
+            FitText(I18n.f("{0} selected", Selection.tracks.size), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, translate = false)
+            IconButton(onClick = { run(playNext) }) { Icon(Icons.Next, "Play next") }
+            IconButton(onClick = { run(enqueue) }) { Icon(Icons.Queue, "Add to queue") }
+            IconButton(onClick = { run(addToPlaylist) }) { Icon(Icons.Playlist, "Add to playlist…") }
+        }
+    }
+}
+
+/** 曲の1行（長押しで複数選択。selectable = false なら選べない）。leading は曲番号やジャケット。extraMenu で画面固有の項目（プレイリストから削除など）を足せる。 */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
     t: Track,
@@ -90,15 +117,22 @@ fun TrackRow(
     leading: @Composable (() -> Unit)? = { AlbumArt(t.albumId, Modifier.size(48.dp), 6.dp, artUrl = t.artUrl, track = if (t.isRemote) null else t.uri) },
     secondary: String = t.subtitle,
     extraMenu: List<Pair<String, () -> Unit>> = emptyList(),
+    selectable: Boolean = true,
 ) {
+    val canPick = selectable && !t.live && !t.podcast
+    val picking = canPick && Selection.tracks.isNotEmpty()
+    val picked = picking && Selection.has(t)
     var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick)
-            .background(if (highlighted) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent)
+        Modifier.fillMaxWidth()
+            .combinedClickable(onClick = { if (picking) Selection.toggle(t) else onClick() }, onLongClickLabel = tr("Select"), onLongClick = if (canPick) ({ Selection.toggle(t) }) else null)
+            .semantics { if (picking) selected = picked }
+            .background(if (picked) MaterialTheme.colorScheme.primaryContainer else if (highlighted) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent)
             .padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        leading?.invoke()
+        if (picked) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { androidx.compose.material3.Text("✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge) }
+        else leading?.invoke()
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(

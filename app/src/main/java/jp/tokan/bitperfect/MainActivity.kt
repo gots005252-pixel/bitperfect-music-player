@@ -128,6 +128,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
     // トップで「戻る」：音楽以外なら音楽へ、音楽ならアプリを閉じず裏へ回す（再生は続く）
     BackHandler {
         when {
+            Selection.tracks.isNotEmpty() && route != Route.NowPlaying -> Selection.tracks.clear()
             stack.size > 1 -> pop()
             section != Section.MUSIC -> section = Section.MUSIC
             else -> activity?.moveTaskToBack(true)
@@ -212,6 +213,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
         Scaffold(
             bottomBar = {
                 Column {
+                    if (route != Route.NowPlaying) SelectionBar(pvm::playNext, pvm::enqueue) { addTarget = it }
                     if (route != Route.NowPlaying) MiniPlayer(s, art, pvm) { go(Route.NowPlaying) }
                     NavigationBar {
                         Section.entries.forEach { sec ->

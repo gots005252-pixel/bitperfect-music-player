@@ -34,6 +34,42 @@ class PcmPlayer(private val listener: Listener) {
     /** アプリ内音量（線形）。1 = 0 dB = 無加工。 */
     @Volatile var gain: Float = 1f
 
+    /**
+     * 曲間の無音をなくす（版194）：次の曲を先に開いて渡しておくと、今の曲を書き終えたところで、同じ AudioTrack に続けて書く。
+     * 出力の形式が同じ曲だけ（違えば従来どおり、鳴り終わってから開き直す）。値は変えない。
+     */
+    class Next(val source: PcmSource, val enhancer: Enhancer)
+    private val next = java.util.concurrent.atomic.AtomicReference<Next?>(null)
+    /** 次の曲を渡す（null＝取り消し）。前に渡した分がまだ使われていなければ閉じる。 */
+    fun setNext(n: Next?) { next.getAndSet(n)?.let { runCatching { it.source.close() } } }
+
+    @Volatile private var baseFrames = 0L          // いま聞こえている曲の先頭（AudioTrack の通し番号）
+    @Volatile private var crossAt = -1L            // 次の曲を書き始めた所。ここまで鳴ったら表示を次の曲へ
+    @Volatile private var crossTo: Next? = null
+    /** 次の曲が聞こえ始めたら、その曲を一度だけ返す（位置はその曲の頭からになる）。 */
+    fun crossed(): Next? {
+        val c = crossAt
+        if (c < 0 || head() < c) return null
+        baseFrames = c
+        return crossTo.also { crossTo = null; crossAt = -1 }
+    }
+
+    private var wraps = 0L; private var lastRaw = 0L
+    /** 再生したフレームの通し番号（playbackHeadPosition は 32bit で一周するので、続きを数える）。 */
+    private fun head(t: AudioTrack? = track): Long = synchronized(next) {
+        val raw = (t ?: return 0).playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        if (raw < lastRaw - 0x80000000L) wraps += 0x100000000L
+        lastRaw = raw
+        wraps + raw
+    }
+
+    /** 再生の速さ（ポッドキャスト用。声の高さは変えない）。 */
+    fun setSpeed(v: Float) {
+        val t = track ?: return
+        runCatching { t.playbackParams = android.media.PlaybackParams().allowDefaults().setPitch(1f).setSpeed(v) }
+            .onFailure { listener.onDiag("playback speed $v was refused: ${it.message}") }
+    }
+
     /** AudioTrack を作れなかった場合は false（理由は listener.onError へ）。 */
     fun start(
         openSource: () -> PcmSource,
@@ -71,6 +107,8 @@ class PcmPlayer(private val listener: Listener) {
         // 曲を素早く送ると、止めた前の AudioTrack の「行き先なし」の知らせが後から届く（ログの routed to unknown）。今の出力のものだけ伝える（版182）
         t.addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener { r -> if (track === r) listener.onRouted(r.routedDevice) }, main)
         listener.onDiag("AudioTrack ${describeAudioFormat(format)} · min buffer ${minBuf / frame} frames · buffer ${bufBytes / frame} frames (${bufBytes.toLong() / frame * 1000 / format.sampleRate} ms, got ${t.bufferSizeInFrames}) · preferred device id=${device.id} ${device.productName}")
+        synchronized(next) { wraps = 0; lastRaw = 0 }
+        baseFrames = 0; crossAt = -1
         track = t
         running = true
         paused = false
@@ -79,8 +117,9 @@ class PcmPlayer(private val listener: Listener) {
         return true
     }
 
-    private fun feed(openSource: () -> PcmSource, expected: PcmFormat, t: AudioTrack, frames: Int, fx: Enhancer?, outFormat: PcmFormat) {
+    private fun feed(openSource: () -> PcmSource, expected: PcmFormat, t: AudioTrack, frames: Int, enhancer: Enhancer?, outFormat: PcmFormat) {
         var src: PcmSource? = null
+        var fx = enhancer
         // 音を途切れさせないよう、裏の処理（Wikipedia の確認など）より優先して動かす
         runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
         try {
@@ -105,8 +144,17 @@ class PcmPlayer(private val listener: Listener) {
             synchronized(lock) { if (!paused) t.play() }
             while (running) {
                 val t0 = android.os.SystemClock.elapsedRealtime()
-                var n = src.read(buf)
-                if (n < 0) break
+                var n = src!!.read(buf)
+                if (n < 0) {
+                    // 今の曲を書き終えた：次の曲が用意できていれば、途切れさせずに続ける（前の切り替わりがまだ聞こえていない間は待たない）
+                    val nx = if (fx != null && crossAt < 0) next.getAndSet(null) else null
+                    if (nx == null) break
+                    if (nx.source.output != expected) { nx.source.close(); break }
+                    runCatching { src?.close() }
+                    src = nx.source; fx = nx.enhancer
+                    crossTo = nx; crossAt = written
+                    continue
+                }
                 val target = gain
                 var out = obuf
                 if (fx != null && fbuf != null) {
@@ -159,13 +207,14 @@ class PcmPlayer(private val listener: Listener) {
                 // 再生位置が 1.5 秒進まなければ（出力機器が止まった等）待つのをやめる
                 var last = -1L; var stuckSince = android.os.SystemClock.elapsedRealtime()
                 while (running) {
-                    val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    val head = head(t)
                     if (head >= written) break
                     val now = android.os.SystemClock.elapsedRealtime()
-                    if (head != last) { last = head; stuckSince = now } else if (now - stuckSince > 1_500) break
+                    if (head != last || paused) { // 一時停止中は進まなくて当然（次の曲へ進まない）
+                        last = head; stuckSince = now } else if (now - stuckSince > 1_500) break
                     Thread.sleep(20)
                 }
-                val inexact = src.inexactSamples
+                val inexact = src!!.inexactSamples
                 main.post { listener.onFinished(inexact) }
             }
         } catch (_: InterruptedException) {
@@ -192,7 +241,7 @@ class PcmPlayer(private val listener: Listener) {
     /** 再生位置（ミリ秒）。AudioTrack が実際に再生したフレーム数から計算。 */
     fun positionMs(): Long {
         val t = track ?: return 0
-        return (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) * 1000 / t.sampleRate
+        return (head(t) - baseFrames).coerceAtLeast(0) * 1000 / t.sampleRate
     }
 
     private val stamp = android.media.AudioTimestamp()
@@ -209,7 +258,7 @@ class PcmPlayer(private val listener: Listener) {
             if (!t.getTimestamp(stamp)) return latSmooth.coerceAtLeast(0.0).toLong()
             val sr = t.sampleRate.toDouble()
             val presented = stamp.framePosition + (System.nanoTime() - stamp.nanoTime) * sr / 1e9
-            val head = (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL).toDouble()
+            val head = head(t).toDouble()
             val lat = ((head - presented) * 1000 / sr).coerceIn(0.0, 800.0)
             latSmooth = if (latSmooth < 0) lat else latSmooth * 0.9 + lat * 0.1
             latSmooth.toLong()
@@ -227,6 +276,7 @@ class PcmPlayer(private val listener: Listener) {
         if (t != null) try { t.pause(); t.flush() } catch (_: Exception) {}
         thread?.let { it.interrupt(); try { it.join(1000) } catch (_: InterruptedException) {} }
         thread = null
+        setNext(null)
         t?.release()
     }
 }

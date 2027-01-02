@@ -2,9 +2,7 @@
 set -x
 mkdir -p shots
 adb push /tmp/song.mp3 /sdcard/Music/song.mp3
-adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Music/song.mp3
-adb shell content call --method scan_volume --uri content://media --arg external_primary || true
-sleep 8
+for n in $(seq 15); do adb shell content call --method scan_volume --uri content://media --arg external_primary; sleep 4; adb shell content query --uri content://media/external/audio/media --projection title | grep -q 坂道 && break; done
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk
 adb install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb logcat -c
@@ -19,8 +17,8 @@ shot() { adb exec-out screencap -p > shots/$1.png; }
 tap() { for n in 1 2 3 4; do adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; adb pull /sdcard/u.xml u.xml >/dev/null 2>&1
   P=$(python3 -c "
 import re,sys
-for m in re.finditer(r'(?:text|content-desc)=\"([^\"]*)\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"',open('u.xml').read()):
-    if sys.argv[1] in m[1]: print((int(m[2])+int(m[4]))//2,(int(m[3])+int(m[5]))//2); break" "$1"); test -n "$P" && { adb shell input tap $P; sleep 3; return; }; sleep 3; done; echo "L|見つからない $1"; }
+for m in re.finditer(r'<node [^>]*?text=\"([^\"]*)\"[^>]*?content-desc=\"([^\"]*)\"[^>]*?bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"',open('u.xml').read()):
+    if sys.argv[1] in m[1]+m[2]: print((int(m[3])+int(m[5]))//2,(int(m[4])+int(m[6]))//2); break" "$1"); test -n "$P" && { adb shell input tap $P; sleep 3; return; }; sleep 3; done; echo "L|見つからない $1"; }
 shot 0start
 tap キャンセル; tap ラジオ; shot 1radio
 tap ニュース＆ミュージック; shot 2program

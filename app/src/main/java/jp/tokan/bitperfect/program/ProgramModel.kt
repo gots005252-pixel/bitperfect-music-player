@@ -106,7 +106,7 @@ class ProgramModel private constructor(private val ctx: Application) {
         val part = list.subList(x.from, minOf(x.from + x.size, list.size))
         val names = part.filter { !it.song }.joinToString("／") { it.title }.ifEmpty { "曲紹介" }
         val talk = Track(uri = Uri.fromFile(x.file), fileName = x.file.name, title = names, artist = NAME, album = NAME, durationMs = x.ms, podcast = true)
-        listOfNotNull(x.from to talk, part.lastOrNull()?.takeIf { it.song }?.let { s -> library[PlayHistory.track(JSONObject(s.track)).uri]?.let { x.from + x.size to it } })
+        listOfNotNull(x.from to talk, part.lastOrNull()?.takeIf { it.song }?.let { s -> library[PlayHistory.track(JSONObject(s.track)).uri]?.let { x.from + x.size - 1 to it } })
     }
 
     /** from 番目の項目から流す。 */

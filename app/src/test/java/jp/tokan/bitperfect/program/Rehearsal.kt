@@ -49,8 +49,8 @@ class Rehearsal {
             Slot("ワダツミの木", "元ちとせ", "ハイヌミカゼ", 2002), Slot("Shape of You", "Ed Sheeran", "÷", 2017), Slot("サウダージ", "ポルノグラフィティ", "foo?", 2001, "このアプリではまだ聴いていない"))
         if (key.isNotEmpty()) all = st.talks(st.banter(all, facts, h, g), facts, emptyList(), listOf(listOf(h, g)))
         val groups = Show.groups(all, 1)
-        val slots = songs.take(groups.size + 1).mapIndexed { i, x -> x.copy(before = if (i == 0) "番組の初めの挨拶" else groups[i - 1].last().let { it.title + if (Studio.grave(it)) "（深刻な話題）" else "" }) }
-        st.links(slots, facts, h, g).forEachIndexed { i, t -> log("♪ 直前：${slots[i].before}\n$t") }
+        val slots = songs.take(groups.size + 1).mapIndexed { i, x -> x.copy(calm = i > 0 && Studio.grave(groups[i - 1].last())) }
+        st.links(slots, facts, h, g).forEachIndexed { i, t -> log("♪\n$t") }
         if (key.isEmpty()) return // 小型のGemmaは遅いので、曲紹介だけを試す
         log("==== 台本\n${st.opening}")
         all.forEach { log("■${it.title}\n${it.script}\n${it.comment}") }

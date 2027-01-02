@@ -165,17 +165,19 @@ class LogicTest {
 
     /** 曲紹介は、歌手名と曲名で終わらないもの、知ったかぶりを落とし、だめなら定型文にする。 */
     @Test fun links() {
-        val s = Slot("坂道 2", "山田 海", year = 1998, before = "郵便料金の値上げ")
+        val s = Slot("坂道 2", "山田 海", year = 1998)
         fun why(vararg l: String) = Studio.badLink(l.toList(), s, "1月2日。最低氷点下5度", true)
         assertEquals(null, why("夕方の5度は、手袋がないとつらいですね。", "ポケットに手を入れて帰りましょう。山田海で、坂道2。"))
         assertTrue(why("山田 海の、坂道 2です。", "ポケットに手を入れて帰りましょう。")!!.contains("最後の一言"))
         assertTrue(why("寒いですね。", "1997年の大晦日を思い出します。山田 海で、坂道 2。")!!.contains("1997"))
         assertTrue(why("寒いですね、外は。", "当時の大ヒットです。山田 海で、坂道 2。")!!.contains("根拠のない"))
+        assertTrue(why("不安な時は、呼吸を整える時間も要ります。", "山田 海で、坂道 2。")!!.contains("気分"))
         val ai = object : Gemini("", "") {
             override fun ask(prompt: String, schema: String?, readUrls: Boolean) = if (prompt.contains("審査")) "[]" else
                 """[{"id":0,"lines":${lines("スズ：夕方は、手袋がないとつらいですね。", "サク：ポケットに手を入れて帰りましょう。山田 海で、坂道 2。")}},{"id":1,"lines":${lines("スズ：冷えますね。", "サク：名曲をどうぞ。")}}]"""
         }
-        val r = Studio(Web(), ai) {}.links(listOf(s, s.copy(title = "夜道")), "1月2日", Cast.SUZU, Cast.SAKU)
+        val r = Studio(Web(), ai) {}.links(listOf(s, s.copy(title = "夜道"), s.copy(calm = true)), "1月2日", Cast.SUZU, Cast.SAKU)
+        assertEquals("スズ：続いては、この曲です。山田 海で、坂道 2。", r[2]) // 深刻なニュースの後は、世間話をしない
         assertTrue(r[0].endsWith("サク：ポケットに手を入れて帰りましょう。山田 海で、坂道 2。"))
         assertEquals("スズ：それでは、音楽をどうぞ。山田 海で、夜道。", r[1])
         val down = object : Gemini("", "") { override fun ask(prompt: String, schema: String?, readUrls: Boolean): String = throw GeminiException("上限") }

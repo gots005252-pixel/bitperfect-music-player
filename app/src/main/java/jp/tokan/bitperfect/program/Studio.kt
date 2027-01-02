@@ -166,8 +166,8 @@ enum class Delivery(val label: String, val style: String) {
         "calm unhurried pace, smoothly picking up from the partner's last words. Never comedic or exaggerated. Quiet and sincere when the topic is serious. This speaker: " + (l.who ?: host).manner
 }
 
-/** 番組で流す曲。title・artist は読み上げる表記。note: 久しぶりかなど、聴き方の情報。before: 直前の内容。 */
-data class Slot(val title: String, val artist: String, val album: String = "", val year: Int = 0, val note: String = "", val before: String = "")
+/** 番組で流す曲。title・artist は読み上げる表記。note: 聞き手の聴き方。calm: 直前が深刻な話題で、世間話をせずに曲へ移る。 */
+data class Slot(val title: String, val artist: String, val album: String = "", val year: Int = 0, val note: String = "", val calm: Boolean = false)
 
 /** 話題ごとの失敗と違い、番組作成全体を止めるべきエラー。 */
 class GeminiException(m: String) : Exception(m)
@@ -400,7 +400,7 @@ class Studio(private val web: Web, private val ai: Gemini, private val online: (
     }
 
     /**
-     * 曲紹介を書く。slots: 流す曲と、その直前の内容。合格しなければ定型文にする（必ず全曲分を返す）。
+     * 曲紹介を書く。直前が深刻な話題なら、世間話をせず定型文で曲へ移る。合格しなければ定型文にする（必ず全曲分を返す）。
      * 曲や歌手の由来・評価は、AIが誤って作りやすいので書かせない。最後の一言で必ず歌手名と曲名を言う。
      */
     fun links(slots: List<Slot>, facts: String, host: Cast, guest: Cast?): List<String> {
@@ -409,7 +409,7 @@ class Studio(private val web: Web, private val ai: Gemini, private val online: (
         var wrong = emptyMap<Int, String>()
         try {
             for (round in 1..ROUNDS) {
-                val ids = if (round == 1) slots.indices.toList() else wrong.keys.toList()
+                val ids = if (round == 1) slots.indices.filter { !slots[it].calm } else wrong.keys.toList()
                 if (ids.isEmpty()) break
                 val bad = LinkedHashMap<Int, String>()
                 val fresh = LinkedHashMap<Int, String>()
@@ -423,7 +423,7 @@ class Studio(private val web: Web, private val ai: Gemini, private val online: (
                         if (why != null) bad[i] = why else fresh[i] = lines.joinToString("\n") { (c, t) -> "${c.label}：$t" }
                     }
                 }
-                bad += review(fresh) { i -> "ニュース番組の途中で流す曲の紹介。曲は「${slots[i].artist}」の「${slots[i].title}」。この会話のすぐ後に曲が始まるので、歌手名と曲名を言って終わるのが正しい。直前の内容：${slots[i].before}\n$facts" }
+                bad += review(fresh) { i -> "ニュース番組の途中で流す曲の紹介。曲は「${slots[i].artist}」の「${slots[i].title}」。この会話のすぐ後に曲が始まるので、歌手名と曲名を言って終わるのが正しい。ニュースとは関係のない、暮らしの小さな場面の話でよい。\n$facts" }
                 fresh.forEach { (i, t) -> if (i !in bad) done[i] = t }
                 bad.forEach { (i, why) -> log("曲紹介を見直し：${slots[i].title}（$why）") }
                 wrong = bad
@@ -508,19 +508,23 @@ class Studio(private val web: Web, private val ai: Gemini, private val online: (
             fun key(t: String) = normalize(t).lowercase().filter { it.isLetterOrDigit() }
             val l = lines.map { plain(it) }
             val last = key(l.last())
-            val no = unsupported(l.joinToString("\n"), "$facts ${s.title} ${s.artist} ${s.album} ${if (s.year > 0) s.year else ""} ${s.before}")
+            val no = unsupported(l.joinToString("\n"), "$facts ${s.title} ${s.artist} ${s.album} ${if (s.year > 0) s.year else ""}")
             return when {
                 key(s.title) !in last || key(s.artist) !in last -> "最後の一言に、歌手名と曲名がそのままの表記で入っていない"
                 no.isNotEmpty() -> "渡していない表記「${no.joinToString("、")}」"
-                l.sumOf { it.length } !in 20..170 + s.title.length + s.artist.length -> "長さ${l.sumOf { it.length }}字"
-                two && l.any { it.length > 110 + s.title.length + s.artist.length } -> "一人の話が長すぎる"
+                l.sumOf { it.length } !in 20..110 + s.title.length + s.artist.length -> "長さ${l.sumOf { it.length }}字"
+                two && l.any { it.length > 70 + s.title.length + s.artist.length } -> "一人の話が長すぎる"
                 HYPE.containsMatchIn(l.joinToString("")) -> "根拠のない紹介「${HYPE.find(l.joinToString(""))!!.value}」"
+                MOOD.containsMatchIn(l.joinToString("").replace(s.title, "")) -> "気分やニュースの話「${MOOD.find(l.joinToString("").replace(s.title, ""))!!.value}」をしている。具体的な物の話にする"
                 else -> EMPTY.find(l.joinToString("\n"))?.let { "中身のない決まり文句「${it.value}」" }
             }
         }
 
         /** 曲や歌手について、渡していない経歴・評価・内容を語る言い回し。 */
-        private val HYPE = Regex("名曲|大ヒット|ヒット曲|代表曲|人気曲|話題の|主題歌|デビュー|ランキング|歌詞|受賞|伝説|往年|懐メロ|新曲|ベストセラー|心に(染|沁|し)み|癒やされ")
+        private val HYPE = Regex("名曲|大ヒット|ヒット曲|代表曲|人気曲|話題の|主題歌|デビュー|ランキング|歌詞|受賞|伝説|往年|懐メロ|新曲|ベストセラー|心に(染|沁|し)み|癒やされ|メロディ|名盤")
+
+        /** どの曲の前にも言える、気分や人生を語る言い回し。 */
+        private val MOOD = Regex("心(が|を|の|に)|気持ち|気分|ほっと|落ち着|立ち止ま|呼吸|癒|穏やかな|寄り添|ひととき|時間が必要|元気(を|に|が)|力をもら|ニュース|対策")
 
         /** 曲紹介の定型文。AIが使えないときと、予備のニュースの間に使う。 */
         fun plainLink(s: Slot, host: Cast, n: Int) = "${host.label}：" + when (n % 3) { 0 -> "ここで、一曲お送りします。"; 1 -> "それでは、音楽をどうぞ。"; else -> "続いては、この曲です。" } + "${s.artist}で、${s.title}。"
@@ -529,26 +533,28 @@ class Studio(private val web: Web, private val ai: Gemini, private val online: (
         fun after(s: Slot, who: Cast, n: Int) = "${who.label}：" + if (n % 2 == 0) "お送りしたのは、${s.artist}で、${s.title}でした。" else "${s.artist}の、${s.title}でした。"
 
         fun linkPrompt(slots: List<Slot>, ids: List<Int>, wrong: Map<Int, String>, facts: String, host: Cast, guest: Cast?) = """
-あなたは、長く親しまれているFMラジオの音楽番組の構成作家です。ニュースと音楽を交互に届ける番組で、曲をかける直前の${if (guest == null) "進行役の一言" else "出演者二人の短いやりとり"}を書いてください。
+あなたは、長く親しまれているFMラジオの音楽番組の構成作家です。曲をかける直前の、${if (guest == null) "進行役の短い一言" else "出演者二人の短いやりとり"}を書いてください。
 【出演者】${host.label}が進行
 ${listOfNotNull(host, guest).joinToString("\n") { profile(it) }}
 【書き方】
-- ${if (guest != null) "2〜3発言、" else "1発言、"}歌手名と曲名を除いて40〜90字。「です・ます」の、やわらかい話し言葉にする
-- 直前の内容から気持ちを切り替えて、季節、天気、家や通勤での過ごし方など、聞き手の今に引き寄せてから曲へ入る。直前のニュースの内容は繰り返さない。直前が深刻なら、落ち着いた調子で、間を置いてから曲へ移る
+- ${if (guest != null) "2発言" else "1発言"}、歌手名と曲名を除いて30〜60字。短いほどよい。「です・ます」の、やわらかい話し言葉にする
+- 季節の食べ物、台所、洗濯、通勤、窓の外、寝る前の支度など、だれにでも覚えのある小さな場面を一つだけ話す。具体的な物を必ず一つ出す
 - 最後の発言は、歌手名と曲名で終える。「◯◯で、△△。」「◯◯の、△△をお聴きください。」など。歌手名と曲名は、渡した表記を一字も変えずに写す
-- 曲や歌手について、渡した情報以外は何も言わない。経歴、発売の事情、曲調、歌詞の内容、人気、評価は書かない。知っているつもりのことも書かない
-- 「リスナーの情報」があれば、どれか一つだけ、さりげなく使ってよい。聞き手は一人なので「あなた」と呼ばず、「久しぶりに」のように言う
-- 曲ごとに入り方を変える。毎回「それでは」で始めない。教訓、まとめ、大げさな言葉は使わない
+- ニュースの話はしない。気分や心の持ちよう、人生や世の中を語らない。励まさない。助言しない。「あなた」「皆さん」と呼びかけない
+- 曲や歌手について、渡した情報以外は何も言わない。経歴、曲調、歌詞の内容、人気、評価、聴いた時の気分は書かない
+- 曲ごとに、場面と話し始める人を変える。毎回「それでは」で始めない
 - $KANA。ただし歌手名と曲名は直さない
 - 「」や記号、絵文字は使わない
 ${if (guest != null) """【手本】（言い回しや題材は使い回さない）
-「洗濯物を取り込む時間が、だんだん早くなりますね」
-「日が落ちると、とたんに冷えますから。お湯が沸くまでの間に、山田海で、坂道」""" else ""}
+「ベランダの洗濯物、夕方にはもう冷たくなっていました」
+「取り込んだら、まずお茶ですね。山田海で、坂道」
+「お鍋の締め、うどんとご飯で毎回もめるんです」
+「うちは両方入れます。川村みどりの、汽車をお聴きください」""" else ""}
 $DATA
 日付と天気：$facts
 """.trim() + "\n" + ids.joinToString("\n") { i -> val s = slots[i]
-            "\n【id $i】歌手名：${s.artist}\n曲名：${s.title}\n直前の内容：${s.before}" + (if (s.year > 0) "\n発売：${s.year}年" else "") + (if (s.note.isEmpty()) "" else "\nリスナーの情報：${s.note}") +
-                (if (i == slots.lastIndex) "\n番組の最後の曲" else "") + (wrong[i]?.let { "\n前回は「$it」のため使えませんでした。書き直してください" } ?: "") }
+            "\n【id $i】歌手名：${s.artist}\n曲名：${s.title}" + (if (s.note.isEmpty()) "" else "\n聞き手は、この曲を${s.note}") +
+                (if (i == slots.lastIndex) "\n番組の最後の曲" else "") + (wrong[i]?.let { "\n前回は「$it」のため使えませんでした。場面を変えて書き直してください" } ?: "") }
 
         /** 会話の中身の検査。原稿の言い直しでなく、原稿にない取材メモの事実を一つは話していること。 */
         fun weak(lines: List<String>, s: Segment): String? {

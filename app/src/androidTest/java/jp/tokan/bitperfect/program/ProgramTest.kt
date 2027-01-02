@@ -58,8 +58,7 @@ class ProgramTest {
         wait(60, "語りから曲への移り変わり") { e.state.value.index == 1 } // 自動で曲へ進む
         playing(song.displayTitle)
         ins.runOnMainSync { e.next() }; playing("図書館")
-        ins.runOnMainSync { vm.play(lib, 3) }; playing("図書館") // 途中の項目から
-        assertTrue("位置 ${e.state.value.positionMs}", e.state.value.positionMs > 55_000)
+        ins.runOnMainSync { vm.play(lib, 3) }; wait(30, "途中の項目からの再生") { e.state.value.playState == PlayState.PLAYING && e.state.value.index == 2 && e.state.value.positionMs in 67_000..75_000 }
         ins.runOnMainSync { e.pause() }
         Thread.sleep(1000)
         val last = jp.tokan.bitperfect.PlayHistory.loadLast(app)!! // アプリを閉じても続きから

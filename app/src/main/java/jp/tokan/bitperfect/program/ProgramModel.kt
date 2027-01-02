@@ -143,8 +143,7 @@ class ProgramModel private constructor(private val ctx: Application) {
         val n = counts[t.uri.toString()] ?: 0
         val last = before.lastOrNull { !it.song }
         return Slot(Show.spoken(t.displayTitle), Show.spoken(t.displayArtist), Show.spoken(t.album.orEmpty()), t.year,
-            listOfNotNull(if (Taste.liked(ctx, t)) "好きな曲に入れている" else null, if (n >= 8) "よく聴いている" else if (n == 0) "このアプリではまだ聴いていない" else null).joinToString("、"),
-            when { last == null -> "番組の初めの挨拶"; last.weather -> "天気予報と、番組の終わりの挨拶"; else -> last.title + if (Studio.grave(last)) "（深刻な話題）" else "" })
+            if (n >= 8) "よく聴いている" else if (Taste.liked(ctx, t)) "好きな曲に入れている" else "", last != null && Studio.grave(last))
     }
 
     private fun song(t: Track, link: String) = Segment("♪ ${t.displayTitle} — ${t.displayArtist}", link, emptyList(), "", track = t.toJson().toString())

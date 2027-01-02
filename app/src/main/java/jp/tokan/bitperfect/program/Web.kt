@@ -55,7 +55,7 @@ class Web(private val trace: (String) -> Unit = {}) {
             val c = open("https://${u.host}/robots.txt")
             try {
                 when (c.responseCode) {
-                    200 -> c.inputStream.use { String(it.readNBytes(500_000)) }
+                    200 -> c.inputStream.use { String(upTo(it, 500_000)) }
                     in 500..599 -> null
                     else -> ""
                 }

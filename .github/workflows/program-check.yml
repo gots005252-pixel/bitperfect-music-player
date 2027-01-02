@@ -1,5 +1,5 @@
 name: program-check
-# ニュース番組の確認。枝 program-check への push でだけ動く：曲紹介のリハーサルと、エミュレーターでの合成・再生・画面
+# ニュース番組の確認。枝 program-check への push でだけ動く：コミット文に [talk] があれば曲紹介のリハーサルと、いつも行うエミュレーターでの合成・再生・画面
 on: { push: { branches: [program-check] } }
 permissions: { contents: write }
 jobs:
@@ -13,7 +13,7 @@ jobs:
       - run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           chmod +x gradlew; ./gradlew testDebugUnitTest --tests '*LogicTest*' assembleDebug assembleDebugAndroidTest assembleRelease --no-daemon --console=plain 2>&1 | tail -n 60; test ${PIPESTATUS[0]} = 0
-          sudo apt-get install -qq ffmpeg > /dev/null
+          sudo apt-get update -qq; sudo apt-get install -qq ffmpeg > /dev/null
           ffmpeg -loglevel error -f lavfi -i "sine=330:d=95" -metadata title="坂道 (Remastered)" -metadata artist="試験の歌手" -metadata album="試験" -q:a 5 /tmp/song.mp3
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
@@ -24,6 +24,7 @@ jobs:
           mkdir -p shots; cd shots && git init -q -b program-shots && git add -A
           git -c user.name=ci -c user.email=ci@localhost commit -qm "shots ${GITHUB_SHA}" && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" program-shots
   rehearsal:
+    if: contains(github.event.head_commit.message, '[talk]')
     runs-on: ubuntu-latest
     timeout-minutes: 110
     env: { GEMINI_KEY: "${{ secrets.GEMINI_KEY }}", REHEARSE: "1" }

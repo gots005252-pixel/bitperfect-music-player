@@ -62,7 +62,7 @@ object PlayHistory {
         val cr = ctx.contentResolver
         fun exists(t: Track) = t.isRemote || runCatching { cr.openFileDescriptor(t.uri, "r")?.close(); true }.getOrDefault(false)
         if (!exists(cur)) return null
-        val q = all.filter { it === cur || it.isRemote || it.uri.scheme == "content" }
+        val q = all.filter { it === cur || it.isRemote || it.uri.scheme == "content" || it.uri.scheme == "file" /* 番組の語り（版196） */ }
         Triple(q, q.indexOfFirst { it === cur }, if (cur.live) 0L else if (fresh) n.getLong("pos", 0) else o.optLong("pos"))
     }.getOrNull()
 

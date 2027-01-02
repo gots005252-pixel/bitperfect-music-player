@@ -5,3 +5,7 @@
 # 落ちたときの記録（[crash]）で、どのファイルの何行目かが分かるようにする（版179）
 -keepattributes SourceFile,LineNumberTable
 -keepnames class jp.tokan.bitperfect.**
+
+# jsoup の任意の部品（版196）
+-dontwarn org.jspecify.annotations.**
+-dontwarn com.google.re2j.**

@@ -73,6 +73,7 @@ sealed interface Route {
     data object CoverBatchR : Route   // 保存済みの曲にジャケット画像をまとめて付ける
     data class GroupListR(val kind: String) : Route      // "genre"・"folder" の一覧
     data class GroupR(val kind: String, val key: String) : Route
+    data object ProgramR : Route      // ニュースと音楽の番組（program/）
     data object AiR : Route           // AI と翻訳の鍵
     data class SmartR(val kind: String) : Route // 自動のプレイリスト（編集・CD 書き込み不可）
 }
@@ -238,6 +239,8 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
                 }
                 // 自動のプレイリスト（編集・CD 書き込みはできない）
                 item { Text("Automatic", Modifier.padding(start = 20.dp, top = 12.dp, bottom = 2.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
+                // ニュースと音楽の番組（日本語だけ。版196）
+                if (I18n.lang == "ja") item { ProgramRow(nav) }
                 // 好きなテーマで作る（作ったテーマは下に並び、次からすぐ開ける）
                 item {
                     ListRow(lead = { IconBox(Icons.Search, accent = true) }, title = tr("Make one from a theme…"), sub = tr("e.g. rain, drive, love, 80s Western, jazz, an artist")) { themeDialog = true }
@@ -265,6 +268,11 @@ fun MusicHome(lib: LibState, vm: LibraryViewModel, nav: LibNav) {
     }, { themeDialog = false })
 }
 
+
+/** ニュースと音楽の番組への入口。 */
+@Composable
+internal fun ProgramRow(nav: LibNav) =
+    ListRow(lead = { IconBox(Icons.Radio, accent = true) }, title = jp.tokan.bitperfect.program.ProgramModel.NAME, sub = "最新ニュースと自分の曲を交互に流す番組") { nav.go(Route.ProgramR) }
 
 @Composable
 private fun PermissionCard(nav: LibNav) {

@@ -335,6 +335,7 @@ fun App(pvm: PlayerEngine, lvm: LibraryViewModel) {
                         val ts = remember(r, lib.tracks) { Browse.groups(lib.tracks, r.kind).firstOrNull { it.first == r.key }?.second ?: emptyList() }
                         TrackListDetail(Browse.groupName(r.kind, r.key), tr(if (r.kind == "genre") "Genre" else "Folder"), ts, nav, menu = groupMenu(nav, ts))
                     }
+                    Route.ProgramR -> jp.tokan.bitperfect.program.ProgramScreen(lib.tracks, nav)
                     Route.AiR -> AiScreen(nav)
                     is Route.SmartR -> SmartListScreen(r.kind, lib, nav)
                 } }

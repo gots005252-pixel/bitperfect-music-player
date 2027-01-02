@@ -109,6 +109,7 @@ fun RadioHome(nav: LibNav, state: LazyListState) {
                 else -> Indexed(r.getOrThrow(), byRegion, { byRegion = it }, script, { script = it }, rememberLazyListState(), play)
             }
         } else {
+            if (I18n.lang == "ja") ProgramRow(nav)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = view == "popular", onClick = { view = "popular" }, label = { FitText("Popular") })
                 FilterChip(selected = view == "favorites", onClick = { view = "favorites" }, label = { FitText(I18n.f("Favorites ({0})", Radio.favorites.size)) })

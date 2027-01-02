@@ -14,8 +14,9 @@ android {
         minSdk = 26
         // 37 にすると、裏から始めた再生（車につながったら続きを再生）を OS が無音にする（Android 17 の Background audio hardening）。版191
         targetSdk = 36
-        versionCode = 195
-        versionName = "1.3"
+        versionCode = 196
+        versionName = "1.4"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") } // 古い 32bit 機・Chromebook にも入るように
         // ライブラリ（Google Play 開発者サービスなど）に含まれる、アプリが対応していない言語の文字を入れない（容量削減）
         resourceConfigurations += listOf("en", "ja", "es", "fr", "de", "pt", "it", "zh-rCN", "zh-rTW", "zh-rHK", "zh", "ko", "hi", "bn", "ur", "ar", "fa", "iw", "he",
@@ -56,6 +57,7 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    testOptions.unitTests.all { it.testLogging.showStandardStreams = true }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -80,6 +82,12 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
+    // ニュース番組の記事の本文の抜き出しと RSS の読み取り（OS には壊れた HTML を読む仕組みが無い）
+    implementation("org.jsoup:jsoup:1.21.2")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
     // MP3 エンコーダー（LAME の Java 移植、LGPL-2.1）。CD 取り込みで MP3 を選んだときだけ使う
     implementation("de.sciss:jump3r:1.0.5")
     // Android Auto の一覧と検索（OS 標準の MediaBrowserService には検索が無い）

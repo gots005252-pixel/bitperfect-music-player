@@ -15,6 +15,10 @@
     <!-- CD の取り込み・書き込みを、画面を消しても続ける（USB の CD ドライブを使う常駐処理） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- ニュース番組：現在地の天気予報（おおよその位置だけ。断っても番組は作れる）と、再起動後も続く記事の巡回 -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 選んだ Bluetooth 機器（車など）につながったら続きを再生する（設定で機器を選ぶときに許可を求める） -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -41,6 +45,8 @@
          CD の照会で送るのはディスクの目次から計算した ID だけ。 -->
 
     <queries>
+        <!-- ニュース番組の端末の音声合成 -->
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <!-- 端末の音声認識サービスを見つけるため（Android 11 以降） -->
         <intent><action android:name="android.speech.RecognitionService" /></intent>
         <!-- Android Auto につながっているかを知るため -->
@@ -102,6 +108,8 @@
             android:name=".RipService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|dataSync" />
+        <service android:name=".program.WorkService" android:exported="false" android:foregroundServiceType="dataSync|location" />
+        <service android:name=".program.CrawlJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- ジャケット・歌詞カードの撮影（カメラアプリに写真の保存先を渡す） -->
         <provider
             android:name="androidx.core.content.FileProvider"

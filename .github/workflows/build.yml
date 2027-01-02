@@ -19,6 +19,10 @@ jobs:
       # ubuntu ランナーには Android SDK がプリインストール済み（ANDROID_HOME）
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Unit tests (news programme)
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --tests '*LogicTest*' --no-daemon --console=plain
       - name: Lint (API level check for old Android versions)
         env:
           GENIUS_ACCESS_TOKEN: ${{ secrets.GENIUS_ACCESS_TOKEN }}
